@@ -513,7 +513,11 @@ int gfx_ini_refresh(const char *path) {
         size_t tn = (size_t)(e - t), vn = 0;
         if (ini_line_split(t, tn, &k0, &k1, &vs, &ve)) {
             snprintf(key, sizeof key, "%.*s", (int)(k1 - k0), t + k0);
-            if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; } else { v = t + vs; vn = ve - vs; stale = 1; }
+            if (ini_find(b, len, key, &fs, &fe)) { v = b + fs; vn = fe - fs; }
+            else if (!_stricmp(key, "console_mode") && is_steam_deck()) {
+                v = "handheld"; vn = 8; stale = 1;
+                printf("graphics options: Steam Deck detected: defaulting console_mode = handheld (720p internal)\n");
+            } else { v = t + vs; vn = ve - vs; stale = 1; }
             tn = vs;
         } else if (tn) {
             snprintf(line, sizeof line, "%.*s", (int)tn, t);

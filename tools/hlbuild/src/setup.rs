@@ -1220,7 +1220,7 @@ pub fn main(args: &[String]) -> i32 {
         }
         cx.save();
         say(format!(
-            "Start the game: build/{} targets/exefs/main.elf (Witch Time's docs/STATUS.md)",
+            "Start the game: build/{} targets/exefs/main.elf",
             Target::host().game_exe()
         ));
     }

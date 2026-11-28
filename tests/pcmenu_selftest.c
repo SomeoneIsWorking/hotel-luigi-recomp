@@ -164,6 +164,19 @@ int main(int argc, char **argv) {
     { char *d = strstr(s, "\nvsync = auto\n") + 1; memmove(d, d + 13, strlen(d + 13) + 1); }      /* a key gone: LF stays */
     spit(old, s);
     assert(gfx_ini_refresh(old) == 1 && !strstr(slurp(old), "\r\n") && strstr(slurp(old), "\nvsync = auto\n"));
+#ifdef __linux__
+    {   /* #74: partial graphics.ini written by the launcher on Steam Deck must default missing console_mode to handheld, while explicit docked stays docked */
+        const char *prev_sd = getenv("SteamDeck");
+        char saved_sd[16] = {0};
+        if (prev_sd) snprintf(saved_sd, sizeof saved_sd, "%s", prev_sd);
+        setenv("SteamDeck", "1", 1);
+        spit(old, "window = fullscreen\nframe_rate = 60\n");
+        assert(gfx_ini_refresh(old) == 1 && strstr(slurp(old), "\nconsole_mode = handheld\n") && strstr(slurp(old), "\nwindow = fullscreen\n"));
+        spit(old, "window = fullscreen\nconsole_mode = docked\n");
+        assert(gfx_ini_refresh(old) == 1 && strstr(slurp(old), "\nconsole_mode = docked\n"));
+        if (prev_sd) setenv("SteamDeck", saved_sd, 1); else unsetenv("SteamDeck");
+    }
+#endif
     {   /* the performance overlay: shown while frame_time_overlay is on and the menu is closed, at the top right, its words in the font's subset */
         int r[4], W = 1280, H = 720, ov = row_of("frame_time_overlay");
         unsigned gen;

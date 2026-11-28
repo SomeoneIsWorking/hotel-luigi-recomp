@@ -599,6 +599,14 @@ static int is_switch_pad(int gtype) {
     return gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
            gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 }
+/* Real IMU samples on Earth include ~1 G (~9.81 m/s^2, a2 ~96). When a Switch Pro's EnableIMU subcommand drops in full
+ * report mode (0x30), raw IMU bytes are 0 and SDL_hidapi_switch subtracts factory calibration zero offsets, yielding a
+ * small constant accel (a2 ~0.02..2.0 > 0.01) plus a constant fake gyro bias that drifts aim upward. Require ~0.5..2.0 G
+ * before considering the IMU live (#74). */
+static int imu_accel_live(const float a[3]) {
+    float a2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
+    return a2 >= 25.0f && a2 <= 400.0f;
+}
 static int dev_vid(const Dev *d) { return d->gp ? SDL_GetGamepadVendor(d->gp) : d->js ? SDL_GetJoystickVendor(d->js) : 0; }
 static int dev_pid(const Dev *d) { return d->gp ? SDL_GetGamepadProduct(d->gp) : d->js ? SDL_GetJoystickProduct(d->js) : 0; }
 static int is_steam_virtual_pad(const Dev *d) { return dev_vid(d) == 0x28de && dev_pid(d) == 0x11ff; }
@@ -665,9 +673,14 @@ static void reassign_all(void) {                  /* [players] changed in the fi
         say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1);
     }
 }
-#define RUMBLE_MIN_MS   40                        /* <= 25 Hz: LM3 sends HD rumble at 200 Hz x 2 actuators; Steam Deck's HIDAPI driver sends synchronous USB EP0 HIDIOCSFEATURE reports */
-#define RUMBLE_DEADBAND 512                       /* ~0.8% of 65535: skip tiny 5 ms waveform jitter while motors are already running */
+#define RUMBLE_MIN_MS     40                      /* <= 25 Hz: LM3 sends HD rumble at 200 Hz x 2 actuators; Steam Deck's HIDAPI driver sends synchronous USB EP0 HIDIOCSFEATURE reports */
+#define RUMBLE_SURGE_MS   12                      /* #74: fast-path large upward jumps (e.g. Burst / short impacts whose ramp-in consumed !was) so peaks are not swallowed inside the 40 ms window */
+#define RUMBLE_SURGE_STEP 8192                    /* ~12.5% of 65535 upward jump qualifies for RUMBLE_SURGE_MS */
+#define RUMBLE_DEADBAND   512                     /* ~0.8% of 65535: skip tiny 5 ms waveform jitter while motors are already running */
 static int rumble_diff(Uint16 a, Uint16 b) { return a > b ? (int)(a - b) : (int)(b - a); }
+static int rumble_surge(Uint16 rl, Uint16 rh, Uint16 prev_l, Uint16 prev_h) {
+    return (int)rl - (int)prev_l >= RUMBLE_SURGE_STEP || (int)rh - (int)prev_h >= RUMBLE_SURGE_STEP;
+}
 static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /* lock held */
     d->rl = rl; d->rh = rh; d->rpend = 0; d->rsent = now;
     if (d->gp) SDL_RumbleGamepad(d->gp, rl, rh, rl || rh ? 30000 : 0);
@@ -675,12 +688,14 @@ static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /
 }
 static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /* lock held */
     if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1) return;
-    if (now - d->rsent < RUMBLE_MIN_MS) return;
     Uint16 rl = d->rwant_l, rh = d->rwant_h;
+    ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
+    int surge = rumble_surge(rl, rh, d->rl, d->rh);
+    if (dt < (surge ? RUMBLE_SURGE_MS : RUMBLE_MIN_MS)) return;
     int active = rl || rh, was = d->rl || d->rh;
     if (!active && !was) { d->rpend = 0; return; }
     if (active && was && rumble_diff(rl, d->rl) < RUMBLE_DEADBAND && rumble_diff(rh, d->rh) < RUMBLE_DEADBAND) {
-        if (now - d->rsent > 20000) dev_rumble_send(d, rl, rh, now);
+        if (dt > 20000) dev_rumble_send(d, rl, rh, now);
         else d->rpend = 0;
         return;
     }
@@ -739,6 +754,7 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
                 if (d->rl || d->rh) dev_rumble_send(d, 0, 0, now);
                 d->rpend = 0;
                 d->slot = 0; remember(d->guid, 0); apply_player_index(d);
+                if (is_switch_pad(d->gtype)) { d->motion_live = 0; d->sensor_retries = 0; d->sensor_retry_ms = 0; d->added_ms = GetTickCount64(); }
                 g_p1_empty = 0;
                 break;
             }
@@ -748,9 +764,10 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
     }
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) dev_rumble_flush(&g_dev[i], now);
     /* Switch Pro / Joy-Con hot-plug: if the initial EnableIMU subcommand dropped during Bluetooth/USB handshake, SDL
-     * considers the sensor enabled while GetGamepadSensorData keeps returning {0,0,0}. Toggling false->true forces
-     * SDL's Switch driver to resend UpdateInputMode + SetIMUEnabled. Refresh `now` after dev_add() and guard against
-     * unsigned underflow so a newly connected pad gets its full 500 ms grace window instead of retrying on tick 0 (#74). */
+     * considers the sensor enabled while GetGamepadSensorData keeps returning {0,0,0} or small calibration-offset bias
+     * (|a| << 1 G). Toggling false->true forces SDL's Switch driver to resend UpdateInputMode + SetIMUEnabled. Refresh
+     * `now` after dev_add() and guard against unsigned underflow so a newly connected pad gets its full 500 ms grace
+     * window instead of retrying on tick 0 (#74). */
     now = GetTickCount64();
     for (int i = 0; i < MAXDEV; i++) {
         Dev *d = &g_dev[i];
@@ -758,13 +775,14 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         if (!d->has_accel && !d->has_gyro && !is_switch_pad(d->gtype)) continue;
         if (now < d->added_ms || now - d->added_ms < 500 || (d->sensor_retry_ms && (now < d->sensor_retry_ms || now - d->sensor_retry_ms < 500))) continue;
         float a[3] = {0, 0, 0};
-        if (d->has_accel && (!d->has_gyro || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO)) &&
-            SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) && a[0] * a[0] + a[1] * a[1] + a[2] * a[2] > 0.01f) {
+        int got_a = d->has_accel && SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3);
+        if (got_a && (!d->has_gyro || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO)) && imu_accel_live(a)) {
             d->motion_live = 1;
             continue;
         }
         d->sensor_retries++;
-        say("nn::pad: \"%s\": no IMU data yet, re-enabling sensors (attempt %d)\n", d->name, d->sensor_retries);
+        say("nn::pad: \"%s\": no live IMU yet (|a|=%.2f m/s^2), re-enabling sensors (attempt %d)\n",
+            d->name, sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), d->sensor_retries);
         enable_sensors(d, 1);
         d->sensor_retry_ms = GetTickCount64();
         now = d->sensor_retry_ms;
@@ -886,10 +904,8 @@ static void sensors(Dev *d, NnPadState *o) {
     o->accel[2] = -1.0f;
     if (!d->gp || !d->has_accel || !d->has_gyro) return;
     if (!SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) || !SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_GYRO, g, 3)) return;
-    float a2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2];
-    float g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
-    if (a2 > 0.01f) d->motion_live = 1;
-    if (a2 == 0.0f && g2 == 0.0f) return;                    /* no IMU sample received yet */
+    if (imu_accel_live(a)) d->motion_live = 1;
+    if (!d->motion_live) return;                              /* wait for real ~1 G gravity so dead-IMU calibration offsets do not drift aim */
     /* SDL3 gamepad frame (SDL_sensor.h, SDL_hidapi_switch.c): +x right, +y up out of face buttons (gravity reads +y at rest),
      * +z back toward the player; gyro is right-handed rad/s (pitch +x, yaw +y, roll +z).
      * Nintendo SixAxisSensorState (sdk 0x249510 GetQuaternion, LM3 0xb628f0): +x right, +y forward toward triggers,
@@ -987,13 +1003,14 @@ void nnpad_rumble(int player, float low, float high) {
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
         ULONGLONG now = GetTickCount64();
+        ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
         int active = rl || rh, was = d->rl || d->rh;
         if (!active) {
             d->rpend = 0;
             if (was) dev_rumble_send(d, 0, 0, now);                                    /* stop immediately */
-        } else if (!was || now - d->rsent > 20000) {
+        } else if (!was || dt > 20000) {
             dev_rumble_send(d, rl, rh, now);                                           /* start from rest or keep-alive immediately */
-        } else if (now - d->rsent >= RUMBLE_MIN_MS) {
+        } else if (dt >= RUMBLE_MIN_MS || (dt >= RUMBLE_SURGE_MS && rumble_surge(rl, rh, d->rl, d->rh))) {
             if (rumble_diff(rl, d->rl) >= RUMBLE_DEADBAND || rumble_diff(rh, d->rh) >= RUMBLE_DEADBAND)
                 dev_rumble_send(d, rl, rh, now);
             else d->rpend = 0;
@@ -1572,6 +1589,18 @@ int nnpad_selftest(const NnHidHooks *h) {
             int flushed = g_vj[0].calls == c0 + 1 && near_(g_vj[0].lo, (int)(0.8f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.45f * 65535.0f), 4);
             check(coalesced && flushed, "rumble rate-limit: rapid updates within 40 ms coalesce and the latest value flushes once the window elapses");
         }
+        {   /* #74: short/ramped impact (tiny initial sample + strong upward surge) flushes at RUMBLE_SURGE_MS instead of being swallowed by the 40 ms window */
+            h->vibrate(0, 0, 0);
+            int c0 = g_vj[0].calls;
+            h->vibrate(0, 0.02f, 0.0f);
+            int started = g_vj[0].calls == c0 + 1;
+            h->vibrate(0, 0.85f, 0.60f);
+            int held = g_vj[0].calls == c0 + 1;
+            Sleep(RUMBLE_SURGE_MS + 6);
+            nnpad_poll(1);
+            int surged = g_vj[0].calls == c0 + 2 && near_(g_vj[0].lo, (int)(0.85f * 65535.0f), 4) && near_(g_vj[0].hi, (int)(0.60f * 65535.0f), 4);
+            check(started && held && surged, "rumble surge fast-path: strong upward jump after a small ramp-in reaches the pad at RUMBLE_SURGE_MS");
+        }
         h->vibrate(0, 0, 0);
         check(g_vj[0].lo == 0 && g_vj[0].hi == 0, "rumble stop reaches the pad immediately");
         float a[3] = {9, 9, 9}, g[3] = {9, 9, 9}; int rest = 0;
@@ -1612,6 +1641,41 @@ int nnpad_selftest(const NnHidHooks *h) {
             }
             unlock();
             check(no_underflow && retried_after, "IMU sensor retry waits 500 ms after connect (no unsigned underflow when added_ms > now) and retries once elapsed");
+            /* #74: dead Switch Pro IMU calibration-offset bias (|a| << 1 G, a2 > 0.01) must NOT latch motion_live, must NOT leak gyro drift, and must trigger retry */
+            {
+                float fake_a[3] = {0.3f, -0.2f, 0.25f}, fake_g[3] = {0.05f, 0.0f, 0.0f};
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), fake_a, 3);
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), fake_g, 3);
+                settle();
+                int blocked = 0, retried_bias = 0, live_after_g = 0;
+                lock();
+                if (sd) {
+                    sd->virt = 0;
+                    sd->motion_live = 0; sd->sensor_retries = 0; sd->sensor_retry_ms = 0;
+                    sd->added_ms = GetTickCount64() - 600;
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    blocked = !ps.has_motion && !sd->motion_live;
+                    poll_devices(0);
+                    retried_bias = !sd->motion_live && sd->sensor_retries == 1;
+                    sd->virt = 1;
+                }
+                unlock();
+                float real_a[3] = {0, SDL_STANDARD_GRAVITY, 0}, real_g[3] = {0, 0, 0};
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), real_a, 3);
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), real_g, 3);
+                settle();
+                lock();
+                if (sd) {
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    live_after_g = ps.has_motion && sd->motion_live;
+                }
+                unlock();
+                check(blocked && retried_bias && live_after_g, "IMU calibration-offset bias (|a| << 1 G) is suppressed, triggers retry, and real ~1 G gravity marks IMU live");
+            }
             SDL_CloseJoystick(sjs); SDL_DetachVirtualJoystick(sid); settle();
         }
     }
