@@ -35,8 +35,8 @@ menu):
 You need either your console's packages and keys:
 
 ```text
-game.xci or game.nsp     the base game (1.0.0 is fine)
-update.nsp               the 1.4.0 update (v327680; omit if your package is already 1.4.0)
+game.xci or game.nsp     the base game (1.0.0 is fine; merged base + 1.4.0 packages work too)
+update.nsp               the 1.4.0 update (v327680; omit if your package is already 1.4.0 or merged)
 prod.keys                your console's keys, used to read both
 ```
 

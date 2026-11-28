@@ -1,9 +1,10 @@
 //! The player's Nintendo Switch packages, read with their own keys: an .xci (game card) or .nsp (eShop) of the game and
-//! the .nsp of its update, unpacked to the exefs/ and romfs/ folders the rest of `setup` takes (hlbuild setup --dump
-//! <file> --update <file> --keys <prod.keys>). Only what that needs: PFS0 and HFS0 containers, NCA3 headers (AES-XTS),
-//! the key area or a ticket's title key (AES-ECB), sections in AES-CTR, the update's RomFS through its BKTR tables
-//! (AES-CTR-EX, and the relocation table onto the game's own RomFS), and the RomFS file tree. Layouts as hactool
-//! (github.com/SciresM/hactool) reads them. No keys are shipped or kept: the player's file is read where it is.
+//! the .nsp of its update (or a merged .nsp/.xci containing both base and update), unpacked to the exefs/ and romfs/
+//! folders the rest of `setup` takes (hlbuild setup --dump <file> [--update <file>] --keys <prod.keys>). Only what that
+//! needs: PFS0 and HFS0 containers, NCA3 headers (AES-XTS), the key area or a ticket's title key (AES-ECB), sections in
+//! AES-CTR, the update's RomFS through its BKTR tables (AES-CTR-EX, and the relocation table onto the game's own RomFS),
+//! and the RomFS file tree. Layouts as hactool (github.com/SciresM/hactool) reads them. No keys are shipped or kept: the
+//! player's file is read where it is.
 
 use aes::cipher::{generic_array::GenericArray, BlockDecrypt, BlockEncrypt, KeyInit};
 use aes::Aes128;
@@ -259,16 +260,7 @@ struct Nca {
 }
 
 impl Nca {
-    fn open(f: &Arc<File>, at: u64, keys: &Keys, tickets: &HashMap<String, Vec<u8>>) -> R<Option<Nca>> {
-        let mut header = vec![0u8; 0xC00];
-        Slice { f: f.clone(), base: at }.read(0, &mut header)?;
-        xts_decrypt(keys.get("header_key", 32)?, &mut header, 0x200);
-        if &header[0x200..0x204] != b"NCA3" {
-            return Err("an NCA header does not decrypt (another console's keys, or a damaged package)".into());
-        }
-        if header[0x205] != 0 {
-            return Ok(None); // not the program: meta, control, manual or data
-        }
+    fn finish_open(f: &Arc<File>, at: u64, header: Vec<u8>, keys: &Keys, tickets: &HashMap<String, Vec<u8>>) -> R<Nca> {
         let rev = header[0x206].max(header[0x220]).saturating_sub(1);
         let rights = &header[0x230..0x240];
         let mut key = [0u8; 16];
@@ -292,11 +284,33 @@ impl Nca {
             ecb_decrypt(keys.get(&format!("key_area_key_{}_{:02x}", kind, rev), 16)?, &mut area);
             key.copy_from_slice(&area[0x20..0x30]);
         }
-        Ok(Some(Nca { f: f.clone(), at, header, key }))
+        Ok(Nca { f: f.clone(), at, header, key })
     }
 
     fn size(&self) -> u64 {
         u64le(&self.header, 0x208)
+    }
+
+    fn title_id(&self) -> u64 {
+        u64le(&self.header, 0x210)
+    }
+
+    fn sdk_version(&self) -> u32 {
+        u32le(&self.header, 0x21C)
+    }
+
+    /// True if any RomFS section uses AES-CTR-EX (BKTR patch against a base game).
+    fn is_bktr_patch(&self) -> bool {
+        (0..4).any(|i| {
+            u32le(&self.header, 0x244 + i * 0x10) != 0
+                && self.header[0x402 + i * 0x200] == 0
+                && self.header[0x404 + i * 0x200] == 4
+        })
+    }
+
+    /// True if this Program NCA is an update/patch rather than a base game.
+    fn is_patch(&self) -> bool {
+        self.is_bktr_patch() || (self.title_id() & 0xFFF) == 0x800
     }
 
     /// section i's header (0x200 bytes) and its storage, decrypted as its header says
@@ -365,27 +379,110 @@ fn bktr_entries(s: &dyn Storage, h: &[u8], entry: usize) -> R<(Vec<Vec<u8>>, u64
     Ok((out, total))
 }
 
-/// the program NCA of a package
-fn program(path: &Path, keys: &Keys) -> R<Nca> {
+/// Best-effort read of a Meta NCA (.cnmt.nca, or a Meta .nca in an .xci) to map each listed `<nca_id>.nca`
+/// to its PackagedContentMeta title version. Used to pick the newest update when a merged package has more than one.
+fn cnmt_versions(nca: &Nca, out: &mut HashMap<String, u32>) {
+    let Ok((h, s)) = nca.section(0, vec![]) else { return };
+    if h[2] != 1 {
+        return; // section 0 is PFS0
+    }
+    let Ok(entries) = container(&*s, u64le(h, 0x40)) else { return };
+    for (name, off, size) in entries {
+        if !name.to_ascii_lowercase().ends_with(".cnmt") || size < 0x20 || size > 1 << 20 {
+            continue;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if s.read(off, &mut buf).is_err() {
+            continue;
+        }
+        let version = u32le(&buf, 8);
+        let ext = u16::from_le_bytes([buf[0x0E], buf[0x0F]]) as usize;
+        let count = u16::from_le_bytes([buf[0x10], buf[0x11]]) as usize;
+        let base_off = 0x20 + ext;
+        for i in 0..count {
+            let e = base_off + i * 0x38;
+            if e + 0x38 > buf.len() {
+                break;
+            }
+            let nca_name = format!("{}.nca", hex(&buf[e + 0x20..e + 0x30]));
+            out.entry(nca_name).and_modify(|v| *v = (*v).max(version)).or_insert(version);
+        }
+    }
+}
+
+/// the base and/or update program NCAs of a package (merged .nsp/.xci packages carry both; DLC/control/manual NCAs are skipped)
+fn package_programs(path: &Path, keys: &Keys) -> R<(Option<Nca>, Option<Nca>)> {
     let f = Arc::new(File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?);
     let files = package_files(&f)?;
     let mut tickets = HashMap::new();
     for (n, o, l) in &files {
-        if let Some(id) = n.strip_suffix(".tik") {
+        let low = n.to_ascii_lowercase();
+        if let Some(id) = low.strip_suffix(".tik") {
             let mut t = vec![0u8; (*l).min(0x1000) as usize];
             Slice { f: f.clone(), base: *o }.read(0, &mut t)?;
-            tickets.insert(id.to_lowercase(), t);
+            tickets.insert(id.to_string(), t);
         }
     }
-    let mut best: Option<Nca> = None;
-    for (n, o, _) in files.iter().filter(|f| f.0.ends_with(".nca") && !f.0.ends_with(".cnmt.nca")) {
-        if let Some(nca) = Nca::open(&f, *o, keys, &tickets).map_err(|e| format!("{}: {}: {}", path.display(), n, e))? {
-            if best.as_ref().map_or(true, |b| nca.size() > b.size()) {
-                best = Some(nca);
+    let mut versions = HashMap::new();
+    let mut bases: Vec<Nca> = Vec::new();
+    let mut patches: Vec<(String, Nca)> = Vec::new();
+    let header_key = keys.get("header_key", 32)?;
+    for (n, o, _) in &files {
+        let low = n.to_ascii_lowercase();
+        if !low.ends_with(".nca") {
+            continue;
+        }
+        let mut header = vec![0u8; 0xC00];
+        Slice { f: f.clone(), base: *o }
+            .read(0, &mut header)
+            .map_err(|e| format!("{}: {}: {}", path.display(), n, e))?;
+        xts_decrypt(header_key, &mut header, 0x200);
+        if &header[0x200..0x204] != b"NCA3" {
+            return Err(format!(
+                "{}: {}: an NCA header does not decrypt (another console's keys, or a damaged package)",
+                path.display(),
+                n
+            ));
+        }
+        match header[0x205] {
+            0 => {
+                let nca = Nca::finish_open(&f, *o, header, keys, &tickets).map_err(|e| format!("{}: {}: {}", path.display(), n, e))?;
+                if nca.is_patch() {
+                    patches.push((low, nca));
+                } else {
+                    bases.push(nca);
+                }
             }
+            1 => {
+                // Meta (.cnmt.nca in .nsp, or <hash>.nca in .xci): best-effort version lookup
+                if let Ok(meta) = Nca::finish_open(&f, *o, header, keys, &tickets) {
+                    cnmt_versions(&meta, &mut versions);
+                }
+            }
+            _ => {} // control, manual, data, or DLC public data
         }
     }
-    best.ok_or_else(|| format!("{}: no program in it (an .nsp of a DLC, or not a game?)", path.display()))
+    let base = bases.into_iter().max_by_key(|n| n.size());
+    let patch = if patches.is_empty() {
+        None
+    } else {
+        let matching: Vec<(String, Nca)> = match &base {
+            Some(b) => {
+                let app = b.title_id() & !0xFFF;
+                if patches.iter().any(|(_, p)| (p.title_id() & !0xFFF) == app) {
+                    patches.into_iter().filter(|(_, p)| (p.title_id() & !0xFFF) == app).collect()
+                } else {
+                    patches
+                }
+            }
+            None => patches,
+        };
+        matching
+            .into_iter()
+            .max_by_key(|(name, p)| (versions.get(name).copied().unwrap_or(0), p.sdk_version(), p.size()))
+            .map(|(_, p)| p)
+    };
+    Ok((base, patch))
 }
 
 // ---------------------------------------------------------------------------------------------- RomFS
@@ -459,12 +556,34 @@ fn write_out(s: &dyn Storage, at: u64, size: u64, to: &Path) -> R<()> {
     w.flush().map_err(|e| format!("{}: {}", to.display(), e))
 }
 
-/// `game` (.xci or .nsp) and its `update` (.nsp) to out/exefs and out/romfs, as an extracted dump has them.
-/// say: a line for the log now and then (the RomFS is about 7.5 GB).
+/// `game` (.xci or .nsp, standalone or merged with its update) and optional `update` (.nsp) to out/exefs and out/romfs,
+/// as an extracted dump has them. say: a line for the log now and then (the RomFS is about 7.5 GB).
 pub fn unpack(game: &Path, update: Option<&Path>, keys: &Path, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
     let keys = Keys::read(keys)?;
-    let base = program(game, &keys)?;
-    let upd = update.map(|u| program(u, &keys)).transpose()?;
+    let (base, embedded_upd) = package_programs(game, &keys)?;
+    let (upd, upd_label) = match update {
+        Some(u) => {
+            let (u_base, u_patch) = package_programs(u, &keys)?;
+            let chosen = u_patch.or(u_base).ok_or_else(|| {
+                format!("{}: no program in it (an .nsp of a DLC, or not a game?)", u.display())
+            })?;
+            (Some(chosen), u.display().to_string())
+        }
+        None => (embedded_upd, game.display().to_string()),
+    };
+    let base = base.ok_or_else(|| {
+        if upd.is_some() {
+            format!(
+                "{}: this package only contains an update (no base game); pass the base game as --dump and this file as --update",
+                game.display()
+            )
+        } else {
+            format!("{}: no program in it (an .nsp of a DLC, or not a game?)", game.display())
+        }
+    })?;
+    if update.is_none() && upd.is_some() {
+        say("  merged package: applying embedded update".into());
+    }
     // the ExeFS: the update's when there is one (an update's program is whole), else the game's
     let exe = upd.as_ref().unwrap_or(&base);
     let i = exe.find(1)?;
@@ -478,20 +597,26 @@ pub fn unpack(game: &Path, update: Option<&Path>, keys: &Path, out: &Path, say: 
     let (bh, bs) = base.section(b, vec![])?;
     let romfs: Arc<dyn Storage> = match &upd {
         None => Arc::new(Sub(bs, romfs_level(bh)?)),
-        Some(u) => {
-            let p = u.find(0)?;
-            let (ph, plain) = u.section(p, vec![])?;
-            if ph[4] != 4 {
-                return Err(format!("{}: not an update of a game (its RomFS has no BKTR patch)", update.unwrap().display()));
+        Some(u) => match u.find(0) {
+            Ok(p) => {
+                let (ph, plain) = u.section(p, vec![])?;
+                if ph[4] == 4 {
+                    let (subs, _) = bktr_entries(&*plain, &ph[0x120..0x140], 0x10)?;
+                    let mut ex: Vec<(u64, u32)> = subs.iter().map(|e| (u64le(e, 0), u32le(e, 12))).collect();
+                    ex.push((u64le(ph, 0x100), u32le(ph, 0x140))); // the tables themselves: the section's own counter
+                    let (_, patch) = u.section(p, ex)?;
+                    let (rel, end) = bktr_entries(&*patch, &ph[0x100..0x120], 0x14)?;
+                    let map = rel.iter().map(|e| (u64le(e, 0), u64le(e, 8), u32le(e, 16) != 0)).collect();
+                    Arc::new(Sub(Arc::new(Indirect { base: bs, patch, map, end }), romfs_level(ph)?))
+                } else if (u.title_id() & 0xFFF) == 0x800 {
+                    Arc::new(Sub(plain, romfs_level(ph)?))
+                } else {
+                    return Err(format!("{}: not an update of a game (its RomFS has no BKTR patch)", upd_label));
+                }
             }
-            let (subs, _) = bktr_entries(&*plain, &ph[0x120..0x140], 0x10)?;
-            let mut ex: Vec<(u64, u32)> = subs.iter().map(|e| (u64le(e, 0), u32le(e, 12))).collect();
-            ex.push((u64le(ph, 0x100), u32le(ph, 0x140))); // the tables themselves: the section's own counter
-            let (_, patch) = u.section(p, ex)?;
-            let (rel, end) = bktr_entries(&*patch, &ph[0x100..0x120], 0x14)?;
-            let map = rel.iter().map(|e| (u64le(e, 0), u64le(e, 8), u32le(e, 16) != 0)).collect();
-            Arc::new(Sub(Arc::new(Indirect { base: bs, patch, map, end }), romfs_level(ph)?))
-        }
+            Err(_) if (u.title_id() & 0xFFF) == 0x800 => Arc::new(Sub(bs, romfs_level(bh)?)),
+            Err(e) => return Err(e),
+        },
     };
     let files = romfs_files(&*romfs)?;
     let total: u64 = files.iter().map(|f| f.2).sum();
@@ -617,5 +742,409 @@ mod tests {
         }
         xts_decrypt(&key, &mut data, 0x200);
         assert_eq!(data, plain);
+    }
+
+    // ---- synthetic NCA3 / PFS0 / BKTR test builders ----
+    fn xts_encrypt(key: &[u8], data: &mut [u8], sector_size: usize) {
+        let (k1, k2) = (aes(&key[..16]), aes(&key[16..32]));
+        for (n, sector) in data.chunks_mut(sector_size).enumerate() {
+            let mut t = GenericArray::clone_from_slice(&(n as u128).to_be_bytes());
+            k2.encrypt_block(&mut t);
+            for b in sector.chunks_exact_mut(16) {
+                b.iter_mut().zip(t.iter()).for_each(|(x, y)| *x ^= y);
+                k1.encrypt_block(GenericArray::from_mut_slice(b));
+                b.iter_mut().zip(t.iter()).for_each(|(x, y)| *x ^= y);
+                let carry = t[15] >> 7;
+                for j in (1..16).rev() {
+                    t[j] = (t[j] << 1) | (t[j - 1] >> 7);
+                }
+                t[0] = (t[0] << 1) ^ if carry != 0 { 0x87 } else { 0 };
+            }
+        }
+    }
+
+    fn ecb_encrypt(key: &[u8], data: &mut [u8]) {
+        let c = aes(key);
+        data.chunks_exact_mut(16).for_each(|b| c.encrypt_block(GenericArray::from_mut_slice(b)));
+    }
+
+    fn ctr_xor(key: &[u8], nca_off: u64, iv: [u8; 8], ex: &[(u64, u32)], data: &mut [u8]) {
+        let cipher = aes(key);
+        let mut i = 0;
+        for (idx, chunk) in data.chunks_mut(16).enumerate() {
+            let at = idx as u64 * 16;
+            while i < ex.len() && ex[i].0 <= at {
+                i += 1;
+            }
+            let mut b = [0u8; 16];
+            b[..8].copy_from_slice(&iv);
+            if i > 0 {
+                b[4..8].copy_from_slice(&ex[i - 1].1.to_be_bytes());
+            }
+            b[8..].copy_from_slice(&((nca_off + at) >> 4).to_be_bytes());
+            let mut ks = GenericArray::from(b);
+            cipher.encrypt_block(&mut ks);
+            for (d, k) in chunk.iter_mut().zip(ks.iter()) {
+                *d ^= *k;
+            }
+        }
+    }
+
+    fn build_pfs0(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut strtab = Vec::new();
+        let mut name_offs = Vec::new();
+        for (name, _) in entries {
+            name_offs.push(strtab.len() as u32);
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+        }
+        while strtab.len() % 16 != 0 {
+            strtab.push(0);
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"PFS0");
+        out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let mut off = 0u64;
+        for ((_, data), name_off) in entries.iter().zip(&name_offs) {
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            out.extend_from_slice(&name_off.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            off += data.len() as u64;
+        }
+        out.extend_from_slice(&strtab);
+        for (_, data) in entries {
+            out.extend_from_slice(data);
+        }
+        out
+    }
+
+    fn build_romfs(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut dirs = Vec::new();
+        for w in [0u32, u32::MAX, u32::MAX, if files.is_empty() { u32::MAX } else { 0 }, 0] {
+            dirs.extend_from_slice(&w.to_le_bytes());
+        }
+        dirs.extend_from_slice(&0u32.to_le_bytes()); // root name len = 0
+        let mut ftab = Vec::new();
+        let mut data = Vec::new();
+        let mut f_offsets = Vec::new();
+        let mut cur = 0u32;
+        for (name, _) in files {
+            f_offsets.push(cur);
+            let padded = (name.len() + 3) & !3;
+            cur += (0x20 + padded) as u32;
+        }
+        for (idx, (name, body)) in files.iter().enumerate() {
+            let sibling = f_offsets.get(idx + 1).copied().unwrap_or(u32::MAX);
+            ftab.extend_from_slice(&0u32.to_le_bytes()); // parent
+            ftab.extend_from_slice(&sibling.to_le_bytes());
+            ftab.extend_from_slice(&(data.len() as u64).to_le_bytes());
+            ftab.extend_from_slice(&(body.len() as u64).to_le_bytes());
+            ftab.extend_from_slice(&0u32.to_le_bytes()); // hash
+            ftab.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            ftab.extend_from_slice(name.as_bytes());
+            while ftab.len() % 4 != 0 {
+                ftab.push(0);
+            }
+            data.extend_from_slice(body);
+        }
+        let d_at = 0x50u64;
+        let f_at = d_at + dirs.len() as u64;
+        let data_at = f_at + ftab.len() as u64;
+        let mut img = Vec::new();
+        for v in [0x50u64, 0, 0, d_at, dirs.len() as u64, 0, 0, f_at, ftab.len() as u64, data_at] {
+            img.extend_from_slice(&v.to_le_bytes());
+        }
+        img.extend_from_slice(&dirs);
+        img.extend_from_slice(&ftab);
+        img.extend_from_slice(&data);
+        img
+    }
+
+    fn build_bktr_table(entries: &[Vec<u8>], total: u64) -> Vec<u8> {
+        let mut t = vec![0u8; 0x8000];
+        t[4..8].copy_from_slice(&1u32.to_le_bytes()); // 1 bucket
+        t[8..16].copy_from_slice(&total.to_le_bytes());
+        let bucket = &mut t[0x4000..0x8000];
+        bucket[4..8].copy_from_slice(&(entries.len() as u32).to_le_bytes());
+        let mut pos = 0x10;
+        for e in entries {
+            bucket[pos..pos + e.len()].copy_from_slice(e);
+            pos += e.len();
+        }
+        t
+    }
+
+    fn build_nca(
+        header_key: &[u8; 32],
+        kak: &[u8; 16],
+        sec_key: &[u8; 16],
+        content_type: u8,
+        title_id: u64,
+        sdk_ver: u32,
+        sections: &[(u8, u8, Vec<u8>, Option<([u8; 0x20], [u8; 0x20], u32)>)],
+        pad_size: usize,
+    ) -> Vec<u8> {
+        let mut hdr = vec![0u8; 0xC00];
+        hdr[0x200..0x204].copy_from_slice(b"NCA3");
+        hdr[0x205] = content_type;
+        hdr[0x206] = 1; // rev 0
+        hdr[0x210..0x218].copy_from_slice(&title_id.to_le_bytes());
+        hdr[0x21C..0x220].copy_from_slice(&sdk_ver.to_le_bytes());
+        let mut key_area = [0u8; 0x40];
+        key_area[0x20..0x30].copy_from_slice(sec_key);
+        ecb_encrypt(kak, &mut key_area);
+        hdr[0x300..0x340].copy_from_slice(&key_area);
+
+        let mut body = Vec::new();
+        let mut cur_media = 0xC00u32 / 0x200;
+        for (idx, (fs_type, crypt_type, raw, bktr)) in sections.iter().enumerate() {
+            let mut sec_data = raw.clone();
+            let aligned = (sec_data.len() + 0x1FF) & !0x1FF;
+            sec_data.resize(aligned.max(0x200), 0);
+            let start_media = cur_media;
+            let end_media = start_media + (sec_data.len() / 0x200) as u32;
+            cur_media = end_media;
+
+            hdr[0x240 + idx * 0x10..0x244 + idx * 0x10].copy_from_slice(&start_media.to_le_bytes());
+            hdr[0x244 + idx * 0x10..0x248 + idx * 0x10].copy_from_slice(&end_media.to_le_bytes());
+
+            let sh = &mut hdr[0x400 + idx * 0x200..0x600 + idx * 0x200];
+            sh[2] = *fs_type;
+            sh[4] = *crypt_type;
+            if *fs_type == 0 {
+                sh[8..12].copy_from_slice(b"IVFC");
+                // romfs_level = 0
+            }
+            let iv_le = (idx as u64 + 1).to_le_bytes();
+            sh[0x140..0x148].copy_from_slice(&iv_le);
+            let mut iv = [0u8; 8];
+            iv.iter_mut().zip(iv_le.iter().rev()).for_each(|(a, b)| *a = *b);
+
+            if *crypt_type == 3 {
+                ctr_xor(sec_key, start_media as u64 * 0x200, iv, &[], &mut sec_data);
+            } else if *crypt_type == 4 {
+                let (rel_hdr, sub_hdr, sub_ctr) = bktr.as_ref().unwrap();
+                sh[0x100..0x120].copy_from_slice(rel_hdr);
+                sh[0x120..0x140].copy_from_slice(sub_hdr);
+                let rel_off = u64le(rel_hdr, 0);
+                let own_ctr = u32le(sh, 0x140);
+                // encrypt section with CTR-EX: data uses sub_ctr, BKTR tables from rel_off use own_ctr
+                let ex = vec![(0u64, *sub_ctr), (rel_off, own_ctr)];
+                ctr_xor(sec_key, start_media as u64 * 0x200, iv, &ex, &mut sec_data);
+            }
+            body.extend_from_slice(&sec_data);
+        }
+        let total_size = (0xC00 + body.len()).max(pad_size);
+        hdr[0x208..0x210].copy_from_slice(&(total_size as u64).to_le_bytes());
+        xts_encrypt(header_key, &mut hdr, 0x200);
+        let mut nca = hdr;
+        nca.extend_from_slice(&body);
+        nca.resize(total_size, 0);
+        nca
+    }
+
+    fn build_patch_nca(
+        header_key: &[u8; 32],
+        kak: &[u8; 16],
+        sec_key: &[u8; 16],
+        title_id: u64,
+        sdk_ver: u32,
+        main_bytes: &[u8],
+        base_romfs_len: u64,
+        patched_romfs: &[u8],
+        keep_from_base_tail: u64,
+        pad_size: usize,
+    ) -> Vec<u8> {
+        let exefs = build_pfs0(&[("main", main_bytes)]);
+        // Put the patched prefix in the patch section, and relocate the tail from base RomFS
+        let patch_prefix_len = (patched_romfs.len() as u64 - keep_from_base_tail) as usize;
+        let mut romfs_sec = patched_romfs[..patch_prefix_len].to_vec();
+        let pad_to = (romfs_sec.len() + 0x1FF) & !0x1FF;
+        romfs_sec.resize(pad_to.max(0x200), 0);
+
+        let rel_off = romfs_sec.len() as u64;
+        let mut rel_entries = Vec::new();
+        let mut e0 = Vec::new();
+        e0.extend_from_slice(&0u64.to_le_bytes());
+        e0.extend_from_slice(&0u64.to_le_bytes());
+        e0.extend_from_slice(&1u32.to_le_bytes()); // from patch
+        rel_entries.push(e0);
+        if keep_from_base_tail > 0 {
+            let mut e1 = Vec::new();
+            e1.extend_from_slice(&(patch_prefix_len as u64).to_le_bytes());
+            e1.extend_from_slice(&(base_romfs_len - keep_from_base_tail).to_le_bytes());
+            e1.extend_from_slice(&0u32.to_le_bytes()); // from base
+            rel_entries.push(e1);
+        }
+        let rel_table = build_bktr_table(&rel_entries, patched_romfs.len() as u64);
+        romfs_sec.extend_from_slice(&rel_table);
+
+        let sub_off = romfs_sec.len() as u64;
+        let sub_ctr = 7u32;
+        let mut sub_e = Vec::new();
+        sub_e.extend_from_slice(&0u64.to_le_bytes());
+        sub_e.extend_from_slice(&0u32.to_le_bytes());
+        sub_e.extend_from_slice(&sub_ctr.to_le_bytes());
+        let sub_table = build_bktr_table(&[sub_e], rel_off);
+        romfs_sec.extend_from_slice(&sub_table);
+
+        let mut rel_hdr = [0u8; 0x20];
+        rel_hdr[0..8].copy_from_slice(&rel_off.to_le_bytes());
+        rel_hdr[8..16].copy_from_slice(&(rel_table.len() as u64).to_le_bytes());
+        rel_hdr[0x10..0x14].copy_from_slice(b"BKTR");
+        let mut sub_hdr = [0u8; 0x20];
+        sub_hdr[0..8].copy_from_slice(&sub_off.to_le_bytes());
+        sub_hdr[8..16].copy_from_slice(&(sub_table.len() as u64).to_le_bytes());
+        sub_hdr[0x10..0x14].copy_from_slice(b"BKTR");
+
+        build_nca(
+            header_key,
+            kak,
+            sec_key,
+            0,
+            title_id,
+            sdk_ver,
+            &[
+                (1, 3, exefs, None),
+                (0, 4, romfs_sec, Some((rel_hdr, sub_hdr, sub_ctr))),
+            ],
+            pad_size,
+        )
+    }
+
+    fn build_cnmt_nca(
+        header_key: &[u8; 32],
+        kak: &[u8; 16],
+        sec_key: &[u8; 16],
+        title_id: u64,
+        version: u32,
+        program_nca_id: &[u8; 16],
+    ) -> Vec<u8> {
+        let mut cnmt = vec![0u8; 0x20 + 0x10 + 0x38];
+        cnmt[0..8].copy_from_slice(&title_id.to_le_bytes());
+        cnmt[8..12].copy_from_slice(&version.to_le_bytes());
+        cnmt[0x0C] = 0x81; // Patch
+        cnmt[0x0E..0x10].copy_from_slice(&0x10u16.to_le_bytes()); // ext header size
+        cnmt[0x10..0x12].copy_from_slice(&1u16.to_le_bytes()); // 1 content entry
+        cnmt[0x30 + 0x20..0x30 + 0x30].copy_from_slice(program_nca_id);
+        cnmt[0x30 + 0x36] = 1; // Program
+        let pfs = build_pfs0(&[("Patch.cnmt", &cnmt)]);
+        build_nca(header_key, kak, sec_key, 1, title_id, 0, &[(1, 3, pfs, None)], 0)
+    }
+
+    #[test]
+    fn merged_nsp_and_update_selection() {
+        let header_key = [0x11u8; 32];
+        let kak = [0x22u8; 16];
+        let sec_key = [0x33u8; 16];
+        let tmp = std::env::temp_dir().join(format!("hlbuild_nx_merged_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let keys_path = tmp.join("prod.keys");
+        fs::write(
+            &keys_path,
+            format!("header_key = {}\nkey_area_key_application_00 = {}\n", hex(&header_key), hex(&kak)),
+        )
+        .unwrap();
+
+        let base_romfs = build_romfs(&[("a.txt", b"BASE"), ("b.txt", b"KEEP")]);
+        let v140_romfs = build_romfs(&[("a.txt", b"V140"), ("b.txt", b"KEEP")]);
+        let v120_romfs = build_romfs(&[("a.txt", b"V120"), ("b.txt", b"KEEP")]);
+        // Both base and patched RomFS have identical layout so the last 4 bytes ("KEEP") come from base via BKTR
+        let base_exefs = build_pfs0(&[("main", b"base-main")]);
+        let base_nca = build_nca(
+            &header_key,
+            &kak,
+            &sec_key,
+            0,
+            0x0100_DCA0_064A_6000,
+            0x0007_0300,
+            &[(1, 3, base_exefs, None), (0, 3, base_romfs.clone(), None)],
+            0x40000, // larger than update NCAs
+        );
+        let v140_id = [0xAAu8; 16];
+        let v120_id = [0xBBu8; 16];
+        let v140_nca = build_patch_nca(
+            &header_key,
+            &kak,
+            &sec_key,
+            0x0100_DCA0_064A_6800,
+            0x0007_0302,
+            b"v140-main",
+            base_romfs.len() as u64,
+            &v140_romfs,
+            4,
+            0x18000,
+        );
+        let v120_nca = build_patch_nca(
+            &header_key,
+            &kak,
+            &sec_key,
+            0x0100_DCA0_064A_6800,
+            0x0007_0302,
+            b"v120-main",
+            base_romfs.len() as u64,
+            &v120_romfs,
+            4,
+            0x20000, // deliberately larger than v140_nca to verify CNMT version wins over size
+        );
+        let cnmt_140 = build_cnmt_nca(&header_key, &kak, &sec_key, 0x0100_DCA0_064A_6800, 327_680, &v140_id);
+        let cnmt_120 = build_cnmt_nca(&header_key, &kak, &sec_key, 0x0100_DCA0_064A_6800, 131_072, &v120_id);
+        // DLC PublicData NCA (content_type == 5) with non-zero rights and no ticket: must be skipped cleanly
+        let mut dlc_hdr = vec![0u8; 0xC00];
+        dlc_hdr[0x200..0x204].copy_from_slice(b"NCA3");
+        dlc_hdr[0x205] = 5; // PublicData
+        dlc_hdr[0x230..0x240].fill(0x5A);
+        xts_encrypt(&header_key, &mut dlc_hdr, 0x200);
+
+        // 1. Merged NSP with base + two updates (v1.2.0 & v1.4.0) + CNMTs + DLC NCA
+        let v140_name = format!("{}.nca", hex(&v140_id));
+        let v120_name = format!("{}.nca", hex(&v120_id));
+        let merged_nsp = tmp.join("merged.nsp");
+        fs::write(
+            &merged_nsp,
+            build_pfs0(&[
+                ("base.nca", &base_nca),
+                (&v120_name, &v120_nca),
+                (&v140_name, &v140_nca),
+                ("c120.cnmt.nca", &cnmt_120),
+                ("c140.cnmt.nca", &cnmt_140),
+                ("dlc.nca", &dlc_hdr),
+            ]),
+        )
+        .unwrap();
+
+        let out1 = tmp.join("out_merged");
+        let msgs = std::sync::Mutex::new(Vec::new());
+        unpack(&merged_nsp, None, &keys_path, &out1, &|l| msgs.lock().unwrap().push(l)).unwrap();
+        assert_eq!(fs::read(out1.join("exefs/main")).unwrap(), b"v140-main");
+        assert_eq!(fs::read(out1.join("romfs/a.txt")).unwrap(), b"V140");
+        assert_eq!(fs::read(out1.join("romfs/b.txt")).unwrap(), b"KEEP");
+        assert!(msgs.lock().unwrap().iter().any(|m| m.contains("merged package")));
+
+        // 2. Explicit --update overrides the embedded update in a merged NSP
+        let explicit_upd = tmp.join("v120.nsp");
+        fs::write(&explicit_upd, build_pfs0(&[(&v120_name, &v120_nca)])).unwrap();
+        let out2 = tmp.join("out_override");
+        unpack(&merged_nsp, Some(&explicit_upd), &keys_path, &out2, &|_| {}).unwrap();
+        assert_eq!(fs::read(out2.join("exefs/main")).unwrap(), b"v120-main");
+        assert_eq!(fs::read(out2.join("romfs/a.txt")).unwrap(), b"V120");
+        assert_eq!(fs::read(out2.join("romfs/b.txt")).unwrap(), b"KEEP");
+
+        // 3. Update-only NSP passed as --dump produces a clear error
+        let err = unpack(&explicit_upd, None, &keys_path, &tmp.join("out_bad"), &|_| {}).unwrap_err();
+        assert!(err.contains("only contains an update"), "unexpected error: {}", err);
+
+        // 4. Base NSP passed as --update is still rejected
+        let base_only = tmp.join("base.nsp");
+        fs::write(&base_only, build_pfs0(&[("base.nca", &base_nca)])).unwrap();
+        let err = unpack(&base_only, Some(&base_only), &keys_path, &tmp.join("out_bad2"), &|_| {}).unwrap_err();
+        assert!(err.contains("not an update of a game"), "unexpected error: {}", err);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
