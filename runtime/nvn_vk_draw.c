@@ -1116,7 +1116,7 @@ static void vt_layout(VTex *vt, VkImageLayout to) {
  *   (after the GPU has finished using that VTex) right before its VkImageViews are destroyed. */
 typedef struct {
     int32_t cfmt[8], dfmt;                         /* VkFormat; 0 (VK_FORMAT_UNDEFINED) = unused slot / no depth */
-    uint8_t clayout[8], dlayout;                   /* 0 = COLOR/DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1 = GENERAL */
+    uint8_t clayout[8], dlayout;                   /* 0 = COLOR/DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 1 = GENERAL, 2 = DEPTH_STENCIL_READ_ONLY_OPTIMAL */
     uint8_t ncolor, samples, load_dont_care, pad;
 } RpKey;
 typedef struct RpEntry { RpKey k; VkRenderPass rp; struct RpEntry *next; } RpEntry;
@@ -1155,7 +1155,7 @@ static VkRenderPass rp_get(const RpKey *k0) {
     VkAttachmentDescription atts[9];
     VkAttachmentReference cref[8], dref;
     uint32_t natt = 0;
-    int has_color = 0, has_depth = k.dfmt != 0, any_general = 0;
+    int has_color = 0, has_depth = k.dfmt != 0;
     for (int i = 0; i < k.ncolor; i++) {
         if (k.cfmt[i]) {
             VkImageLayout lay = k.clayout[i] ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1167,24 +1167,24 @@ static VkRenderPass rp_get(const RpKey *k0) {
             a->stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a->stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             a->initialLayout = lay; a->finalLayout = lay;
             cref[i].attachment = natt; cref[i].layout = lay;
-            natt++; has_color = 1; if (k.clayout[i]) any_general = 1;
+            natt++; has_color = 1;
         } else {
             cref[i].attachment = VK_ATTACHMENT_UNUSED; cref[i].layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
     }
     if (has_depth) {
-        VkImageLayout lay = k.dlayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        VkImageLayout lay = k.dlayout == 2 ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : k.dlayout ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         VkFlags asp = fmt_aspect((VkFormat)k.dfmt);
         VkAttachmentDescription *a = &atts[natt];
         memset(a, 0, sizeof *a);
         a->format = (VkFormat)k.dfmt; a->samples = (VkSampleCountFlagBits)k.samples;
         a->loadOp = (asp & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        a->storeOp = (asp & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a->storeOp = (asp & VK_IMAGE_ASPECT_DEPTH_BIT) ? (k.dlayout == 2 ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE) : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a->stencilLoadOp = (asp & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        a->stencilStoreOp = (asp & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a->stencilStoreOp = (asp & VK_IMAGE_ASPECT_STENCIL_BIT) ? (k.dlayout == 2 ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE) : VK_ATTACHMENT_STORE_OP_DONT_CARE;
         a->initialLayout = lay; a->finalLayout = lay;
         dref.attachment = natt; dref.layout = lay;
-        natt++; if (k.dlayout) any_general = 1;
+        natt++;
     }
     VkSubpassDescription sub;
     memset(&sub, 0, sizeof sub);
@@ -1194,14 +1194,14 @@ static VkRenderPass rp_get(const RpKey *k0) {
     VkSubpassDependency dep[2];
     uint32_t ndep = 0;
     if (natt) {
-        VkPipelineStageFlags stg = 0; VkAccessFlags acc = 0;
+        /* Always include FRAGMENT_SHADER/SHADER_READ so feedback (GENERAL / READ_ONLY) render passes stay compatible
+         * with pipelines built against optimal-layout render passes (VUID-vkCmdDraw-renderPass-02684). */
+        VkPipelineStageFlags stg = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        VkAccessFlags acc = VK_ACCESS_SHADER_READ_BIT;
         if (has_color) { stg |= VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; acc |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; }
         if (has_depth) { stg |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT; acc |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; }
-        if (any_general) { stg |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; acc |= VK_ACCESS_SHADER_READ_BIT; }
-        if (stg) {
-            dep[ndep++] = (VkSubpassDependency){VK_SUBPASS_EXTERNAL, 0, stg, stg, acc, acc, 0};
-            dep[ndep++] = (VkSubpassDependency){0, VK_SUBPASS_EXTERNAL, stg, stg, acc, acc, 0};
-        }
+        dep[ndep++] = (VkSubpassDependency){VK_SUBPASS_EXTERNAL, 0, stg, stg, acc, acc, 0};
+        dep[ndep++] = (VkSubpassDependency){0, VK_SUBPASS_EXTERNAL, stg, stg, acc, acc, 0};
     }
     VkRenderPassCreateInfo ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
     ci.attachmentCount = natt; ci.pAttachments = natt ? atts : NULL;
@@ -2434,7 +2434,10 @@ static int pass_begin(void) {
             twin_copy(vt, tw, lv, ly, 1);
             vt_layout(tw, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
             ca[i].imageView = twin_view(tw, lv, ly); ca[i].imageLayout = tw->layout;
-            if (!w) { w = lvl_(vt->w, lv); h = lvl_(vt->h, lv); }
+            cfmt[i] = tw->fmt; clayout[i] = 0; samples = tw->samples;
+            int lw = lvl_(vt->w, lv), lh = lvl_(vt->h, lv);
+            if (!w) { w = lw; h = lh; }
+            else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
             R.twin[R.ntwin].d = vt; R.twin[R.ntwin].c = tw; R.twin[R.ntwin].level = lv; R.twin[R.ntwin].layer = ly; R.ntwin++;
             continue;
         }
@@ -2461,7 +2464,7 @@ static int pass_begin(void) {
             da.imageView = target_view(&R.depth, vt); da.imageLayout = vt->layout;
             if (vt->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) ri.pDepthAttachment = &da;
             if (vt->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) ri.pStencilAttachment = &da;
-            dfmt = vt->fmt; dlayout = vt->layout == VK_IMAGE_LAYOUT_GENERAL ? 1 : 0; samples = vt->samples; has_depth = 1;
+            dfmt = vt->fmt; dlayout = vt->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL ? 2 : vt->layout == VK_IMAGE_LAYOUT_GENERAL ? 1 : 0; samples = vt->samples; has_depth = 1;
             int lw = lvl_(vt->w, target_level(&R.depth)), lh = lvl_(vt->h, target_level(&R.depth));
             if (!w) { w = lw; h = lh; if (vt->rs) { R.pass_rs = 1; R.pass_sx = vt->sx; R.pass_sy = vt->sy; } }
             else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
@@ -5282,7 +5285,13 @@ static int pkey_targets_of(PKey *k, int ncol, const TargetRef *col, const Target
         if (!col[i].tex || col[i].tex->dead) continue;
         VTex *vt = col[i].tex->vk;
         if (!vt) { all = 0; continue; }
-        if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) continue;
+        if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) {
+            if ((col[i].view.set & 0x84) == 0x84 && vt->fmt == VK_FORMAT_D16_UNORM && !vt->is3d && vt->samples == 1) {
+                int ex, dec;
+                if (tex_vkfmt(col[i].view.format, &ex, &dec) == VK_FORMAT_R16_UNORM) { k->cfmt[i] = (int32_t)VK_FORMAT_R16_UNORM; k->samples = 1; }
+            }
+            continue;
+        }
         k->cfmt[i] = (int32_t)target_vkfmt(&col[i], vt); k->samples = (uint8_t)vt->samples;
     }
     if (depth->tex && !depth->tex->dead) { VTex *vt = depth->tex->vk; if (!vt) all = 0; else if (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT) { k->dfmt = (int32_t)vt->fmt; k->samples = (uint8_t)vt->samples; } }
@@ -7788,6 +7797,7 @@ static void vkd_shutdown(void) {
     vkDestroyBuffer(V.device, R.ring, NULL); vkDestroyBuffer(V.device, R.zero, NULL);
     if (GE.ok > 0) { for (int i = 0; i < NSLOT; i++) vkDestroyBuffer(V.device, GE.req[i], NULL); vkDestroyPipeline(V.device, GE.pipe, NULL); vkDestroyPipelineLayout(V.device, GE.pl, NULL); vkDestroyDescriptorSetLayout(V.device, GE.dl, NULL); printf("nvn_vk: the stand-in for drawIndirectCount: %lld compute passes for %lld records, %lld draws it could not take\n", (long long)g_gce_flushes, (long long)g_gce_reqs, (long long)g_gce_splits); memset(&GE, 0, sizeof GE); }
     if (g_gcp_sbuf) { vkDestroyBuffer(V.device, g_gcp_sbuf, NULL); g_gcp_sbuf = NULL; }
+    if (g_twin_buf.buf) { vkDestroyBuffer(V.device, g_twin_buf.buf, NULL); g_twin_buf.buf = NULL; g_twin_buf.size = 0; }
     for (int b = 0; b < g_nblk; b++) if (g_blk[b]) { vkFreeMemory(V.device, g_blk[b]->mem, NULL); free(g_blk[b]); g_blk[b] = NULL; }
     R.ring = NULL;
     printf("nvn_vk: tessellated draws: %lld, with %lld pipelines\n", (long long)g_tess_draws, (long long)g_tess_pipes);
