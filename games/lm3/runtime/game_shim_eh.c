@@ -36,6 +36,22 @@ void h_aspect(Ctx *c) {
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
 
+/* Live scene render scale (runtime/nvn_vk_draw.c rs_scale / rs_apply; 0 = 1.0): read by h_taa_jitter below so the game's
+ * Halton(2,3) camera jitter matches the scaled render target even across live F1 resolution_scale changes. */
+__declspec(dllexport) volatile float game_rs_sx, game_rs_sy;
+
+/* TAA Halton(2,3) NDC jitter (0x442a40, called by camera projection 0x67b454 and TemporalAAResolve 0x443998; issue #94):
+ * main divides by its fixed 1920x1080 render size, so at resolution_scale > 1.0 the scene jitters by +-0.5 * scale scaled
+ * pixels, exceeding TemporalAAResolve's 1-texel neighborhood clamp and making stationary geometry tremble/shimmer. Dividing
+ * the NDC jitter by the live scene render scale keeps it at +-0.5 scaled pixels. */
+void f_7100442a40(Ctx *c);
+void h_taa_jitter(Ctx *c) {
+    f_7100442a40(c);
+    float sx = game_rs_sx, sy = game_rs_sy;
+    if (sx > 0.0f && sx != 1.0f) c->v[0].f[0] /= sx;
+    if (sy > 0.0f && sy != 1.0f) c->v[1].f[0] /= sy;
+}
+
 /* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
  * slot this frame, the slot it used last frame. A game fills it from a host override of its upload; empty (as here),
  * objects keep the camera's vector. */

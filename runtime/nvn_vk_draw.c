@@ -972,6 +972,7 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4 in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
+__declspec(dllimport) extern volatile float game_rs_sx, game_rs_sy;      /* game_shim_eh.c h_taa_jitter: live scene render scale */
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("HL_VK_SCALE");
@@ -984,6 +985,8 @@ static float rs_scale(void) {
         g_rs_mode = gfx_options()->upscaler;
         float r = v / fsr_ratio(g_rs_mode);
         g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
+        game_rs_sx = g_rs_r;
+        game_rs_sy = g_rs_r;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
         g_rs = v;
     }

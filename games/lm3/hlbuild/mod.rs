@@ -14,7 +14,7 @@ pub const NAME: &str = "lm3";
 pub const RUNTIME_SOURCES: &[&str] = &["lm3_imports.c", "prompts.c", "debug_menu.c", "presence.c"];
 
 /// data the game library exports to the runtime besides the tables every game has (../runtime/game_shim_eh.c)
-pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases", "game_mv_pairs"];
+pub const EXPORTS: &[&str] = &["game_fsr_w", "game_fsr_h", "game_fsr_phases", "game_mv_pairs", "game_rs_sx", "game_rs_sy"];
 
 // ---- the one version this port handles
 pub const VERSION: &str = "Luigi's Mansion 3 version 1.4.0, the latest update (0100DCA0064A6000), the build with main build ID 79e5950ffa85acf6 (nnSdk 7.3.2)";
@@ -55,6 +55,8 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x710079f320, "frame_timer"),
     // Archive::Unload (reached through vtable 0x7101692190+0x18 only): drain deferred entity deletions before a synchronous unload frees their assets
     (0x710001e6f0, "archive_unload"),
+    // TAA Halton(2,3) NDC jitter (called by camera projection 0x67b454 and TemporalAAResolve 0x443998): divide by live scene render scale so jitter stays +-0.5 scaled pixels
+    (0x7100442a40, "taa_jitter"),
 ];
 
 /// instruction patches of main, checked against the words the binary has (im.patches), and its frame counters
