@@ -2,6 +2,15 @@
 
 <p align="center"><img src="docs/logo/hotel-luigi-lockup.svg" alt="Hotel Luigi logo" width="440"></p>
 
+<p align="center">
+  <a href="https://github.com/Zexyen/Hotel-Luigi/releases">
+    <img src="https://img.shields.io/github/downloads/Zexyen/Hotel-Luigi/total" alt="GitHub Downloads (all assets, all releases)">
+  </a>
+  <a href="https://discord.gg/HtNpZzJgSq">
+    <img src="https://img.shields.io/badge/Discord-Zexcomps-5865F2?logo=discord&logoColor=white" alt="Join the Zexcomps Discord">
+  </a>
+</p>
+
 <p align="center"><a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
 
 A native PC port of *Luigi's Mansion 3*, built by static recompilation: the Switch binary's ARM64 code is translated to C
