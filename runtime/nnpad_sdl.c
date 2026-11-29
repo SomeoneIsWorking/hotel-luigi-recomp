@@ -48,8 +48,8 @@ typedef struct {
     int used, ignored;
     SDL_JoystickID id; SDL_Gamepad *gp; SDL_Joystick *js;
     int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt;
-    int motion_live, sensor_retries;
-    ULONGLONG added_ms, sensor_retry_ms;
+    int motion_live, sensor_retries, sensor_stalled;
+    ULONGLONG added_ms, sensor_retry_ms, sensor_rx_ms, sensor_live_ms;
     char guid[40], name[80];
     Uint16 rl, rh, rwant_l, rwant_h; int rpend; ULONGLONG rsent;
     int armed;                          /* [witchtime] stick axes (bit i = LX LY RX RY) of an unmapped joystick seen near the centre */
@@ -618,6 +618,26 @@ static int is_switch_pad(int gtype) {
     return gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
            gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 }
+static void recover_sensors(Dev *d) {
+    if (!d->gp) return;
+    /* #108: Switch Pro / single Joy-Con over HIDAPI: when SDL already considers sensors enabled, send
+     * SetInputReportMode(0x30) + EnableIMU(1) directly via SDL_SendGamepadEffect. This bypasses SDL_hidapi_switch's
+     * cached m_nCurrentInputMode check (which skips 0x30 if Steam switched the controller to 0x3F before any 0x3F
+     * report was read) and avoids toggling IMU off before turning it back on. Falls back to enable_sensors(d, 1)
+     * for combined Joy-Con pairs, non-HIDAPI drivers (e.g. Linux hid-nintendo), or if the subcommand is not ACKed. */
+    if (is_switch_pad(d->gtype) && d->gtype != SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR && !d->virt &&
+        (d->has_accel || d->has_gyro) &&
+        (!d->has_accel || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_ACCEL)) &&
+        (!d->has_gyro || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO))) {
+        static const Uint8 cmd_full[2] = {0x03, 0x30};   /* SetInputReportMode -> FullControllerState (0x30) */
+        static const Uint8 cmd_imu[2]  = {0x40, 0x01};   /* EnableIMU -> 1 */
+        if (SDL_SendGamepadEffect(d->gp, cmd_full, sizeof cmd_full)) {
+            SDL_SendGamepadEffect(d->gp, cmd_imu, sizeof cmd_imu);
+            return;
+        }
+    }
+    enable_sensors(d, 1);
+}
 /* Real IMU samples on Earth include ~1 G (~9.81 m/s^2, a2 ~96). When a Switch Pro's EnableIMU subcommand drops in full
  * report mode (0x30), raw IMU bytes are 0 and SDL_hidapi_switch subtracts factory calibration zero offsets, yielding a
  * small constant accel (a2 ~0.02..2.0 > 0.01) plus a constant fake gyro bias that drifts aim upward. Require ~0.5..2.0 G
@@ -720,10 +740,41 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
     }
     dev_rumble_send(d, rl, rh, now);
 }
+#define IMU_STARTUP_MS    500                     /* wait after connect / handover before first sensor retry */
+#define IMU_STALE_MS      1000                    /* #108: Switch 0x30 streams IMU at ~200 Hz; 1 s silent means Steam/BT switched to 0x3F or EnableIMU(0) */
+#define IMU_RETRY_MS      1000                    /* interval between recovery retries while stalled */
+#define IMU_STABLE_MS     5000                    /* continuous live IMU required to reset retry budget */
+#define IMU_MAX_RETRIES   12
 static uint64_t dev_buttons(const Dev *d);
 static void poll_devices(int scan_hotplug) {      /* lock held */
     ULONGLONG now = GetTickCount64();
     SDL_UpdateJoysticks();
+    SDL_JoystickID rx_id[MAXDEV] = {0};
+    {   /* #108: track fresh accel updates before flushing events so we detect when Steam switches a Switch pad to
+         * simple mode (0x3F) or sends EnableIMU(0) after connect (SDL_GetGamepadSensorData keeps returning frozen data). */
+        SDL_Event ev[64];
+        int ne;
+        while ((ne = SDL_PeepEvents(ev, 64, SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE)) > 0) {
+            for (int k = 0; k < ne; k++) {
+                if (ev[k].gsensor.sensor != SDL_SENSOR_ACCEL) continue;
+                for (int i = 0; i < MAXDEV; i++) {
+                    Dev *d = &g_dev[i];
+                    if (!d->used || d->ignored || d->id != ev[k].gsensor.which) continue;
+                    float a2 = ev[k].gsensor.data[0] * ev[k].gsensor.data[0] +
+                               ev[k].gsensor.data[1] * ev[k].gsensor.data[1] +
+                               ev[k].gsensor.data[2] * ev[k].gsensor.data[2];
+                    if (d->motion_live ? (a2 >= 25.0f) : imu_accel_live(ev[k].gsensor.data)) {
+                        if (!d->motion_live) d->sensor_live_ms = now;
+                        d->motion_live = 1;
+                        d->sensor_stalled = 0;
+                        d->sensor_rx_ms = now;
+                        rx_id[i] = d->id;
+                    }
+                    break;
+                }
+            }
+        }
+    }
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
@@ -773,7 +824,12 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
                 if (d->rl || d->rh) dev_rumble_send(d, 0, 0, now);
                 d->rpend = 0;
                 d->slot = 0; remember(d->guid, 0); apply_player_index(d);
-                if (is_switch_pad(d->gtype)) { d->motion_live = 0; d->sensor_retries = 0; d->sensor_retry_ms = 0; d->added_ms = GetTickCount64(); }
+                if (is_switch_pad(d->gtype)) {
+                    d->motion_live = 0; d->sensor_stalled = 1; d->sensor_retries = 0;
+                    d->sensor_retry_ms = 0; d->sensor_rx_ms = 0; d->sensor_live_ms = 0;
+                    d->added_ms = GetTickCount64();
+                    rx_id[i] = 0;
+                }
                 g_p1_empty = 0;
                 break;
             }
@@ -782,27 +838,55 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         g_p1_empty = 0;
     }
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) dev_rumble_flush(&g_dev[i], now);
-    /* Switch Pro / Joy-Con hot-plug: if the initial EnableIMU subcommand dropped during Bluetooth/USB handshake, SDL
-     * considers the sensor enabled while GetGamepadSensorData keeps returning {0,0,0} or small calibration-offset bias
-     * (|a| << 1 G). Toggling false->true forces SDL's Switch driver to resend UpdateInputMode + SetIMUEnabled. Refresh
-     * `now` after dev_add() and guard against unsigned underflow so a newly connected pad gets its full 500 ms grace
-     * window instead of retrying on tick 0 (#74). */
+    /* Switch Pro / Joy-Con hot-plug and Steam coexistence (#74, #108):
+     * 1) Startup: if the initial EnableIMU subcommand dropped during Bluetooth/USB handshake, SDL considers the sensor
+     *    enabled while GetGamepadSensorData keeps returning {0,0,0} or small calibration-offset bias (|a| << 1 G).
+     * 2) Post-connect takeover (#108): when Steam is running on Windows, Steam opens the same shared HIDAPI handle
+     *    shortly after connect and can switch the controller to simple report mode (0x3F) or send EnableIMU(0). SDL's
+     *    Switch driver stops posting sensor updates while SDL_GetGamepadSensorData keeps returning the last cached ~1 G
+     *    sample forever. Detect silent Switch IMUs via SDL_EVENT_GAMEPAD_SENSOR_UPDATE and resend 0x30 + EnableIMU(1).
+     * Refresh `now` after dev_add() and guard against unsigned underflow so a newly connected pad gets its full grace
+     * window and a blocking dev_add() on another pad cannot falsely trigger a stall. */
     now = GetTickCount64();
+    for (int i = 0; i < MAXDEV; i++)
+        if (rx_id[i] && g_dev[i].used && !g_dev[i].ignored && g_dev[i].id == rx_id[i]) g_dev[i].sensor_rx_ms = now;
     for (int i = 0; i < MAXDEV; i++) {
         Dev *d = &g_dev[i];
-        if (!d->used || d->ignored || !d->gp || d->virt || d->motion_live || d->sensor_retries >= 8) continue;
+        if (!d->used || d->ignored || !d->gp || d->virt) continue;
         if (!d->has_accel && !d->has_gyro && !is_switch_pad(d->gtype)) continue;
-        if (now < d->added_ms || now - d->added_ms < 500 || (d->sensor_retry_ms && (now < d->sensor_retry_ms || now - d->sensor_retry_ms < 500))) continue;
+        if (d->motion_live) {
+            if (d->sensor_retries && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS)
+                d->sensor_retries = 0;
+            if (!is_switch_pad(d->gtype) || !d->sensor_rx_ms || now < d->sensor_rx_ms || now - d->sensor_rx_ms < IMU_STALE_MS)
+                continue;
+            if (d->sensor_retries >= IMU_MAX_RETRIES) continue;
+            ULONGLONG stall_ms = now - d->sensor_rx_ms;
+            d->motion_live = 0;
+            d->sensor_stalled = 1;
+            d->sensor_retries++;
+            say("nn::pad: \"%s\": IMU stalled (%llu ms without updates), re-enabling sensors (attempt %d)\n",
+                d->name, (unsigned long long)stall_ms, d->sensor_retries);
+            recover_sensors(d);
+            d->sensor_retry_ms = GetTickCount64();
+            now = d->sensor_retry_ms;
+            continue;
+        }
+        if (d->sensor_retries >= IMU_MAX_RETRIES) continue;
+        ULONGLONG wait_ms = d->sensor_stalled ? IMU_RETRY_MS : IMU_STARTUP_MS;
+        if (now < d->added_ms || now - d->added_ms < IMU_STARTUP_MS ||
+            (d->sensor_retry_ms && (now < d->sensor_retry_ms || now - d->sensor_retry_ms < wait_ms))) continue;
         float a[3] = {0, 0, 0};
         int got_a = d->has_accel && SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3);
-        if (got_a && (!d->has_gyro || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO)) && imu_accel_live(a)) {
+        if (!d->sensor_stalled && got_a && (!d->has_gyro || SDL_GamepadSensorEnabled(d->gp, SDL_SENSOR_GYRO)) && imu_accel_live(a)) {
             d->motion_live = 1;
+            d->sensor_live_ms = now;
             continue;
         }
         d->sensor_retries++;
-        say("nn::pad: \"%s\": no live IMU yet (|a|=%.2f m/s^2), re-enabling sensors (attempt %d)\n",
-            d->name, sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), d->sensor_retries);
-        enable_sensors(d, 1);
+        say("nn::pad: \"%s\": %s (|a|=%.2f m/s^2), re-enabling sensors (attempt %d)\n",
+            d->name, d->sensor_stalled ? "IMU still stalled" : "no live IMU yet",
+            sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), d->sensor_retries);
+        recover_sensors(d);
         d->sensor_retry_ms = GetTickCount64();
         now = d->sensor_retry_ms;
     }
@@ -831,6 +915,7 @@ int nnpad_init(void) {
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
+    SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, true);                    /* #108: keep sensor-update events so Switch IMU stalls are detected */
     g_sdl_ok = 1;
     poll_devices(1);
     say("nn::pad: SDL %d.%d.%d ready (no video); %s\n", SDL_GetVersion() / 1000000, SDL_GetVersion() / 1000 % 1000, SDL_GetVersion() % 1000, g_cfg.path);
@@ -923,8 +1008,11 @@ static void sensors(Dev *d, NnPadState *o) {
     o->accel[2] = -1.0f;
     if (!d->gp || !d->has_accel || !d->has_gyro) return;
     if (!SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) || !SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_GYRO, g, 3)) return;
-    if (imu_accel_live(a)) d->motion_live = 1;
-    if (!d->motion_live) return;                              /* wait for real ~1 G gravity so dead-IMU calibration offsets do not drift aim */
+    if (!d->sensor_stalled && imu_accel_live(a)) {
+        if (!d->motion_live) d->sensor_live_ms = GetTickCount64();
+        d->motion_live = 1;
+    }
+    if (!d->motion_live) return;                              /* wait for real ~1 G gravity (and fresh updates after a stall) so dead/frozen IMU data does not drift aim */
     /* SDL3 gamepad frame (SDL_sensor.h, SDL_hidapi_switch.c): +x right, +y up out of face buttons (gravity reads +y at rest),
      * +z back toward the player; gyro is right-handed rad/s (pitch +x, yaw +y, roll +z).
      * Nintendo SixAxisSensorState (sdk 0x249510 GetQuaternion, LM3 0xb628f0): +x right, +y forward toward triggers,
@@ -1694,6 +1782,50 @@ int nnpad_selftest(const NnHidHooks *h) {
                 }
                 unlock();
                 check(blocked && retried_bias && live_after_g, "IMU calibration-offset bias (|a| << 1 G) is suppressed, triggers retry, and real ~1 G gravity marks IMU live");
+            }
+            /* #108: Switch pad post-connect IMU stall (e.g. Steam switches controller to 0x3F / EnableIMU(0) after motion_live = 1):
+             * stale SDL_GetGamepadSensorData still holds ~1 G, so stall detection must rely on fresh sensor events, suppress
+             * frozen output until a new packet arrives, recover on a fresh ~1 G update, and reset retries after IMU_STABLE_MS. */
+            {
+                int stalled = 0, frozen_blocked = 0, recovered = 0, budget_reset = 0;
+                lock();
+                if (sd) {
+                    int orig_gtype = sd->gtype;
+                    sd->gtype = SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO;
+                    sd->virt = 0;
+                    sd->sensor_retries = 0; sd->sensor_retry_ms = 0;
+                    sd->sensor_rx_ms = GetTickCount64() - (IMU_STALE_MS + 100);
+                    poll_devices(0);
+                    stalled = !sd->motion_live && sd->sensor_stalled && sd->sensor_retries == 1;
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    frozen_blocked = !ps.has_motion && !sd->motion_live && sd->sensor_stalled;
+                    sd->virt = 1;
+                    sd->gtype = orig_gtype;
+                }
+                unlock();
+                float real_a[3] = {0, SDL_STANDARD_GRAVITY, 0}, real_g[3] = {0, 0, 0};
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), real_a, 3);
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), real_g, 3);
+                settle();
+                lock();
+                if (sd) {
+                    int orig_gtype = sd->gtype;
+                    sd->gtype = SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO;
+                    sd->virt = 0;
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    recovered = ps.has_motion && sd->motion_live && !sd->sensor_stalled;
+                    sd->sensor_live_ms = GetTickCount64() - (IMU_STABLE_MS + 100);
+                    poll_devices(0);
+                    budget_reset = sd->motion_live && sd->sensor_retries == 0;
+                    sd->virt = 1;
+                    sd->gtype = orig_gtype;
+                }
+                unlock();
+                check(stalled && frozen_blocked && recovered && budget_reset, "Switch IMU post-connect stall triggers recovery, blocks frozen sensor cache, resumes on fresh ~1 G packet, and resets retries when stable");
             }
             SDL_CloseJoystick(sjs); SDL_DetachVirtualJoystick(sid); settle();
         }
