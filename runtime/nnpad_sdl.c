@@ -50,6 +50,10 @@ typedef struct {
     int slot, wireless, dropped, nbtn, naxes, nhats, gtype, has_accel, has_gyro, virt;
     int motion_live, sensor_retries, sensor_stalled;
     ULONGLONG added_ms, sensor_retry_ms, sensor_rx_ms, sensor_live_ms;
+    float last_accel[3], gyro_bias[3], gyro_ref[3], accel_ref[3];
+    double gyro_sum[3];
+    int gyro_cal_n, gyro_cal_done;
+    ULONGLONG gyro_cal_start_ms;
     char guid[40], name[80];
     Uint16 rl, rh, rwant_l, rwant_h; int rpend; ULONGLONG rsent;
     int armed;                          /* [witchtime] stick axes (bit i = LX LY RX RY) of an unmapped joystick seen near the centre */
@@ -745,30 +749,89 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
 #define IMU_RETRY_MS      1000                    /* interval between recovery retries while stalled */
 #define IMU_STABLE_MS     5000                    /* continuous live IMU required to reset retry budget */
 #define IMU_MAX_RETRIES   12
+/* #108: automatic stationary gyro zero-offset calibration. SDL_hidapi_steamdeck.c outputs raw 16-bit MEMS gyro ADC
+ * counts without factory bias subtraction (which Steam Input normally handles), so closing Steam on Steam Deck exposes
+ * a steady static bias (~1-5 deg/s) that drifts the camera even while the Deck sits motionless on a desk. Estimate the
+ * resting offset whenever accel (~1 G) and gyro stay steady within tight bounds for GYRO_CAL_WINDOW_MS. */
+#define GYRO_CAL_MAX_RAD    0.35f                 /* ~20 deg/s: max plausible static MEMS zero-rate offset */
+#define GYRO_CAL_VAR_RAD    0.04f                 /* ~2.3 deg/s: max gyro deviation from window reference while still */
+#define GYRO_CAL_ACC_VAR    0.50f                 /* ~0.05 G: max accel deviation from window reference while still */
+#define GYRO_CAL_WINDOW_MS  500                   /* continuous stillness required before updating bias */
+#define GYRO_CAL_MIN_N      24                    /* minimum gyro samples in window (~100-125 at 200-250 Hz) */
+static void gyro_cal_reset(Dev *d) {
+    d->gyro_cal_n = 0;
+    d->gyro_cal_start_ms = 0;
+    d->gyro_sum[0] = d->gyro_sum[1] = d->gyro_sum[2] = 0.0;
+}
+static void gyro_cal_sample(Dev *d, const float g[3], ULONGLONG now) {
+    if (!d->motion_live || d->sensor_stalled || !imu_accel_live(d->last_accel)) { gyro_cal_reset(d); return; }
+    float g2 = g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
+    if (g2 > GYRO_CAL_MAX_RAD * GYRO_CAL_MAX_RAD) { gyro_cal_reset(d); return; }
+    if (d->gyro_cal_n == 0) {
+        memcpy(d->gyro_ref, g, sizeof d->gyro_ref);
+        memcpy(d->accel_ref, d->last_accel, sizeof d->accel_ref);
+        d->gyro_cal_start_ms = now;
+    } else {
+        float dg0 = g[0] - d->gyro_ref[0], dg1 = g[1] - d->gyro_ref[1], dg2 = g[2] - d->gyro_ref[2];
+        float da0 = d->last_accel[0] - d->accel_ref[0], da1 = d->last_accel[1] - d->accel_ref[1], da2 = d->last_accel[2] - d->accel_ref[2];
+        if (dg0 * dg0 + dg1 * dg1 + dg2 * dg2 > GYRO_CAL_VAR_RAD * GYRO_CAL_VAR_RAD ||
+            da0 * da0 + da1 * da1 + da2 * da2 > GYRO_CAL_ACC_VAR * GYRO_CAL_ACC_VAR) {
+            memcpy(d->gyro_ref, g, sizeof d->gyro_ref);
+            memcpy(d->accel_ref, d->last_accel, sizeof d->accel_ref);
+            d->gyro_cal_start_ms = now;
+            d->gyro_cal_n = 0;
+            d->gyro_sum[0] = d->gyro_sum[1] = d->gyro_sum[2] = 0.0;
+        }
+    }
+    d->gyro_sum[0] += g[0]; d->gyro_sum[1] += g[1]; d->gyro_sum[2] += g[2];
+    d->gyro_cal_n++;
+    if (d->gyro_cal_n >= GYRO_CAL_MIN_N && now >= d->gyro_cal_start_ms && now - d->gyro_cal_start_ms >= GYRO_CAL_WINDOW_MS) {
+        float m[3] = {
+            (float)(d->gyro_sum[0] / d->gyro_cal_n),
+            (float)(d->gyro_sum[1] / d->gyro_cal_n),
+            (float)(d->gyro_sum[2] / d->gyro_cal_n)
+        };
+        if (!d->gyro_cal_done) {
+            memcpy(d->gyro_bias, m, sizeof d->gyro_bias);
+            d->gyro_cal_done = 1;
+            if (m[0] * m[0] + m[1] * m[1] + m[2] * m[2] > 0.002f * 0.002f)
+                say("nn::pad: \"%s\": calibrated resting gyro bias (%.4f, %.4f, %.4f rad/s)\n", d->name, m[0], m[1], m[2]);
+        } else {
+            for (int k = 0; k < 3; k++) d->gyro_bias[k] = d->gyro_bias[k] * 0.75f + m[k] * 0.25f;
+        }
+        gyro_cal_reset(d);
+    }
+}
 static uint64_t dev_buttons(const Dev *d);
 static void poll_devices(int scan_hotplug) {      /* lock held */
     ULONGLONG now = GetTickCount64();
     SDL_UpdateJoysticks();
     SDL_JoystickID rx_id[MAXDEV] = {0};
-    {   /* #108: track fresh accel updates before flushing events so we detect when Steam switches a Switch pad to
-         * simple mode (0x3F) or sends EnableIMU(0) after connect (SDL_GetGamepadSensorData keeps returning frozen data). */
+    {   /* #108: drain sensor-update events before flushing so we (a) detect when Steam switches a Switch pad to simple
+         * mode (0x3F) or sends EnableIMU(0) after connect and (b) feed stationary gyro zero-offset calibration. */
         SDL_Event ev[64];
         int ne;
         while ((ne = SDL_PeepEvents(ev, 64, SDL_GETEVENT, SDL_EVENT_GAMEPAD_SENSOR_UPDATE, SDL_EVENT_GAMEPAD_SENSOR_UPDATE)) > 0) {
             for (int k = 0; k < ne; k++) {
-                if (ev[k].gsensor.sensor != SDL_SENSOR_ACCEL) continue;
+                int stype = ev[k].gsensor.sensor;
+                if (stype != SDL_SENSOR_ACCEL && stype != SDL_SENSOR_GYRO) continue;
                 for (int i = 0; i < MAXDEV; i++) {
                     Dev *d = &g_dev[i];
                     if (!d->used || d->ignored || d->id != ev[k].gsensor.which) continue;
-                    float a2 = ev[k].gsensor.data[0] * ev[k].gsensor.data[0] +
-                               ev[k].gsensor.data[1] * ev[k].gsensor.data[1] +
-                               ev[k].gsensor.data[2] * ev[k].gsensor.data[2];
-                    if (d->motion_live ? (a2 >= 25.0f) : imu_accel_live(ev[k].gsensor.data)) {
-                        if (!d->motion_live) d->sensor_live_ms = now;
-                        d->motion_live = 1;
-                        d->sensor_stalled = 0;
-                        d->sensor_rx_ms = now;
-                        rx_id[i] = d->id;
+                    if (stype == SDL_SENSOR_ACCEL) {
+                        memcpy(d->last_accel, ev[k].gsensor.data, sizeof d->last_accel);
+                        float a2 = ev[k].gsensor.data[0] * ev[k].gsensor.data[0] +
+                                   ev[k].gsensor.data[1] * ev[k].gsensor.data[1] +
+                                   ev[k].gsensor.data[2] * ev[k].gsensor.data[2];
+                        if (d->motion_live ? (a2 >= 25.0f) : imu_accel_live(ev[k].gsensor.data)) {
+                            if (!d->motion_live) d->sensor_live_ms = now;
+                            d->motion_live = 1;
+                            d->sensor_stalled = 0;
+                            d->sensor_rx_ms = now;
+                            rx_id[i] = d->id;
+                        }
+                    } else {
+                        gyro_cal_sample(d, ev[k].gsensor.data, now);
                     }
                     break;
                 }
@@ -1020,7 +1083,8 @@ static void sensors(Dev *d, NnPadState *o) {
      * Frame map SDL -> Switch: (x, y, z) -> (x, -z, y); accel also negates proper acceleration into gravity. */
     o->has_motion = 1;
     o->accel[0] = -a[0] / SDL_STANDARD_GRAVITY; o->accel[1] = a[2] / SDL_STANDARD_GRAVITY; o->accel[2] = -a[1] / SDL_STANDARD_GRAVITY;
-    o->gyro[0] = g[0] / 6.2831853f; o->gyro[1] = -g[2] / 6.2831853f; o->gyro[2] = g[1] / 6.2831853f;
+    float gx = g[0] - d->gyro_bias[0], gy = g[1] - d->gyro_bias[1], gz = g[2] - d->gyro_bias[2];
+    o->gyro[0] = gx / 6.2831853f; o->gyro[1] = -gz / 6.2831853f; o->gyro[2] = gy / 6.2831853f;
 }
 static uint64_t dev_buttons(const Dev *d) {               /* lock held */
     float trig = EFF(d, trig);
@@ -1826,6 +1890,52 @@ int nnpad_selftest(const NnHidHooks *h) {
                 }
                 unlock();
                 check(stalled && frozen_blocked && recovered && budget_reset, "Switch IMU post-connect stall triggers recovery, blocks frozen sensor cache, resumes on fresh ~1 G packet, and resets retries when stable");
+            }
+            /* #108: stationary resting gyro bias calibration (e.g. Steam Deck raw MEMS gyro with Steam closed):
+             * constant resting offset (< GYRO_CAL_MAX_RAD) over GYRO_CAL_WINDOW_MS is learned and cancelled to ~0 while
+             * real rotation on top is preserved and intentional fast rotation never corrupts the learned bias. */
+            {
+                float rest_a[3] = {0, SDL_STANDARD_GRAVITY, 0};
+                float bias_g[3] = {0.06f, -0.05f, 0.03f};
+                lock();
+                if (sd) { gyro_cal_reset(sd); sd->gyro_cal_done = 0; memset(sd->gyro_bias, 0, sizeof sd->gyro_bias); }
+                unlock();
+                for (int k = 0; k < GYRO_CAL_MIN_N; k++) {
+                    SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), rest_a, 3);
+                    SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bias_g, 3);
+                }
+                settle();
+                lock();
+                if (sd && sd->gyro_cal_start_ms) sd->gyro_cal_start_ms = GetTickCount64() - (GYRO_CAL_WINDOW_MS + 50);
+                unlock();
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), rest_a, 3);
+                SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), bias_g, 3);
+                settle();
+                int cal_ok = 0, turn_ok = 0, fast_safe = 0;
+                lock();
+                if (sd) {
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    cal_ok = sd->gyro_cal_done && fabsf(ps.gyro[0]) < 0.001f && fabsf(ps.gyro[1]) < 0.001f && fabsf(ps.gyro[2]) < 0.001f;
+                }
+                unlock();
+                float turn_g[3] = {bias_g[0] + 6.2831853f, bias_g[1], bias_g[2]};
+                for (int k = 0; k < GYRO_CAL_MIN_N + 2; k++) {
+                    SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), rest_a, 3);
+                    SDL_SendJoystickVirtualSensorData(sjs, SDL_SENSOR_GYRO, SDL_GetTicksNS(), turn_g, 3);
+                }
+                settle();
+                lock();
+                if (sd) {
+                    NnPadState ps;
+                    memset(&ps, 0, sizeof ps);
+                    sensors(sd, &ps);
+                    turn_ok = fabsf(ps.gyro[0] - 1.0f) < 0.01f && fabsf(ps.gyro[1]) < 0.01f && fabsf(ps.gyro[2]) < 0.01f;
+                    fast_safe = fabsf(sd->gyro_bias[0] - bias_g[0]) < 0.001f && fabsf(sd->gyro_bias[1] - bias_g[1]) < 0.001f && fabsf(sd->gyro_bias[2] - bias_g[2]) < 0.001f;
+                }
+                unlock();
+                check(cal_ok && turn_ok && fast_safe, "stationary gyro bias calibration cancels resting drift (Steam Deck raw IMU), preserves real turns, and ignores active rotation");
             }
             SDL_CloseJoystick(sjs); SDL_DetachVirtualJoystick(sid); settle();
         }
