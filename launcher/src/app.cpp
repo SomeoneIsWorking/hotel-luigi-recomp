@@ -82,6 +82,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
+		{"shadow_scale", "Shadow resolution", "Shadow map multiplier (1x native, 2x high, 4x ultra); higher values use more GPU and VRAM",
+			{{"1", "1x (Native)"}, {"2", "2x (High)"}, {"4", "4x (Ultra)"}}, 1, "1"},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},

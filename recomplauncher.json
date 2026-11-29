@@ -142,6 +142,16 @@
       "defaults": { "resolution_scale": "1.0" }
     },
     {
+      "id": "shadow_scale", "label": "Shadow resolution", "group": "Graphics",
+      "help": "Shadow map multiplier (1x native, 2x high, 4x ultra). Higher values sharpen shadows at extra GPU and VRAM cost.",
+      "choices": [
+        { "label": "1x (Native)", "set": { "shadow_scale": "1" } },
+        { "label": "2x (High)", "set": { "shadow_scale": "2" } },
+        { "label": "4x (Ultra)", "set": { "shadow_scale": "4" } }
+      ],
+      "defaults": { "shadow_scale": "1" }
+    },
+    {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
       "help": "FSR 3.1, DLSS or FSR 4. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLAA, DLSS and FSR 4 need your own DLLs beside hotel-luigi-game.exe, else FSR 3.1 runs.",
       "choices": [

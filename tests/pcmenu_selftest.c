@@ -211,13 +211,15 @@ int main(int argc, char **argv) {
         assert(activate(qt, 1) == 1 && g_quit_ask == 1 && g_quit_called == 0);
         assert(activate(qt, 1) == 1 && g_quit_called == 1);
         g_quit_ask = 0;
-        assert(activate(ctl, 1) == 1 && g_page == 1);
+        assert(activate(ctl, 1) == 1 && g_page == 2);
         change(b0, 1, 0);                                          /* Strobulb A -> B (swaps B -> A) */
         assert(g_bind_on && g_bind_buf[RB_A] == RB_B && g_bind_buf[RB_B] == RB_A && g_cur[bp] == -1);
         set_value(bp, 0);                                          /* reset back to Default */
         assert(!g_bind_on && g_cur[bp] == 0 && g_cur[b0] == RB_A);
-        page_go(0, 1);
-        assert(g_page == 0 && g_sel == ctl);
+        page_go(1, 1);
+        assert(g_page == 1 && g_sel == ctl);
+        page_go(0, 0);
+        assert(g_page == 0 && k_rows[g_sel].page == 0);
     }
     {   /* deadzone row: all 11 labels + help render in embedded font subsets, applies live, nearest handles hand-edited values */
         int dz = row_of("deadzone");
@@ -253,6 +255,47 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[iy].val[g_cur[iy]], "on") && !strcmp(g_inv_cam_y, "on") && !row_restart(iy));
         change(ix, -1, 0); change(iy, -1, 0);
         assert(!strcmp(g_inv_cam_x, "off") && !strcmp(g_inv_cam_y, "off"));
+    }
+    {   /* shadow_scale: 1x / 2x / 4x, glyphs in embedded font subsets, applies when panel closes (A_SCALE) */
+        int shr = row_of("shadow_scale");
+        assert(shr >= 0 && row_count(shr) == 3 && k_rows[shr].apply == A_SCALE);
+        for (const char *c = k_rows[shr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (int k = 0; k < row_count(shr); k++)
+            for (const char *c = k_rows[shr].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (const char *c = k_rows[shr].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        menu_open("shadow_test");
+        pcmenu_take_work();
+        assert(gfx_options()->shadow_scale == 1.0f && g_cur[shr] == 0 && !row_restart(shr));
+        change(shr, 1, 0); assert(gfx_options()->shadow_scale == 2.0f && row_restart(shr) && !(g_work & 4));
+        change(shr, 1, 0); assert(gfx_options()->shadow_scale == 4.0f && row_restart(shr) && !(g_work & 4));
+        InterlockedExchange(&g_open, 0); Sleep(200);
+        assert((g_work & 4) && !row_restart(shr));
+        pcmenu_take_work();
+        set_value(shr, 0); assert(gfx_options()->shadow_scale == 1.0f && (g_work & 4));
+        pcmenu_take_work();
+    }
+    {   /* Graphics / Controls tabs + Button bindings sub-page: glyphs, row partition, tab rects */
+        static const char *const k_tab_lbl[] = {"Graphics", "Controls", "Button bindings"};
+        for (int t = 0; t < 3; t++)
+            for (const char *c = k_tab_lbl[t]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        static const char *const k_tab_hint[] = {"Tab", "L / R", "L1 / R1", "LB / RB"};
+        for (int t = 0; t < 4; t++)
+            for (const char *c = k_tab_hint[t]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(k_rows[row_of("resolution_scale")].page == 0 && k_rows[row_of("shadow_scale")].page == 0);
+        assert(k_rows[row_of("button_prompts")].page == 1 && k_rows[row_of("deadzone")].page == 1 && k_rows[row_of("controls")].page == 1);
+        assert(k_rows[row_of("bind_preset")].page == 2 && k_rows[row_of("bind_strobulb")].page == 2);
+        menu_open("tabs_test");
+        page_go(0, 0); g_ver++;
+        panel(dir, "pcmenu_tab_graphics_1920x1080", 1920, 1080);
+        assert(g_tab_r[0][2] > 0 && g_tab_r[1][2] > 0 && g_tab_r[1][0] > g_tab_r[0][0] + g_tab_r[0][2]);
+        page_go(1, 0); g_ver++;
+        panel(dir, "pcmenu_tab_controls_1920x1080", 1920, 1080);
+        assert(g_page == 1 && g_row_y[row_of("button_prompts")] >= 0 && g_row_y[row_of("resolution_scale")] < 0);
+        page_go(2, 0); g_ver++;
+        panel(dir, "pcmenu_tab_bindings_1920x1080", 1920, 1080);
+        assert(g_page == 2 && g_tab_r[0][2] == 0 && g_row_y[row_of("bind_strobulb")] >= 0);
+        InterlockedExchange(&g_open, 0); Sleep(200);
+        pcmenu_take_work();
     }
     printf("pcmenu self-test: all checks passed\n");
     return 0;

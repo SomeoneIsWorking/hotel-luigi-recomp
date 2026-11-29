@@ -81,69 +81,73 @@ typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
     int apply, optional;
     const char *val[ROW_VALUES], *name[ROW_VALUES];
-    int slot;                                              /* A_BIND: logical Pro button index 0..15 */
+    int slot, page;                                        /* slot: A_BIND Pro button 0..15; page: 0 Graphics tab, 1 Controls tab, 2 Button bindings */
 } Row;
-#define BIND(key, label, slot) {key, label, "Press A / Enter, then press the controller button to assign (swaps if already used). Left / right also cycles buttons.", NULL, NULL, A_BIND, 0, {0}, {0}, slot}
+#define BIND(key, label, slot) {key, label, "Press A / Enter, then press the controller button to assign (swaps if already used). Left / right also cycles buttons.", NULL, NULL, A_BIND, 0, {0}, {0}, slot, 2}
 static const Row k_rows[] = {
+    /* ---- Tab 0: Graphics ---- */
     {"window", "Display mode", "Windowed: a window of the size below. Borderless and fullscreen cover the monitor the window is on.", NULL, "windowed", A_WINDOW, 0,
-     {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}, 0},
+     {"windowed", "borderless", "fullscreen"}, {"Windowed", "Borderless", "Fullscreen"}, 0, 0},
     {"size", "Window size", "The window's size in windowed mode. The game is drawn at the internal resolution and shown at this size.", "HL_WINDOW", NULL, A_SIZE, 0,
-     {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, 0},
+     {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, 0, 0},
     {"vsync", "Vertical sync", "Auto: locked to a 60 / 120 / 240 Hz display, else the program's own clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "HL_VK_PRESENT", "auto", A_VSYNC, 0,
-     {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, 0},
+     {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, 0, 0},
     {"frame_rate", "Frame rate", "30: the game as made. Higher rates (30 to 960 in graphics.ini) pace the game at that rate while keeping real time. Applies at the next start.", NULL, "30", A_RESTART, 0,
-     {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}, 0},
+     {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}, 0, 0},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
-     {"off", "on"}, {"Off", "On"}, 0},
+     {"off", "on"}, {"Off", "On"}, 0, 0},
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
-     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0},
+     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
+    {"shadow_scale", "Shadow resolution", "Shadow map resolution multiplier (1\xC3\x97 native, 2\xC3\x97 high, 4\xC3\x97 ultra). Higher values sharpen shadows at extra GPU and VRAM cost. Applies when this panel closes.", "HL_SHADOW_SCALE", "1", A_SCALE, 0,
+     {"1", "2", "4"}, {"1\xC3\x97 (Native)", "2\xC3\x97 (High)", "4\xC3\x97 (Ultra)"}, 0, 0},
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS or FSR 4. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLAA, DLSS and FSR 4 need your own DLLs beside hotel-luigi-game.exe, else FSR 3.1 runs. Applies when this panel closes.", "HL_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
-      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance"}, 0},
+      "FSR 4 Native AA", "FSR 4 Quality", "FSR 4 Balanced", "FSR 4 Performance", "FSR 4 Ultra Performance"}, 0, 0},
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS or FSR 4 alike). Needs Upscaling on. High values can show bright outlines and more noise.", "HL_SHARPNESS", "0", A_LIVE, 0,
-     {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, 0},
+     {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, 0, 0},
     {"frame_generation", "Frame generation", "Experimental, Windows. A generated picture between every two frames: twice the frame rate on screen. Needs Upscaling on, a 120 Hz display (or vsync off) and your own DLLs beside hotel-luigi-game.exe.", "HL_FRAMEGEN", "off", A_LIVE, 0,
-     {"off", "on"}, {"Off", "On"}, 0},
+     {"off", "on"}, {"Off", "On"}, 0, 0},
     {"frame_generator", "Frame generation: type", "Whose frame generation makes the pictures. FSR: AMD's amd_fidelityfx_loader_vk.dll and amd_fidelityfx_framegeneration_vk.dll. DLSS: NVIDIA's nvngx_dlss.dll and nvngx_dlssg.dll (RTX 40 or newer).", NULL, "fsr", A_LIVE, 0,
-     {"fsr", "dlss"}, {"FSR", "DLSS"}, 0},
+     {"fsr", "dlss"}, {"FSR", "DLSS"}, 0, 0},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so HUD elements and prompts stay sharp on generated pictures. Off: finished frame only. Try Off if the HUD flickers.", "HL_FG_HUD", "on", A_LIVE, 0,
-     {"on", "off"}, {"On", "Off"}, 0},
+     {"on", "off"}, {"On", "Off"}, 0, 0},
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
-     {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0},
+     {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0, 0},
     {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
-     {"auto", "100", "150", "200", "250", "300", "400"}, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits"}, 0},
+     {"auto", "100", "150", "200", "250", "300", "400"}, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits"}, 0, 0},
     {"hdr_peak", "HDR peak", "How bright the scene's brightest parts get with HDR on: your monitor's peak brightness. Auto: what the desktop says (Linux), 1000 on Windows.", NULL, "auto", A_LIVE, 0,
-     {"auto", "400", "600", "800", "1000", "1500", "2000", "4000"}, {"Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "4000 nits"}, 0},
+     {"auto", "400", "600", "800", "1000", "1500", "2000", "4000"}, {"Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "4000 nits"}, 0, 0},
     {"aspect_ratio", "Picture shape", "The shape of the game's own picture. Wider than 16:9 shows more at the sides; Auto is the screen's shape at the start. Applies at the next start.", NULL, "16:9", A_RESTART, 0,
-     {"16:9", "auto", "21:9", "32:9"}, {"16:9", "Auto", "21:9", "32:9"}, 0},
+     {"16:9", "auto", "21:9", "32:9"}, {"16:9", "Auto", "21:9", "32:9"}, 0, 0},
     {"aspect", "Picture fit", "Keep shape: the picture keeps its shape, with black bars on a window of another shape. Stretch: it fills the window.", NULL, "keep", A_LIVE, 0,
-     {"keep", "stretch"}, {"Keep shape", "Stretch"}, 0},
-    {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
-     {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, 0},
-    {"swap_confirm", "Swap Confirm", "In menus the pad's A and B change places: the bottom button confirms, the right one goes back. Prompts follow; this panel when it next opens.", NULL, "off", A_MENU_SWAP, 0,
-     {"off", "on"}, {"Off", "On"}, 0},
-    {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
-     {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}, 0},
-    {"deadzone", "Stick dead zone", "Radial dead zone for both controller sticks, to cancel stick drift. Increase if the character or camera moves on its own.", NULL, "0.10", A_DEADZONE, 0,
-     {"0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50"},
-     {"0 %", "5 %", "10 %", "15 %", "20 %", "25 %", "30 %", "35 %", "40 %", "45 %", "50 %"}, 0},
-    {"invert_camera_x", "Invert camera X", "Flip the controller's right stick left and right for camera and aiming.", NULL, "off", A_INV_CAM_X, 0,
-     {"off", "on"}, {"Off", "On"}, 0},
-    {"invert_camera_y", "Invert camera Y", "Flip the controller's right stick up and down for camera and aiming.", NULL, "off", A_INV_CAM_Y, 0,
-     {"off", "on"}, {"Off", "On"}, 0},
+     {"keep", "stretch"}, {"Keep shape", "Stretch"}, 0, 0},
     {"language", "Language", "The game's language. Auto follows your system display language. Applies at the next start.", "HL_LANGUAGE", "auto", A_RESTART, 0,
      {"auto", "en-US", "en-GB", "es", "es-419", "fr", "fr-CA", "de", "it", "nl", "ja", "ko", "zh-Hans", "zh-Hant"},
-     {"Auto", "English (US)", "English (UK)", "Spanish (Spain)", "Spanish (LatAm)", "French", "French (Canada)", "German", "Italian", "Dutch", "Japanese", "Korean", "Chinese (Simp.)", "Chinese (Trad.)"}, 0},
-    {"controls", "Controls", "Rebind every button of gameplay for controllers. Menus keep their own buttons, and the game's prompts follow yours.", NULL, "open", A_PAGE, 0,
-     {"open"}, {"Open"}, 0},
+     {"Auto", "English (US)", "English (UK)", "Spanish (Spain)", "Spanish (LatAm)", "French", "French (Canada)", "German", "Italian", "Dutch", "Japanese", "Korean", "Chinese (Simp.)", "Chinese (Trad.)"}, 0, 0},
     {"quit", "Quit to desktop", "Ends the game, as closing its window does. Progress since the last save is lost. Press again to confirm.", NULL, "quit", A_QUIT, 0,
-     {"quit"}, {"Quit"}, 0},
-    /* ---- Page 1: Controls (Luigi's Mansion 3) ---- */
+     {"quit"}, {"Quit"}, 0, 0},
+    /* ---- Tab 1: Controls ---- */
+    {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
+     {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, 0, 1},
+    {"swap_confirm", "Swap Confirm", "In menus the pad's A and B change places: the bottom button confirms, the right one goes back. Prompts follow; this panel when it next opens.", NULL, "off", A_MENU_SWAP, 0,
+     {"off", "on"}, {"Off", "On"}, 0, 1},
+    {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
+     {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}, 0, 1},
+    {"deadzone", "Stick dead zone", "Radial dead zone for both controller sticks, to cancel stick drift. Increase if the character or camera moves on its own.", NULL, "0.10", A_DEADZONE, 0,
+     {"0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50"},
+     {"0 %", "5 %", "10 %", "15 %", "20 %", "25 %", "30 %", "35 %", "40 %", "45 %", "50 %"}, 0, 1},
+    {"invert_camera_x", "Invert camera X", "Flip the controller's right stick left and right for camera and aiming.", NULL, "off", A_INV_CAM_X, 0,
+     {"off", "on"}, {"Off", "On"}, 0, 1},
+    {"invert_camera_y", "Invert camera Y", "Flip the controller's right stick up and down for camera and aiming.", NULL, "off", A_INV_CAM_Y, 0,
+     {"off", "on"}, {"Off", "On"}, 0, 1},
+    {"controls", "Button bindings", "Rebind every button of gameplay for controllers. Menus keep their own buttons, and the game's prompts follow yours.", NULL, "open", A_PAGE, 0,
+     {"open"}, {"Open"}, 0, 1},
+    /* ---- Sub-page 2: Button bindings (Luigi's Mansion 3) ---- */
     {"bind_preset", "Layout", "Reset every gameplay controller button back to Luigi's Mansion 3's default layout.", NULL, "game", A_PRESET, 0,
-     {"game"}, {"Default"}, 0},
+     {"game"}, {"Default"}, 0, 2},
     BIND("bind_strobulb", "Strobulb / Interact", RB_A),
     BIND("bind_back",     "Cancel / Back",       RB_B),
     BIND("bind_dark",     "Dark-Light Device",   RB_X),
@@ -175,7 +179,7 @@ static unsigned g_ver;
 static int g_env_set[NROW];
 static int g_swap, g_quit_ask;                             /* swap_confirm as this opening of the panel began; Quit confirm */
 static int g_fam, g_letter;                                /* the button names of the hints */
-static int g_page, g_cap = -1, g_cap_armed;                /* 1 = Controls page; g_cap = row waiting for a pad button */
+static int g_page, g_cap = -1, g_cap_armed;                /* 0 = Graphics tab, 1 = Controls tab, 2 = Button bindings; g_cap = row waiting for a pad button */
 static ULONGLONG g_cap_t;
 static uint8_t g_b[16], g_b_start[16];                     /* Controls layout shown & snapshot when opened */
 static int g_b_on, g_b_start_on;
@@ -183,7 +187,7 @@ static int g_b_on, g_b_start_on;
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
-static int row_on(int i) { return g_shown[i] && g_page == (k_rows[i].apply >= A_PRESET) && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int row_on(int i) { return g_shown[i] && g_page == k_rows[i].page && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
     for (int k = 0; k < row_count(i); k++) {
@@ -216,7 +220,7 @@ static void page_go(int page, int focus_controls) {
     g_page = page;
     g_cap = -1;
     g_quit_ask = 0;
-    if (page == 0 && focus_controls) {
+    if (page == 1 && focus_controls) {
         for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_PAGE && row_on(i)) { g_sel = i; return; }
     }
     g_sel = 0;
@@ -241,7 +245,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale")) ? 2 : 0;
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale")) ? 2 : 0;
     }
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);
@@ -286,7 +290,7 @@ static void layer_blend(int x, int y, float b, float g, float r, float a) {   /*
     if (x < l->x0) l->x0 = x; if (y < l->y0) l->y0 = y; if (x + 1 > l->x1) l->x1 = x + 1; if (y + 1 > l->y1) l->y1 = y + 1;
 }
 static unsigned g_drawn_ver = ~0u, g_gen;
-static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4];   /* row_x: a row's own span (hover, clicks) */
+static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4], g_tab_r[2][4];   /* row_x: a row's own span (hover, clicks); tab_r: Graphics / Controls tabs */
 typedef struct { uint8_t b, g, r; } Rgb;
 static const Rgb C_GLASS = {0x22, 0x9a, 0x1c}, C_GLASS_LO = {0x0c, 0x4a, 0x06}, C_GRID = {0x50, 0xe6, 0x46}, C_BEZEL0 = {0x2a, 0x12, 0x70}, C_BEZEL1 = {0x12, 0x06, 0x3a},
                  C_ROW = {0x2e, 0xa0, 0x26}, C_EDGE = {0x48, 0xe0, 0x3f}, C_INK = {0x0a, 0x30, 0x04}, C_ON0 = {0x46, 0xe0, 0x3e}, C_ON1 = {0x28, 0xb8, 0x1f}, C_EDGE_ON = {0xe0, 0xff, 0xdf},
@@ -455,13 +459,19 @@ static void alloc_panel(int pw, int ph) {
 static float scale_of(int W, int H) { float s = (float)W / 1280.0f < (float)H / 720.0f ? (float)W / 1280.0f : (float)H / 720.0f; return s < 0.45f ? 0.45f : s; }
 static int border_of(float s) { int t = (int)(3 * s); return t < 1 ? 1 : t; }
 /* a section's plate, as the launcher's lit tab: h high, the words in the middle; returns its width */
-static int plate(float x, float y, float h, const char *t, float s) {
+static int tab_plate(float x, float y, float h, const char *t, int active, float s) {
     float px = h * 0.48f;
     int w = (int)(text_w(&g_f_head, t, px, 0) + h * 1.4f);
-    rect((int)x, (int)y, w, (int)h, C_TAB, 1); frame((int)x, (int)y, w, (int)h, border_of(s), C_EDGE_ON);
-    text(&g_f_head, x + h * 0.7f, (int)(y + h * 0.5f + px * 0.36f), t, px, C_WHITE, 0);
+    if (active) {
+        rect((int)x, (int)y, w, (int)h, C_TAB, 1); frame((int)x, (int)y, w, (int)h, border_of(s), C_EDGE_ON);
+        text(&g_f_head, x + h * 0.7f, (int)(y + h * 0.5f + px * 0.36f), t, px, C_WHITE, 0);
+    } else {
+        rect((int)x, (int)y, w, (int)h, C_ROW, 0.6f); frame((int)x, (int)y, w, (int)h, border_of(s), C_EDGE);
+        text_a(&g_f_head, x + h * 0.7f, (int)(y + h * 0.5f + px * 0.36f), t, px, C_INK, 0, 0.9f);
+    }
     return w;
 }
+static int plate(float x, float y, float h, const char *t, float s) { return tab_plate(x, y, h, t, 1, s); }
 static void foot(int x, int W, int H, float s) {           /* the hint bar */
     rect(x, (int)(H - 64 * s), W - x, (int)(64 * s) + 1, C_BLACK, 0.72f);
     rect(x, (int)(H - 64 * s), W - x, border_of(s * 0.67f), C_WHITE, 0.25f);
@@ -497,9 +507,25 @@ static void draw_panel_words(int W, int H, float s) {
     int nshow = 0, bt = border_of(s);
     for (int i = 0; i < NROW; i++) nshow += row_on(i);
     float x0 = panel_edge(W, s) + 42 * s, x1 = W - 36 * s, foot_y = H - 64 * s;
-    /* where you are */
-    int pw = plate(x0, 22 * s, 42 * s, g_page ? "Controls" : "PC Settings", s);
-    text(&g_f_ui, x0 + pw + 16 * s, (int)(22 * s + 21 * s + 14 * s * 0.36f), g_page ? "Gameplay controller bindings." : "The game waits while this is open.", 14 * s, C_PALE, 0);
+    /* where you are: two top-level tabs (Graphics / Controls), or the Button bindings sub-page */
+    memset(g_tab_r, 0, sizeof g_tab_r);
+    if (g_page < 2) {
+        static const char *const k_tabs[2] = {"Graphics", "Controls"};
+        float tx = x0, ty = 22 * s, th = 42 * s;
+        for (int t = 0; t < 2; t++) {
+            int tw = tab_plate(tx, ty, th, k_tabs[t], g_page == t, s);
+            g_tab_r[t][0] = (int)tx; g_tab_r[t][1] = (int)ty; g_tab_r[t][2] = tw; g_tab_r[t][3] = (int)th;
+            tx += tw + 10 * s;
+        }
+        char hint[48];
+        if (g_fam == 4) snprintf(hint, sizeof hint, "Tab");
+        else snprintf(hint, sizeof hint, "%s / %s  \xC2\xB7  Tab", pad_name(6), pad_name(7));
+        float hpx = 14 * s, hw = text_w(&g_f_ui, hint, hpx, 0);
+        text_a(&g_f_ui, x1 - hw, (int)(ty + th * 0.5f + hpx * 0.36f), hint, hpx, C_PALE, 0, 0.85f);
+    } else {
+        int pw = plate(x0, 22 * s, 42 * s, "Button bindings", s);
+        text(&g_f_ui, x0 + pw + 16 * s, (int)(22 * s + 21 * s + 14 * s * 0.36f), "Gameplay controller bindings.", 14 * s, C_PALE, 0);
+    }
     /* the rows; under them the chosen row's state and its help need 112 */
     float top = 78 * s, pitch = 44 * s;
     if (nshow > 0 && nshow * pitch > foot_y - 112 * s - top) pitch = (foot_y - 112 * s - top) / nshow;
@@ -557,7 +583,7 @@ static void draw_panel_words(int W, int H, float s) {
     float fpx = 22 * s;
     text_a(&g_f_ui, x0, fb - (int)(2 * s), "F1  \xC2\xB7  Start + Select", 14 * s, C_WHITE, 0, 0.6f);
     const char *ok_lbl = k_rows[g_sel].apply == A_PAGE ? "Open" : k_rows[g_sel].apply == A_QUIT ? (g_quit_ask ? "Confirm" : "Quit") : k_rows[g_sel].apply == A_BIND ? "Rebind" : "Change";
-    const char *close = g_page ? "Back" : "Close";
+    const char *close = g_page == 2 ? "Back" : "Close";
     float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 0), wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_WHITE, C_DARK, C_WHITE, 0), x = x1 - wc - 26 * s - wb;
     hint_btn(x, fb, fpx, g_swap ? 1 : 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 1);
     x += wc + 26 * s;
@@ -841,7 +867,7 @@ static void change(int i, int dir, int wrap) {             /* wrap 0 (left / rig
     set_value(i, g_cur[i] < 0 ? nearest(i, dir, wrap) : wrap ? (g_cur[i] + dir + n) % n : g_cur[i] + dir);
 }
 static int activate(int i, int dir) {                      /* A or a click on a row; 1 = it took the press and the row's value is not what changes */
-    if (k_rows[i].apply == A_PAGE) { page_go(1, 0); return 1; }
+    if (k_rows[i].apply == A_PAGE) { page_go(2, 0); return 1; }
     if (k_rows[i].apply == A_BIND) { g_cap = i; g_cap_t = GetTickCount64(); g_cap_armed = 0; return 1; }
     if (k_rows[i].apply == A_QUIT) {
         if (!g_quit_ask) { g_quit_ask = 1; return 1; }
@@ -870,17 +896,19 @@ static void mouse_at(int *x, int *y, int *down) {          /* window pixels; -1 
 }
 static DWORD WINAPI menu_thread(LPVOID arg) {
     (void)arg;
-    int prev_dir = 0, prev_ok = 1, prev_back = 1, prev_click = 1, rep_at = 0, mx0 = -2, my0 = -2;
+    int prev_dir = 0, prev_ok = 1, prev_back = 1, prev_click = 1, prev_tab = 1, rep_at = 0, mx0 = -2, my0 = -2;
     ULONGLONG t_dir = 0;
     float sens; int inv;
     display_mouse_want(0);                                 /* the cursor back for the menu (the mouse camera lets it go) */
     while (g_open && !g_display_close) {
         uint64_t b; int lx, ly, mx, my, md;
         nnhid_menu_read(&b, &lx, &ly, g_swap);
-        enum { BA = 1 << 0, BB = 1 << 1, BPLUS = 1 << 10, BMINUS = 1 << 11, BLEFT = 1 << 12, BUP = 1 << 13, BRIGHT = 1 << 14, BDOWN = 1 << 15 };
+        enum { BA = 1 << 0, BB = 1 << 1, BL = 1 << 6, BR = 1 << 7, BPLUS = 1 << 10, BMINUS = 1 << 11, BLEFT = 1 << 12, BUP = 1 << 13, BRIGHT = 1 << 14, BDOWN = 1 << 15 };
         int up = (b & BUP) || ly > 16000 || nnhid_menu_key(VK_UP), down = (b & BDOWN) || ly < -16000 || nnhid_menu_key(VK_DOWN);
         int left = (b & BLEFT) || lx < -16000 || nnhid_menu_key(VK_LEFT), right = (b & BRIGHT) || lx > 16000 || nnhid_menu_key(VK_RIGHT);
         int ok = (b & BA) || nnhid_menu_key(VK_RETURN) || nnhid_menu_key(VK_SPACE);
+        int tab_prev = (b & BL) || nnhid_menu_key('Q'), tab_next = (b & BR) || nnhid_menu_key('E'), tab_tog = nnhid_menu_key(VK_TAB);
+        int tab_in = tab_prev || tab_next || tab_tog;
         int close_now = nnhid_menu_key(VK_F1) || (b & (BPLUS | BMINUS)) == (BPLUS | BMINUS);
         int back = (b & BB) || nnhid_menu_key(VK_ESCAPE) || nnhid_menu_key(VK_BACK) || close_now;
         int dir = up ? 1 : down ? 2 : left ? 3 : right ? 4 : 0;
@@ -913,9 +941,17 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         memcpy(was_cur, g_cur, sizeof g_cur);
         if (step && (dir == 1 || dir == 2)) { g_quit_ask = 0; do g_sel = (g_sel + (dir == 1 ? NROW - 1 : 1)) % NROW; while (!row_on(g_sel)); }
         if (step && (dir == 3 || dir == 4)) { g_quit_ask = 0; change(g_sel, dir == 3 ? -1 : 1, 0); }
+        if (g_page < 2 && tab_in && !prev_tab) { int np = tab_tog ? (g_page ^ 1) : tab_prev ? 0 : 1; if (np != g_page) page_go(np, 0); }
         if (ok && !prev_ok) { activate(g_sel, 1); g_ver++; }
         int px = mx - g_rect[0], py = my - g_rect[1], click = md && !prev_click;
         if (mx >= 0 && (mx != mx0 || my != my0 || click) && px >= 0 && px < g_pw && py >= 0 && py < g_ph && g_cap < 0) {      /* the mouse: hover chooses, a click changes */
+            if (click && g_page < 2) {
+                for (int t = 0; t < 2; t++)
+                    if (g_tab_r[t][2] > 0 && px >= g_tab_r[t][0] && px < g_tab_r[t][0] + g_tab_r[t][2] && py >= g_tab_r[t][1] && py < g_tab_r[t][1] + g_tab_r[t][3]) {
+                        if (g_page != t) { page_go(t, 0); g_ver++; }
+                        click = 0; break;
+                    }
+            }
             for (int i = 0; i < NROW; i++)                 /* a row's own span: the panel covers the window, its rows step down the diagonal */
                 if (g_row_y[i] >= 0 && py >= g_row_y[i] && py < g_row_y[i] + g_row_h && px >= g_row_x0[i] && px < g_row_x1[i]) {
                     if (g_sel != i) g_quit_ask = 0;
@@ -937,12 +973,12 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         if (g_sel != was_sel || g_page != was_page || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         int do_back = back && !prev_back && !g_close_at;
         if (do_back) {
-            if (g_page && !close_now) { page_go(0, 1); g_ver++; }
+            if (g_page == 2 && !close_now) { page_go(1, 1); g_ver++; }
             else { g_close_at = now; g_ver++; }            /* the closing plays (PCM_CLOSE_MS); the game goes on after it */
         }
         ReleaseSRWLockExclusive(&g_lock);
         if (g_log && (step || (ok && !prev_ok) || (back && !prev_back) || click)) printf("pcmenu: input: %s%s%s%s -> row %d (%s)\n", step ? (dir == 1 ? "up " : dir == 2 ? "down " : dir == 3 ? "left " : "right ") : "", ok && !prev_ok ? "A " : "", back && !prev_back ? "B " : "", click ? "click " : "", g_sel, k_rows[g_sel].key);
-        prev_ok = ok; prev_click = md;
+        prev_ok = ok; prev_click = md; prev_tab = tab_in;
         prev_back = back;
         if (g_close_at && (now - g_close_at >= PCM_CLOSE_MS || !g_gpu)) break;
         if (!InterlockedExchange(&g_job, 1) && !nvn_front_post_pcmenu()) InterlockedExchange(&g_job, 0);
