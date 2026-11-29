@@ -14,7 +14,9 @@
  * follows AMD's ffx_fsr3upscaler.cpp (fsr3upscalerDispatch) for constants, resources and the order of the passes. */
 
 #include "mv_match.h"                              /* motion vectors, step 2: last frame's object constants */
-__declspec(dllimport) extern volatile int game_fsr_w, game_fsr_h, game_fsr_phases;      /* game_shim_eh.c h_cam_upload: the jitter's pixel size (0 = none) and its phase count */
+__declspec(dllimport) extern volatile int game_fsr_w, game_fsr_h, game_fsr_phases;      /* game_shim_eh.c h_taa_jitter: the jitter's pixel size (0 = none) and its phase count */
+typedef struct { float m[64]; } GameCam;
+__declspec(dllimport) extern GameCam game_cam_ring[16];                                 /* game_shim_eh.c h_cam_update: per-submission main 3D camera matrices (column-vector row-major) */
 
 /* AMD's Fsr3UpscalerConstants (ffx_fsr3upscaler_private.h), the std140 block cbFSR3Upscaler */
 typedef struct {
@@ -235,7 +237,7 @@ static struct {
     VkBuffer ubo; VMem ubo_mem; uint32_t ubo_pos, ubo_al, cb_off[4];
     int w, h, uw, uh, blit, out; FImg img[FI_N];      /* out: FI_OUT or FI_SHARP, the finished picture of the last run */
            /* w, h: the scene's (render) size; uw, uh: the output's; blit: the output is RGBA16F (no storage for the scene's format) */
-    Tex *col; LONG64 up_frame, missed;             /* col: the scene colour of the last run; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
+    Tex *col, *post_tex; VTex *col_vt, *post_vt; LONG64 post_frame, up_frame, missed;             /* col / col_vt: the scene colour of the last run; post_tex / post_vt: post-TAA HDR target (LM3 461080) read by DOF & Tonemap; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
     LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
@@ -359,7 +361,10 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
         if (o && o->w == iw && o->h == ih && o->levels == lv && o->fmt == f) continue;      /* [issue 245] kept: at a resolution level of the game only the scene-size images change (fsr_run clears them all) */
         if (o) vt_garbage(o);
         made++; if (i == FI_LUT) lut_new = 1;
-        fsr_img(&F.img[i], f, iw, ih, lv,i == FI_MV && fsr_mv_on() ? 3 : i != FI_LUT);      /* (size 4 also holds the locks and the history) */
+        int stg = i == FI_MV && fsr_mv_on() ? 3
+                : (i == FI_OUT || i == FI_SHARP || i == FI_LVL) && fmt_supported(f, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) ? 3
+                : i != FI_LUT;
+        fsr_img(&F.img[i], f, iw, ih, lv, stg);      /* (size 4 also holds the locks and the history; output images also accept DOF composite blends) */
     }
     if (lut_new) {   /* AMD's Lanczos-2 table (fsr3upscalerCreate): bound by the accumulate pass */
         int16_t lut[128];
@@ -493,11 +498,11 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     pass_end();
     cmd_begin();
     pt_mark(w, h, 0, 0x118, 0, 0, 1);              /* HL_VK_PASSTIME: FSR (and its copy) as a kind of its own, "format 0x118" */
-    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* FI_OUT: an earlier tonemap's read, fsr_up_view's blit */
+    fsr_barrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* FI_OUT: an earlier tonemap's read, DOF blend, fsr_up_view's blit */
     int lvl_new = luw != F.luw || luh != F.luh;
     F.luw = luw; F.luh = luh;
     if (w != F.w || h != F.h || uw != F.uw || uh != F.uh || lvl_new || !F.img[FI_OUT].vt || (!F.blit && F.img[FI_OUT].vt->fmt != vc->fmt)) fsr_resize(w, h, uw, uh, vc->fmt);
-    F.col = col;
+    F.col = col; F.col_vt = vc;
     LONG64 now = tk();
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     double dt = F.t_last ? (double)(now - F.t_last) / (double)fq.QuadPart : 1.0 / 60.0;
@@ -637,7 +642,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         vkCmdCopyImage(R.cmd, fo->img, VK_IMAGE_LAYOUT_GENERAL, vc->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
     }
     game_fsr_w = w; game_fsr_h = h;
-    if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases, fx == FX_DOWN ? "bloom downsample" : "tonemap",
+    if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases,
+                              (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? "TAA" : fx == FX_DOWN ? "bloom downsample" : "tonemap",
                               (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
     else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets, %lld tonemaps without FSR, jitter %.3f, %.3f px\n", (long long)F.runs, (long long)F.resets, (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
 }
@@ -722,13 +728,51 @@ static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const Vi
     }
     return d->ph[0] ? d->view[fsr_dither_phase_of(F.frame)] : NULL;
 }
-/* nvn_vk_draw.c resolve_sampler: a tonemap (FX_GRAIN) into a target at the picture's scale (rs_promote) reads FSR's output in place
- * of the scene colour (the 2:1 bloom reads the scene colour at its own size, see fsr_run). In a frame FSR did not run, a linear
- * enlargement of the scene colour (counted: the 1800-run line). NULL: the game's image. */
+/* [hotelluigi] issue 96: when upscaling (luw != w || luh != h), LM3's DOF composite (FX_DOF, p01864) blends bokeh onto
+ * the post-TAA HDR target at render resolution. Redirect it to blend directly onto F.img[F.out].vt at full output
+ * resolution (p01864 uses normalized UVs only), then blit back to F.post_vt so Bloom also sees the DOF bokeh. */
+static VTex *fsr_dof_target(VkImageView *view) {
+    if (!fsr_want() || F.ran != F.frame || (F.luw == F.w && F.luh == F.h)) return NULL;
+    if (!R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_DOF) return NULL;
+    if (R.ncol != 1 || R.depth.tex || !R.col[0].tex || R.col[0].tex->dead) return NULL;
+    if (F.post_frame != F.frame || !F.post_vt || R.col[0].tex->vk != F.post_vt) return NULL;
+    VTex *fo = F.img[F.out].vt;
+    if (!fo || !(fo->storage & 2)) return NULL;
+    if (view) *view = F.img[F.out].lvl[0];
+    return fo;
+}
+static void fsr_dof_begin(void) {
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+}
+static void fsr_dof_end(void) {
+    fsr_barrier(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    VTex *fo = F.img[F.out].vt, *pv = F.post_tex && !F.post_tex->dead && F.post_tex->vk == F.post_vt ? F.post_vt : NULL;
+    if (fo && pv && fmt_supported(pv->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT) && rs_filter(fo) == VK_FILTER_LINEAR) {
+        vt_layout(pv, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkImageBlit b; memset(&b, 0, sizeof b);
+        b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+        b.srcOffsets[1].x = fo->w; b.srcOffsets[1].y = fo->h; b.srcOffsets[1].z = 1;
+        b.dstOffsets[1].x = pv->w; b.dstOffsets[1].y = pv->h; b.dstOffsets[1].z = 1;
+        vkCmdBlitImage(R.cmd, fo->img, VK_IMAGE_LAYOUT_GENERAL, pv->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_LINEAR);
+    }
+}
+/* nvn_vk_draw.c resolve_sampler: a tonemap (FX_GRAIN / FX_TONEMAP) into a target at the picture's scale (window texture
+ * or rs_promote) reads FSR's output in place of the scene/post-TAA HDR colour (the 2:1 bloom reads the render-scale colour,
+ * see fsr_run). Matches by VTex* as well as Tex* because LM3 aliases separate NVNtexture handles over the same storage. */
 static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
-    if (s != 1 || t != F.col || !F.img[FI_OUT].vt || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || stage_fx(&R.prog[1]->st[1]) != FX_GRAIN || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
+    if (s != 1 || !F.img[FI_OUT].vt || (F.luw == F.w && F.luh == F.h) || !R.prog[1] || !R.ncol || !R.col[0].tex || !fsr_want()) return NULL;
+    int fx = stage_fx(&R.prog[1]->st[1]);
+    if (fx != FX_GRAIN && fx != FX_TONEMAP) return NULL;
+    int match = (t == F.col) || (F.col_vt && vt == F.col_vt) || (F.post_frame == F.frame && F.post_vt && vt == F.post_vt);
+    if (!match) return NULL;
     Tex *c = R.col[0].tex;
-    if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post)) return NULL;      /* (a promoted target has no image until its pass) */
+    if (!rs_post_has(c) && !(c->vk && ((VTex *)c->vk)->post) && !wintex_is(c)) return NULL;      /* (a promoted target has no image until its pass) */
     EView e;
     eview_of(t, vt, view, &e);
     if (e.format != t->b.format || e.lvl0 != 0 || e.swz[0] != 2 || e.swz[1] != 3 || e.swz[2] != 4 || e.swz[3] != 5) return NULL;
@@ -747,42 +791,65 @@ static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view) {
     }
     return F.img[F.out].all;
 }
-static int fsr_reads(VStage *fs, Tex *want) {      /* the fragment stage samples this texture at some unit */
+static int fsr_reads_vt(VStage *fs, Tex *want_t, VTex *want_vt) {      /* the fragment stage samples this texture (or an alias sharing its VTex) at some unit */
     for (int i = 0; fs && i < fs->nsmp; i++) {
         Tex *t = NULL; View view; SamplerParams sp;
-        if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t == want) return 1;
+        if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && !t->dead)
+            if (t == want_t || (want_vt && t->vk == want_vt)) return 1;
     }
     return 0;
 }
 
 /* nvn_vk_draw.c draw_prepare, before its textures: notes the scene's draws (depth and camera), runs FSR at the first draw that
- * reads the finished scene (the first bloom downsample, or the tonemap) */
+ * reads the finished scene (LM3's AAPostProcess TAA pass, or bloom downsample / tonemap as fallback) */
 static void fsr_draw(VStage *fs) {
     if (!fsr_want()) return;
+    if (R.cam_seq && F.cam_frame != F.frame) {      /* [hotelluigi] issue 96: camera latched per submission from h_cam_update */
+        GameCam cam = game_cam_ring[R.cam_seq & 15u];
+        if (cam.m[28] == 0.0f && cam.m[29] == 0.0f && cam.m[30] < -0.5f && cam.m[31] == 0.0f) {
+            memcpy(F.c3, cam.m, sizeof F.c3);
+            F.cam_frame = F.frame;
+            F.cam_jit = cam.m[22] != 0.0f;
+        }
+    }
     Tex *c = R.ncol ? R.col[0].tex : NULL, *d = R.depth.tex;
     if (c && d && !c->dead && !d->dead && c->vk && d->vk && c->b.width == d->b.width && c->b.height == d->b.height && c->b.width >= 640 && !wintex_is(c)) {
         VTex *vc = c->vk, *vd = d->vk;
         if (fsr_hdr(vc) && (vd->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && vc->samples == 1 && vd->samples == 1) {      /* a draw of the scene (opaque or transparent) */
-            const Range *u = &R.ubo[0][0];
             F.depth = d; F.depth_frame = F.frame;
-            if (u->addr && u->size >= 64 * 4) {
-                const float *q = (const float *)P(u->addr);
-                int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
-                if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+            if (!R.cam_seq) {
+                const Range *u = &R.ubo[0][0];
+                if (u->addr && u->size >= 64 * 4) {
+                    const float *q = (const float *)P(u->addr);
+                    int jit = q[22] != 0.0f;      /* a perspective camera (projection row 3 = 0, 0, -1, 0); a jittered one wins over another in the frame */
+                    if (q[28] == 0.0f && q[29] == 0.0f && q[30] < -0.5f && q[31] == 0.0f && (F.cam_frame != F.frame || jit || !F.cam_jit)) { memcpy(F.c3, q, sizeof F.c3); F.cam_frame = F.frame; F.cam_jit = jit; }
+                }
             }
             return;
         }
     }
     int fx = fs && R.prog[1] ? stage_fx(&R.prog[1]->st[1]) : 0;
-    if ((fx == FX_GRAIN || fx == FX_DOWN) && F.ran != F.frame && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead)
+    int is_taa = fx == FX_TAA_T0 || fx == FX_TAA_T1;
+    if ((is_taa || fx == FX_GRAIN || fx == FX_TONEMAP || fx == FX_DOWN) && F.ran != F.frame && F.depth && F.depth_frame == F.frame && F.cam_frame == F.frame && !F.depth->dead) {
+        int want_u = fx == FX_TAA_T0 ? 0 : fx == FX_TAA_T1 ? 1 : -1;
         for (int i = 0; i < fs->nsmp; i++) {
             unsigned un = fs->smp[i].unit;
+            if (want_u >= 0 && (int)un != want_u) continue;
             Tex *t = NULL; View view; SamplerParams sp;
             if (un >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &t, &view, &sp) & 1) || !t || t->dead || !t->vk) continue;
-            if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_hdr(t->vk) && ((VTex *)t->vk)->samples == 1) { fsr_run(t, F.depth, fx); break; }
+            if (t != c && t->b.width == F.depth->b.width && t->b.height == F.depth->b.height && fsr_hdr(t->vk) && ((VTex *)t->vk)->samples == 1) {
+                fsr_run(t, F.depth, fx);
+                if (F.ran == F.frame) {
+                    Tex *pt = is_taa ? (R.ncol >= 2 && R.col[1].tex && !R.col[1].tex->dead ? R.col[1].tex : (c && !c->dead ? c : NULL)) : t;
+                    F.post_tex = pt; F.post_vt = pt ? vt_get(pt) : NULL; F.post_frame = F.frame;
+                }
+                break;
+            }
         }
+    }
     /* upscaling: the target of a tonemap that reads FSR's scene colour goes to the picture's scale (before this draw's pass) */
-    if (fx == FX_GRAIN && c && !c->dead && c->vk && !((VTex *)c->vk)->post && F.col && (F.luw != F.w || F.luh != F.h) && fsr_reads(fs, F.col)) rs_promote(c);
+    if ((fx == FX_GRAIN || fx == FX_TONEMAP) && c && !c->dead && c->vk && !((VTex *)c->vk)->post && !wintex_is(c) && F.col && (F.luw != F.w || F.luh != F.h) &&
+        fsr_reads_vt(fs, F.post_tex ? F.post_tex : F.col, F.post_frame == F.frame && F.post_vt ? F.post_vt : F.col_vt)) rs_promote(c);
 }
 /* Motion vectors, step 2 (mv_match.h). nvn_vk_draw.c draw_prepare: a draw of the depth pre-pass (the scene's depth, no colour)
  * whose vertex stage reads constant buffer 14, the object's bone palette or instance records: the block is kept for the next

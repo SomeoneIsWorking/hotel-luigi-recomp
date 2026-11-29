@@ -33,7 +33,7 @@ typedef struct VStage {
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
-typedef struct { int stage, code_len, serial, rs, nograin; uint32_t hdr; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed */
+typedef struct { int stage, code_len, serial, rs, nograin, notaa; uint32_t hdr; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed; notaa: LM3 AAPostProcess pass-through (1 = t0, 2 = t1) when upscaling is active */
 static CRITICAL_SECTION g_sh_lock;
 static CONDITION_VARIABLE g_sh_cv, g_jq_cv;        /* g_sh_cv: something was finished; g_jq_cv: a job was queued */
 /* ---- Session 12: the freeze watchdog's wait registry (nvn_vk_wd.c writes the report). Every wait of ours that has no
@@ -136,12 +136,24 @@ static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
  * vignette; the jitter (c4[12]) then moves nothing. A mod's own shader is not recognised.
  * Issue 118: FX_DOWN, filterdownsample.pso and filterbloomwithdownsample.pso (shader.dat): the bloom's first step reads the
  * finished scene, where FSR runs (nvn_vk_fsr.c); the tonemaps are its fallback. */
-enum { FX_GRAIN = 1, FX_DOWN };
+/* [hotelluigi] issue 96: LM3 post-processing fragment stages (raw Maxwell code FNV-1a):
+ *   FX_TAA_T0 / FX_TAA_T1: AAPostProcess (p00001..p00008), LM3's built-in TAA; scene HDR is on t0 (p00001/2/4/7) or t1
+ *     (p00003/5/6/8). Upscaling runs on the raw jittered HDR scene right before this draw, and when upscaling is active
+ *     these stages are patched to a pass-through (SSrc.notaa) so LM3's TAA does not double-blend over FSR/DLSS.
+ *   FX_DOF: DOF composite (p01864), alpha-blends bokeh onto the post-TAA HDR target (redirected to the upscaled output).
+ *   FX_DOWN: Bloom bright-pass downsample (B3 + LM3 p01867); fallback trigger for FSR if a scene skips TAA.
+ *   FX_TONEMAP: PostProcessEnd (p01971), LM3's 3D-LUT tonemap into the window texture (reads upscaled output via fsr_up_view). */
+enum { FX_GRAIN = 1, FX_DOWN, FX_TAA_T0, FX_TAA_T1, FX_DOF, FX_TONEMAP };
+static int fsr_want(void);
 static int stage_fx(Stage *st) {
     if (st->fx_code != st->code) {
         uint64_t h = fnv(0xcbf29ce484222325ULL ^ 1u, st->code, (size_t)st->code_len);
         st->fx = h == 0x44931dbda608639dULL || h == 0x48c1d6be354413c1ULL || h == 0xe84083dddb26435cULL || h == 0xe3b5d8050915b977ULL ? FX_GRAIN
-               : h == 0x1a41284bacd70a1cULL || h == 0xa6fbe1d9cb8d40e5ULL ? FX_DOWN : 0;
+               : h == 0x1a41284bacd70a1cULL || h == 0xa6fbe1d9cb8d40e5ULL || h == 0x22f8e28cfed32686ULL ? FX_DOWN
+               : h == 0x77856bdc5e6a62ecULL || h == 0xaede2ef7ffc33eefULL || h == 0xc497e5443269d2d4ULL || h == 0x2f7954f0a71b34a5ULL ? FX_TAA_T0
+               : h == 0xb3f75b9bb712c76fULL || h == 0x54b593f5f4651b54ULL || h == 0xd0231aab61f46aecULL || h == 0x8c01dcd3d27415e5ULL ? FX_TAA_T1
+               : h == 0xcb0ef31595e9ffaaULL ? FX_DOF
+               : h == 0xc1784809a37c5225ULL ? FX_TONEMAP : 0;
         st->fx_code = st->code;
     }
     return st->fx;
@@ -152,7 +164,9 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     memset(o, 0, sizeof *o);
     if (!st->code || st->code_len <= 0) return 0;
     o->stage = s; o->code = st->code; o->code_len = st->code_len; o->serial = p->serial; o->rs = s == 1 && RS_ON;
-    o->nograin = s == 1 && gfx_options()->no_film_grain && stage_fx((Stage *)st) == FX_GRAIN;
+    int fx = s == 1 ? stage_fx((Stage *)st) : 0;
+    o->nograin = s == 1 && gfx_options()->no_film_grain && fx == FX_GRAIN;
+    o->notaa = s == 1 && fsr_want() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
     if (st->ctl[3] && st->ctl[4]) { o->cdata = st->code - (s == 5 ? 0 : 0x30) + st->ctl[4]; o->cdata_size = st->ctl[3]; }      /* a compute stage has no program header */
     memcpy(o->local, st->local, sizeof o->local); o->smem = st->smem_bytes; o->lmem = st->lmem_bytes; memcpy(o->tess, st->tess, sizeof o->tess);
@@ -187,6 +201,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->hdr) { h = fnv(h, "hdr3", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
+    if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
     if (o->rs) h = fnv(h, "rs5", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
     return fnv(h, &ver, 4);
@@ -439,6 +454,21 @@ static void vstage_build(VStage *v, const SSrc *src) {
             uint64_t spv_hash = 0;
             if (src->hdr) hdr_stage_text(&out.glsl, src->hdr);      /* [witchtime] before the grain's text goes */
             if (src->nograin) { char *g = strstr(out.glsl, "(F(c4[13u]))"); if (g) memcpy(g, "(0.0       )", 12); }      /* issue 86, stage_fx */
+            if (src->notaa) {          /* [hotelluigi] issue 96: bypass LM3's built-in TAA blend when FSR/DLSS is active, preserving colour/depth pass-through */
+                char *m = strstr(out.glsl, "void main()");
+                if (m) {
+                    int has3 = strstr(out.glsl, "out vec4 frag2;") != NULL;
+                    const char *tex = src->notaa == 1 ? "mx_t0_sampler2D" : "mx_t1_sampler2D";
+                    size_t head = (size_t)(m - out.glsl);
+                    char body[320];
+                    if (has3) snprintf(body, sizeof body,
+                        "void main() {\n  vec4 c = vec4(textureLod(%s, in_attr0.xy, 0.0).rgb, 0.0);\n  frag0 = c; frag1 = c;\n  frag2 = vec4(textureLod(mx_t3_sampler2D, in_attr0.xy, 0.0).r, 0.0, 0.0, 0.0);\n}\n", tex);
+                    else snprintf(body, sizeof body,
+                        "void main() {\n  frag0 = vec4(textureLod(%s, in_attr0.xy, 0.0).rgb, 0.0);\n}\n", tex);
+                    char *ng = malloc(head + strlen(body) + 1);
+                    if (ng) { memcpy(ng, out.glsl, head); strcpy(ng + head, body); free(out.glsl); out.glsl = ng; }
+                }
+            }
             if (getenv("HL_VK_GLSLDUMP")) {          /* [Recomps#1] TEST ONLY: HL_VK_GLSLDUMP (nvn_vk_draw.c), named by the variant hash v->h gets below */
                 uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
                 glsl_dump(src->serial, s, fnv(fnv(v->hb, ck, 16), &v->fo, 4), out.glsl);
@@ -526,6 +556,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     int how;
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
+    if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != fsr_want()) { st->notaa = fsr_want(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
     if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
     if (v && v->state == 2 && v->fo == fo && key_fits(s, key, v->key, v->dep, v->tex_units)) return v->ok ? v : NULL;

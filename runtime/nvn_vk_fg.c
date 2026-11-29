@@ -51,7 +51,7 @@ static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are 
 static void fg_draw(VStage *fs) {
     static int log = -1;
     Tex *c = R.ncol ? R.col[0].tex : NULL;
-    if (!gfx_options()->frame_gen || !c || F.ran != F.frame || !wintex_is(c) || c->dead || !c->vk) return;      /* (F.ran: fsr_run ran in this frame, so it has a scene) */
+    if (!gfx_options()->frame_gen || !c || !F.runs || F.ran != F.frame || !wintex_is(c) || c->dead || !c->vk) return;      /* (F.runs / F.ran: fsr_run ran in this frame, so it has a scene) */
     if (G.win_frame != F.frame || G.win != c) { G.win_frame = F.frame; G.win = c; G.win_draws = 0; }
     if (log < 0) { const char *e = getenv("HL_FG_HUDLOG"); log = e ? atoi(e) : 0; }      /* TEST: the draws into the window texture of that many scene frames */
     if (log > 0 && G.win_draws < 6) { printf("nvn_vk_fg: hudlog: frame %lld, draw %d into the window texture: fragment stage %u (%d samplers)\n", (long long)F.frame, G.win_draws, fs ? fs->id : 0u, fs ? fs->nsmp : 0); if (G.win_draws == 5) log--; }
@@ -308,7 +308,7 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }
-    if (mode != FG_TEST && G.scene_frame != F.frame - 1) return NULL;      /* fsr_run did not run in this frame: a menu, a movie, upscaler = off (F.frame was counted on by fsr_present) */
+    if (mode != FG_TEST && (!F.runs || F.frame <= 1 || G.scene_frame != F.frame - 1)) return NULL;      /* fsr_run did not run in this frame: a menu, a movie, upscaler = off (F.frame was counted on by fsr_present) */
     if (mode != FG_TEST && !gfx_options()->upscaler) { fg_say(0, "it needs an upscaler mode (upscaler = fsr3 or any other but off): the motion vectors come from there"); return NULL; }
     {   /* two presents a game frame through a present mode that waits for the display: the display must show twice the game's rate */
         double hz = display_refresh_hz();

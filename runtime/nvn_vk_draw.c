@@ -370,7 +370,7 @@ static struct {
     uint16_t acache_used[8192]; int acache_n; uint64_t acache_lo, acache_hi;
     VkBuffer zero; VMem zero_mem;
     /* pass */
-    int in_pass, pass_w, pass_h, pass_has_depth;
+    int in_pass, pass_w, pass_h, pass_has_depth, pass_dof_out;
     int pass_rs; float pass_sx, pass_sy;           /* track O: the pass draws into scaled images (pass_w, pass_h are the images'; sx, sy = image / game) */
     /* NVN state as left by the commands executed so far */
     TexPool *tpool; SamplerPool *spool;
@@ -397,6 +397,7 @@ static struct {
     int dyn_dirty, vi_dirty, dyn3_dirty, dyn3_samples;      /* dyn3: the extended-dynamic-state-3 group (blend, masks, polygon mode, multisample) */
     uint32_t vi_ver, vi_attr_ver, vi_ints, vi_sints, vi_streams;
     void *pipe_bound;
+    uint64_t cam_seq;                              /* [hotelluigi] issue 96: game_cam_seq latched at queue_submit for this batch */
     LONG64 frame_draws, frame_skipped, frame_clears, pipelines, modules, uploads, upload_bytes, images, images_live, views, ring_wraps, feedback, flushes, sets;
     LONG64 sets_reused, tset_collisions, dummy_kind;
     LONG64 dispatches, cb_bytes, cb_syncs, cb_draws, cb_made, cb_waits, cb_wait_ticks, cb_guest_words, cb_conflict_words, readbacks;
@@ -552,7 +553,9 @@ static void passwhy_report(void) {
     }
 }
 static void twin_flush(void);
-__attribute__((noinline)) static void pass_end(void) { if (R.in_pass) { passwhy_note(__builtin_return_address(0)); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } if (R.ntwin) twin_flush(); } }
+static void fsr_dof_begin(void);
+static void fsr_dof_end(void);
+__attribute__((noinline)) static void pass_end(void) { if (R.in_pass) { passwhy_note(__builtin_return_address(0)); oq_end(); if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd); R.in_pass = 0; R.pass_has_depth = 0; if (g_dump_on) dump_pass_end(); if (R.pass_stores) { R.pass_stores = 0; storage_barrier(); } if (R.ntwin) twin_flush(); if (R.pass_dof_out) { R.pass_dof_out = 0; R.dyn_dirty = 1; fsr_dof_end(); } } }
 static LONG64 g_tm[12];                          /* ticks: 0 wait for a submission, 1 copy-back, 2 dispatch, 3 batch replay, 4 present, 5 pipelines, 6 modules, 7 copy-back wait at batch start, 8 draw preparation */
 static LONG64 tk(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
 /* Session 5, HL_VK_GPUTIME=1: two timestamp queries per command buffer (written at its first and after its last command),
@@ -984,7 +987,7 @@ static float rs_scale(void) {
         if (v > RS_MAX) v = RS_MAX;
         g_rs_mode = gfx_options()->upscaler;
         float r = v / fsr_ratio(g_rs_mode);
-        g_rs_r = r >= 1.0f ? r : v < 1.0f ? v : 1.0f;
+        g_rs_r = r >= 0.25f ? r : 0.25f;
         game_rs_sx = g_rs_r;
         game_rs_sy = g_rs_r;
         MemoryBarrier();                            /* the workers read RS_ON: both scales before g_rs says they are made */
@@ -1575,7 +1578,7 @@ static VTex *vt_get2(Tex *t, int sync) {
         else ci.imageType = vt->is3d ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
         if (rs_wants(t, vt, vt->w, vt->h, f.kind)) {      /* track O: a screen-class target */
             int gw = vt->w, gh = vt->h, lv = 1;
-            vt->post = (gw == g_rs_bw && gh == g_rs_bh) || rs_post_has(t);      /* [witchtime] issue 118: the window's size (window textures, UI captures, a movie's Y plane) and the tonemap's targets */
+            vt->post = wintex_is(t) || rs_post_has(t) || (b->format == 0x1 && b->target == 1 && gw == g_rs_bw && gh == g_rs_bh);      /* [hotelluigi] issue 96: LM3's 3D scene targets share the window's 1920x1080 size, so only window textures, promoted tonemap targets and movie Y planes keep the picture's scale */
             rs_size(gw, gh, vt->post, &vt->w, &vt->h);
             vt->rs = 1; vt->sx = (float)vt->w / (float)gw; vt->sy = (float)vt->h / (float)gh;
             while ((vt->w >> lv) || (vt->h >> lv)) lv++;
@@ -2399,6 +2402,7 @@ static VkImageView target_view(const TargetRef *r, VTex *vt) {
 static void fl_pass(int w, int h, int fmt, int win, int ncol, int depth);      /* nvn_vk_flash.c (session 13) */
 static void fg_draw(VStage *fs);                  /* [witchtime] nvn_vk_fg.c (issue 119) */
 static void fsr_draw(VStage *fs); static void fsr_mv_streams(int from_cb, VStage *vs); static void fsr_present(void); static void fsr_shutdown(void);      /* [witchtime] nvn_vk_fsr.c (issue 118) */
+static VTex *fsr_dof_target(VkImageView *view);
 static VkImageView fsr_dither_view(int s, unsigned u, Tex *t, VTex *vt, const View *view); static VkImageView fsr_up_view(int s, Tex *t, VTex *vt, const View *view);
 static int g_vk_test;                              /* session 13, TEST ONLY: HL_VK_TEST (see the dynamic state) */
 static int g_dp_potential;                         /* [witchtime] issues 132, 133: draw_prepare for an indirect draw whose count or records the GPU decides */
@@ -2422,9 +2426,19 @@ static int pass_begin(void) {
     if (g_split < 0) { const char *e = getenv("HL_VK_SPLIT"); g_split = e ? atoi(e) : strstr(V.props.deviceName, "Turnip") ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded */
     if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
     cmd_begin();
-    R.pass_rs = 0;
+    R.pass_rs = 0; R.pass_dof_out = 0;
     memset(ca, 0, sizeof ca); memset(&da, 0, sizeof da);
-    for (int i = 0; i < R.ncol; i++) {
+    VkImageView dof_view = VK_NULL_HANDLE;
+    VTex *dof_vt = fsr_dof_target(&dof_view);
+    if (dof_vt) {
+        fsr_dof_begin();
+        ca[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO; ca[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        ca[0].imageView = dof_view; ca[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        cfmt[0] = dof_vt->fmt; clayout[0] = 1; samples = 1;
+        w = dof_vt->w; h = dof_vt->h;
+        R.pass_rs = 1; R.pass_sx = (float)w / (float)R.col[0].tex->b.width; R.pass_sy = (float)h / (float)R.col[0].tex->b.height;
+        R.pass_dof_out = 1; R.dyn_dirty = 1;
+    } else for (int i = 0; i < R.ncol; i++) {
         Tex *t = R.col[i].tex;
         ca[i].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO; ca[i].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD; ca[i].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         if (!t || t->dead) continue;
@@ -2452,7 +2466,7 @@ static int pass_begin(void) {
         if (!w) { w = lw; h = lh; if (vt->rs) { R.pass_rs = 1; R.pass_sx = vt->sx; R.pass_sy = vt->sy; } }
         else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
     }
-    if (R.depth.tex && !R.depth.tex->dead) {
+    if (!dof_vt && R.depth.tex && !R.depth.tex->dead) {
         VTex *vt = vt_get(R.depth.tex);
         R.depth.tex->gpu_written = 1; vt->gw = 1; vt->attach_gen = g_attach_gen;
         if (vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT) nvn_vk_missing("a colour format bound as depth target");
@@ -2473,7 +2487,7 @@ static int pass_begin(void) {
             else if (D.use_rp) { if (lw < w) w = lw; if (lh < h) h = lh; }
         }
     }
-    if (w && rs_render_scale() != rs_scale()) {      /* [witchtime] issue 118: attachments of the two scales in one pass (none known): the area all of them hold, counted */
+    if (!dof_vt && w && rs_render_scale() != rs_scale()) {      /* [witchtime] issue 118: attachments of the two scales in one pass (none known): the area all of them hold, counted */
         int mw = w, mh = h, cls = -1, mixed = 0;
         for (int i = 0; i <= R.ncol; i++) {
             TargetRef *r = i < R.ncol ? &R.col[i] : &R.depth;
@@ -5063,6 +5077,8 @@ static int draw_prepare(unsigned prim) {
     int *vbs = g_vin_bs, badfmt = g_vin_bad;
     if (badfmt) { static char msg[64]; snprintf(msg, sizeof msg, "vertex attribute format 0x%x", badfmt); nvn_vk_missing(msg); }
     /* 3. pass and pipeline */
+    { VkImageView dv_; int want_dof = !g_dp_potential && fsr_dof_target(&dv_) != NULL;
+      if (R.in_pass && R.pass_dof_out != want_dof) pass_end(); }
     if (!pass_begin()) return 0;
     PT(4);
     PKey k;
@@ -6209,6 +6225,7 @@ static void vk_submit(void *arg) {
     if (g_in_fight) { g_tl_t0 = t0; g_tl_first = g_tl_last = 0; } else g_tl_t0 = 0;
     nvn_front_batch_begin();
     g_tex_batch_gen++;
+    R.cam_seq = j->cam_seq;
     ring_inval_all();                              /* guest memory may have changed since the last batch */
     if (g_scan_on) { LONG64 ts = tk(); Scan s; scan_begin(&s); for (int i = 0; i < j->count; i++) scan_list(j->handles[i], 0, &s); g_tm[9] += tk() - ts; }      /* session 4: what this batch will need goes to the workers before it is replayed */
     { void nvn_front_racechk(const uint64_t *handles, int count, int phase); nvn_front_racechk(j->handles, j->count, 1);      /* round 18, TEST (HL_RACECHK) */

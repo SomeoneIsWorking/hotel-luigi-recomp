@@ -40,16 +40,72 @@ __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
  * Halton(2,3) camera jitter matches the scaled render target even across live F1 resolution_scale changes. */
 __declspec(dllexport) volatile float game_rs_sx, game_rs_sy;
 
-/* TAA Halton(2,3) NDC jitter (0x442a40, called by camera projection 0x67b454 and TemporalAAResolve 0x443998; issue #94):
- * main divides by its fixed 1920x1080 render size, so at resolution_scale > 1.0 the scene jitters by +-0.5 * scale scaled
- * pixels, exceeding TemporalAAResolve's 1-texel neighborhood clamp and making stationary geometry tremble/shimmer. Dividing
- * the NDC jitter by the live scene render scale keeps it at +-0.5 scaled pixels. */
+/* Main 3D scene camera ring published by h_cam_update and latched per submission in runtime/nvn_gl.c queue_submit
+ * (by game_cam_seq) so the render thread always reads the exact camera that drew the submitted command lists.
+ * Matrices are stored transposed into column-vector row-major order to match runtime/nvn_vk_fsr.c F.c3[64]:
+ * [0..15] View, [16..31] JitteredProj, [32..47] JitteredVP, [48..63] InvView. */
+typedef struct { float m[64]; } GameCam;
+__declspec(dllexport) GameCam game_cam_ring[16];
+__declspec(dllexport) volatile uint64_t game_cam_seq;
+static uint32_t g_taa_phase;
+
+static float lm3_halton(uint32_t idx, uint32_t base) {
+    float f = 1.0f, r = 0.0f;
+    while (idx > 0) { f /= (float)base; r += f * (float)(idx % base); idx /= base; }
+    return r;
+}
+
+/* TAA Halton(2,3) NDC jitter (0x442a40, called by camera projection 0x67b454 and TemporalAAResolve 0x443998; issues #94, #96):
+ * when upscaling is active (game_fsr_w/h > 0), replace LM3's 8-phase table and fixed 1920x1080 pixel step with a 1-based
+ * Halton(2,3) sequence of length game_fsr_phases scaled to game_fsr_w x game_fsr_h. Otherwise divide the game's NDC jitter
+ * by the live scene render scale so it stays +-0.5 scaled pixels above 1x resolution scale. */
 void f_7100442a40(Ctx *c);
 void h_taa_jitter(Ctx *c) {
     f_7100442a40(c);
+    int fw = game_fsr_w, fh = game_fsr_h;
+    if (fw > 0 && fh > 0) {
+        int ph = game_fsr_phases;
+        if (ph < 8) ph = 8;
+        uint32_t idx = (g_taa_phase % (uint32_t)ph) + 1u;
+        float hx = lm3_halton(idx, 2u) - 0.5f;
+        float hy = lm3_halton(idx, 3u) - 0.5f;
+        c->v[0].d[0] = c->v[0].d[1] = 0; c->v[0].f[0] = (2.0f / (float)fw) * hx;
+        c->v[1].d[0] = c->v[1].d[1] = 0; c->v[1].f[0] = (2.0f / (float)fh) * hy;
+        return;
+    }
     float sx = game_rs_sx, sy = game_rs_sy;
     if (sx > 0.0f && sx != 1.0f) c->v[0].f[0] /= sx;
     if (sy > 0.0f && sy != 1.0f) c->v[1].f[0] /= sy;
+}
+
+/* RenderCamera::Update (f_710067b130): advances the TAA jitter phase once per main-scene update (byte at +648 != 0)
+ * and snapshots the updated View (+8), JitteredProj (+72), JitteredVP (+136) and InvView (+200) matrices into
+ * game_cam_ring in column-vector row-major order for FSR / DLSS / FSR 4 / Frame Generation. */
+void f_710067b130(Ctx *c);
+void h_cam_update(Ctx *c) {
+    uint64_t cam = c->x[0];
+    int main_cam = cam && *(const uint8_t *)(uintptr_t)(cam + 648ULL) != 0;
+    if (main_cam) g_taa_phase++;
+    f_710067b130(c);
+    if (!main_cam) return;
+    const float *view = (const float *)(uintptr_t)(cam + 8ULL);
+    const float *proj = (const float *)(uintptr_t)(cam + 72ULL);
+    const float *jvp  = (const float *)(uintptr_t)(cam + 136ULL);
+    const float *invv = (const float *)(uintptr_t)(cam + 200ULL);
+    if (proj[11] < -0.5f && proj[3] == 0.0f && proj[7] == 0.0f && proj[15] == 0.0f) {
+        uint64_t seq = game_cam_seq + 1u;
+        float *dst = game_cam_ring[seq & 15u].m;
+        for (int r = 0; r < 4; r++) {
+            for (int col = 0; col < 4; col++) {
+                dst[0  + r * 4 + col] = view[col * 4 + r];
+                dst[16 + r * 4 + col] = proj[col * 4 + r];
+                dst[32 + r * 4 + col] = jvp[col * 4 + r];
+                dst[48 + r * 4 + col] = invv[col * 4 + r];
+            }
+        }
+        __sync_synchronize();
+        game_cam_seq = seq;
+    }
 }
 
 /* Motion vectors for moving objects (runtime/nvn_vk_fsr.c fsr_mv_last): by the address of an object's constant-buffer
