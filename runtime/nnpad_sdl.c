@@ -53,6 +53,7 @@ typedef struct {
     float last_accel[3], gyro_bias[3], gyro_ref[3], accel_ref[3];
     double gyro_sum[3];
     int gyro_cal_n, gyro_cal_done;
+    int side; float side_a[3], side_g[3];   /* #108: Steam's virtual pad fed from the Deck's own HID reports (g_deck_hid) */
     ULONGLONG gyro_cal_start_ms;
     char guid[40], name[80];
     Uint16 rl, rh, rwant_l, rwant_h; int rpend; ULONGLONG rsent;
@@ -622,25 +623,6 @@ static int is_switch_pad(int gtype) {
     return gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
            gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 }
-/* #108: Steam (Gaming Mode, or a game started from Steam) hides the physical Steam Deck from SDL through
- * SDL_GAMECONTROLLER_IGNORE_DEVICES and leaves only its virtual pad, which has no gyro and weak rumble. Copy the list
- * without the Deck's entry so the physical pad shows up and replaces the virtual one (dev_add); pads Steam wraps stay
- * hidden. `ignore = <Deck GUID>` in controllers.ini keeps the virtual pad (Steam Input layouts). Returns 1 if removed. */
-static int deck_unhide(const char *in, char *out, size_t n) {
-    int hit = 0; size_t o = 0;
-    while (*in) {
-        size_t l = strcspn(in, ",");
-        if (l == 13 && !_strnicmp(in, "0x28de/0x1205", 13)) hit = 1;
-        else if (l) {
-            if (o + l + 2 > n) return 0;                  /* does not fit: leave Steam's list alone */
-            if (o) out[o++] = ',';
-            memcpy(out + o, in, l); o += l;
-        }
-        in += l; if (*in == ',') in++;
-    }
-    out[o] = 0;
-    return hit;
-}
 /* #108: while Steam runs, the Deck's raw accel/gyro read 0 (log: |a|=0.00) and SDL 3.4's Steam Deck driver has no sensor
  * enable (SetSensorsEnabled is a no-op). Ask the controller for raw accel + gyro the way SDL does for the Steam
  * Controller: feature report ID_SET_SETTINGS_VALUES (0x87), SETTING_IMU_MODE (48) = SEND_RAW_ACCEL | SEND_RAW_GYRO (0x18).
@@ -657,6 +639,42 @@ static int deck_imu_on(void) {
     }
     SDL_hid_free_enumeration(list);
     return ok;
+}
+/* #108: a game started from Steam (Gaming Mode, or Desktop Mode from the library) only gets Steam's virtual pad, which
+ * has no motion sensors; SDL does not offer the physical Deck there, but its HID interface still opens and streams state
+ * reports (reporter's log: "open ok, read 16 ms = 64, header 01 00 09 40"). Read accel + gyro from those reports for the
+ * virtual pad. Same layout, units and axes as SDL_hidapi_steamdeck.c (ValveInReport_t, deckState). */
+static SDL_hid_device *g_deck_hid;
+static ULONGLONG g_deck_imu_try;
+static int deck_report_imu(const Uint8 *r, float a[3], float g[3]) {
+    if (r[0] != 1 || r[1] != 0 || r[2] != 0x09 || r[3] != 64) return 0;        /* version 1, ID_CONTROLLER_DECK_STATE, 64 bytes */
+#define S16(o) ((float)(Sint16)(r[o] | r[(o) + 1] << 8))
+    const float as = 2.0f * SDL_STANDARD_GRAVITY / 32768.0f, gs = 2000.0f * (SDL_PI_F / 180.0f) / 32768.0f;
+    a[0] = S16(24) * as; a[1] = S16(28) * as; a[2] = -S16(26) * as;
+    g[0] = S16(30) * gs; g[1] = S16(34) * gs; g[2] = -S16(32) * gs;
+#undef S16
+    return 1;
+}
+static void deck_side_open(Dev *d) {
+    Uint8 r[64];
+    float a[3], g[3];
+    SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
+    for (SDL_hid_device_info *i = list; i && !g_deck_hid; i = i->next) {
+        SDL_hid_device *h = SDL_hid_open_path(i->path);
+        if (!h) continue;
+        if (SDL_hid_read_timeout(h, r, sizeof r, 50) == 64 && deck_report_imu(r, a, g)) { SDL_hid_set_nonblocking(h, 1); g_deck_hid = h; }
+        else SDL_hid_close(h);
+    }
+    SDL_hid_free_enumeration(list);
+    if (!g_deck_hid) return;
+    d->side = 1;
+    say("nn::pad: \"%s\": Steam only passes its virtual pad: reading the Steam Deck's motion sensors directly\n", d->name);
+}
+static void deck_side_close(Dev *d) {
+    if (!d->side) return;
+    d->side = 0; d->motion_live = 0;
+    if (g_deck_hid) SDL_hid_close(g_deck_hid);
+    g_deck_hid = NULL;
 }
 static int dev_vid(const Dev *d);
 static int dev_pid(const Dev *d);
@@ -730,6 +748,7 @@ static void dev_add(SDL_JoystickID id) {
     } else if (is_steam_deck_pad(d)) {
         for (int i = 0; i < MAXDEV; i++) if (&g_dev[i] != d && g_dev[i].used && !g_dev[i].ignored && is_steam_virtual_pad(&g_dev[i]) && !guid_pinned(g_dev[i].guid)) {
             say("nn::pad: replacing \"%s\" (slot %d) with physical Steam Deck \"%s\"\n", g_dev[i].name, g_dev[i].slot + 1, d->name);
+            deck_side_close(&g_dev[i]);
             if (g_dev[i].gp) SDL_CloseGamepad(g_dev[i].gp); else if (g_dev[i].js) SDL_CloseJoystick(g_dev[i].js);
             g_dev[i].gp = NULL; g_dev[i].js = NULL; g_dev[i].slot = -1; g_dev[i].ignored = 1;
         }
@@ -737,6 +756,7 @@ static void dev_add(SDL_JoystickID id) {
     d->wireless = SDL_GetJoystickConnectionState(d->js) == SDL_JOYSTICK_CONNECTION_WIRELESS;
     d->slot = assign_slot(d);
     if (d->slot >= 0) { remember(d->guid, d->slot); apply_player_index(d); }
+    if (d->gp && is_steam_virtual_pad(d) && !g_deck_hid) deck_side_open(d);    /* shortcut: the first Steam virtual pad is taken to be the Deck's own controls, match Steam's slot info if an external pad ever gets the Deck's gyro */
     if (d->gp) enable_sensors(d, 0);                       /* #74: enable IMU after player-LED setup and stamp added_ms once blocking BT open/subcommands finish */
     d->added_ms = GetTickCount64();
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
@@ -744,6 +764,7 @@ static void dev_add(SDL_JoystickID id) {
     if (d->slot >= 0) say("%d\n", d->slot + 1);
 }
 static void dev_remove(Dev *d) {
+    deck_side_close(d);
     if (d->used && !d->ignored) {
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) { SDL_RumbleJoystick(d->js, 0, 0, 0); SDL_CloseJoystick(d->js); }
         say("nn::pad: disconnected \"%s\" (player %d)\n", d->name, d->slot + 1);
@@ -881,6 +902,24 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         }
     }
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    for (int i = 0; i < MAXDEV && g_deck_hid; i++) {      /* #108: the Deck's sensors for Steam's virtual pad */
+        Dev *d = &g_dev[i];
+        Uint8 r[64];
+        int n, got = 0;
+        if (!d->used || !d->side) continue;
+        while ((n = SDL_hid_read(g_deck_hid, r, sizeof r)) > 0)
+            if (n == 64 && deck_report_imu(r, d->side_a, d->side_g)) { got = 1; memcpy(d->last_accel, d->side_a, sizeof d->last_accel); gyro_cal_sample(d, d->side_g, now); }
+        if (n < 0) { say("nn::pad: \"%s\": the Steam Deck's sensor reports stopped: %s\n", d->name, SDL_GetError()); deck_side_close(d); break; }
+        if (!got) break;
+        float a2 = d->side_a[0] * d->side_a[0] + d->side_a[1] * d->side_a[1] + d->side_a[2] * d->side_a[2];
+        if (imu_accel_live(d->side_a)) d->motion_live = 1;
+        else if (a2 < 0.01f && now - g_deck_imu_try >= 1000) {       /* Steam has the raw IMU switched off: ask for it, at most once a second */
+            g_deck_imu_try = now;
+            d->motion_live = 0;
+            deck_imu_on();
+        }
+        break;
+    }
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
     if (scan_hotplug || !any_dev || now - g_last_scan_ms >= 250) {
@@ -1030,38 +1069,6 @@ int nnpad_init(void) {
     cfg_load(1);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    {   /* the joystick ignore list, hidapi's own, and the allow list (anything not on it is ignored) */
-        const char *ign = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES"), *hid = getenv("SDL_HIDAPI_IGNORE_DEVICES");
-        const char *exc = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
-        static char keep[8192], keep_hid[8192], allow[8192];
-        int a = ign && deck_unhide(ign, keep, sizeof keep), b = hid && deck_unhide(hid, keep_hid, sizeof keep_hid), c = 0;
-        if (a) SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, keep, SDL_HINT_OVERRIDE);
-        if (b) SDL_SetHintWithPriority(SDL_HINT_HIDAPI_IGNORE_DEVICES, keep_hid, SDL_HINT_OVERRIDE);
-        if (exc && exc[0] && exc[0] != '@' && !deck_unhide(exc, allow, sizeof allow) && strlen(exc) + 15 < sizeof allow) {
-            snprintf(allow, sizeof allow, "%s,0x28de/0x1205", exc);
-            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, allow, SDL_HINT_OVERRIDE);
-            c = 1;
-        }
-        if (ign || hid || exc) {                           /* Steam started the game: say what it set, for reports */
-            const char *h1 = getenv("SDL_JOYSTICK_HIDAPI"), *h2 = getenv("SDL_JOYSTICK_HIDAPI_STEAMDECK");
-            int n = 0;
-            SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
-            for (SDL_hid_device_info *i = list; i; i = i->next) {      /* what SDL's Steam Deck driver needs: open + a report within 16 ms */
-                Uint8 r[64] = {0};
-                SDL_hid_device *h = SDL_hid_open_path(i->path);
-                int r16 = h ? SDL_hid_read_timeout(h, r, sizeof r, 16) : -2, r200 = h && r16 <= 0 ? SDL_hid_read_timeout(h, r, sizeof r, 200) : r16;
-                say("nn::pad: Steam Deck HID interface %d (usage 0x%04x/0x%04x): open %s, read 16 ms = %d, 200 ms = %d, header %02x %02x %02x %02x%s%s\n",
-                    i->interface_number, i->usage_page, i->usage, h ? "ok" : "failed", r16, r200, r[0], r[1], r[2], r[3], h ? "" : ": ", h ? "" : SDL_GetError());
-                if (h) SDL_hid_close(h);
-                n++;
-            }
-            SDL_hid_free_enumeration(list);
-            say("nn::pad: Steam's SDL device lists: physical Steam Deck %s (ignore %s, hidapi ignore %s, allow list %s; SDL_JOYSTICK_HIDAPI=%s SDL_JOYSTICK_HIDAPI_STEAMDECK=%s); %d Steam Deck HID interfaces readable\n",
-                a || b || c ? "was hidden: using it anyway for gyro and rumble" : "not listed",
-                !ign ? "unset" : a ? "had it" : "without it", !hid ? "unset" : b ? "had it" : "without it", !exc || !exc[0] ? "unset" : c ? "lacked it" : "has it",
-                h1 ? h1 : "unset", h2 ? h2 : "unset", n);
-        }
-    }
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, true);                    /* #108: keep sensor-update events so Switch IMU stalls are detected */
@@ -1155,8 +1162,11 @@ static int stick_src(const Dev *d, int i, Src *s) {
 static void sensors(Dev *d, NnPadState *o) {
     float a[3] = {0, 0, 0}, g[3] = {0, 0, 0};
     o->accel[2] = -1.0f;
-    if (!d->gp || !d->has_accel || !d->has_gyro) return;
-    if (!SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) || !SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_GYRO, g, 3)) return;
+    if (d->side) { memcpy(a, d->side_a, sizeof a); memcpy(g, d->side_g, sizeof g); }
+    else {
+        if (!d->gp || !d->has_accel || !d->has_gyro) return;
+        if (!SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) || !SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_GYRO, g, 3)) return;
+    }
     if (!d->sensor_stalled && imu_accel_live(a)) {
         if (!d->motion_live) d->sensor_live_ms = GetTickCount64();
         d->motion_live = 1;
@@ -1977,12 +1987,16 @@ int nnpad_selftest(const NnHidHooks *h) {
                 unlock();
                 check(stalled && frozen_blocked && recovered && budget_reset, "Switch IMU post-connect stall triggers recovery, blocks frozen sensor cache, resumes on fresh ~1 G packet, and resets retries when stable");
             }
-            {   /* #108: only the Deck's entry leaves Steam's ignore list */
-                char o[64], tiny[8];
-                int a = deck_unhide("0x28de/0x11ff,0x28DE/0x1205,0x045e/0x028e", o, sizeof o) && !strcmp(o, "0x28de/0x11ff,0x045e/0x028e");
-                int b = deck_unhide("0x28de/0x1205", o, sizeof o) && !o[0];
-                int c = !deck_unhide("0x28de/0x11ff,0x045e/0x028e", o, sizeof o) && !deck_unhide("0x045e/0x028e,0x28de/0x1205", tiny, sizeof tiny);
-                check(a && b && c, "Steam's SDL ignore list loses only the physical Steam Deck entry (and is left alone when absent or too long)");
+            {   /* #108: a Deck state report read straight from HID gives SDL's units and axes; other reports are refused */
+                Uint8 r[64] = {1, 0, 0x09, 64};
+                float a[3], g[3];
+                r[24] = 0x00; r[25] = 0x40;                /* sAccelX =  16384 = 1 G */
+                r[28] = 0x00; r[29] = 0xc0;                /* sAccelZ = -16384 */
+                r[32] = 0x00; r[33] = 0x40;                /* sGyroY  =  16384 = 1000 deg/s */
+                int ok = deck_report_imu(r, a, g) && fabsf(a[0] - 9.80665f) < 0.01f && fabsf(a[1] + 9.80665f) < 0.01f && a[2] == 0 &&
+                         g[0] == 0 && g[1] == 0 && fabsf(g[2] + 17.4533f) < 0.01f;
+                r[2] = 0x04;
+                check(ok && !deck_report_imu(r, a, g), "Steam Deck HID state report converts to SDL's accel/gyro units and axes; other report types are refused");
             }
             /* #108: stationary resting gyro bias calibration (e.g. Steam Deck raw MEMS gyro with Steam closed):
              * constant resting offset (< GYRO_CAL_MAX_RAD) over GYRO_CAL_WINDOW_MS is learned and cancelled to ~0 while
