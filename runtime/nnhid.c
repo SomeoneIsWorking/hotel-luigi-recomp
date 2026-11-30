@@ -561,8 +561,6 @@ static void fight_shot_poll(int ticks) {
  * proportional to the mouse's speed: full deflection at 1200 counts per second x mouse_sensitivity (controllers.ini
  * [keyboard]). Polls closer together than 4 ms (the game reads the pads more than once a frame) get the same value. */
 int nnpad_mouse_cfg(float *sens, int *invert);          /* nnpad_sdl.c */
-const char *nnpad_menu_swap_setting(void);
-#define AB_SWAPPED(b) (((b) & ~3ull) | ((b) & 1) << 1 | ((b) >> 1 & 1))      /* swap_confirm: the pad's A and B change places, for the game's menus and for the panel */
 int prompts_in_play(void);                             /* the game's prompts.c: no menu is open, the buttons stay as the game has them */
 void display_mouse_want(int on); void display_mouse_take(int *dx, int *dy);      /* display.c */
 static int mouse_stick(int *ox, int *oy) {
@@ -633,11 +631,10 @@ static void fill_pad(uint64_t out, uint32_t id, int style_is_fullkey) {
             wired = ps.wired;
             if (devices_live()) {
                 if (ps.buttons || abs(ps.lx) > STICK_MAX / 2 || abs(ps.ly) > STICK_MAX / 2 || abs(ps.rx) > STICK_MAX / 2 || abs(ps.ry) > STICK_MAX / 2) prompts_used = 0;   /* a drifting stick is not use */
-                static uint8_t swap[8], rebind[8];           /* swap in menus only, rebind in gameplay only; held buttons keep their meaning across transitions */
+                static uint8_t rebind[8];                    /* rebind in gameplay only; held buttons keep their meaning across transitions */
                 int in_play = !g_pad_test && prompts_in_play();
-                if (!(ps.buttons & 3)) swap[id & 7] = !strcmp(nnpad_menu_swap_setting(), "on") && !in_play;      /* the setting itself, not nnpad_menu_swapped: that one follows the device last used, a poll late */
                 if (!(ps.buttons & 0xffff)) rebind[id & 7] = in_play && nnpad_bind_live();
-                uint64_t pb = swap[id & 7] ? AB_SWAPPED(ps.buttons) : ps.buttons;
+                uint64_t pb = ps.buttons;
                 if (rebind[id & 7]) {
                     uint8_t rb[16];
                     if (nnpad_bind_get(rb) && rb_valid(rb)) pb = rb_remap_buttons(rb, pb);
@@ -726,14 +723,14 @@ uint32_t nnhid_menu_pad(void) {                                /* the pad's butt
     NnPadState ps;
     return sdl_on() && devices_live() && nnpad_get(0, &ps) ? (uint32_t)ps.buttons & 0xffff : 0;
 }
-void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab) {      /* swap_ab: the pad's A and B, not the keys' */
+void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly) {
     static const struct { int vk, bit; } map[] = {{'Z', BTN_A}, {'X', BTN_B}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN},
                                                   {0, BTN_PLUS}, {0, BTN_MINUS}};      /* (Start + Select close it: the keyboard's bindings for them) */
     uint64_t b = 0;
     int x = (key_for(0, VK_RIGHT, 18) - key_for(0, VK_LEFT, 16)) * STICK_MAX, y = (key_for(0, VK_UP, 17) - key_for(0, VK_DOWN, 19)) * STICK_MAX;
     NnPadState ps;
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(0, map[i].vk, map[i].bit)) b |= 1ull << map[i].bit;
-    if (sdl_on() && devices_live() && nnpad_get(0, &ps)) { b |= swap_ab ? AB_SWAPPED(ps.buttons) : ps.buttons; if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; } }
+    if (sdl_on() && devices_live() && nnpad_get(0, &ps)) { b |= ps.buttons; if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; } }
     *buttons = b; *lx = x; *ly = y;
 }
 int nnhid_menu_key(int vk) { return key(vk); }
