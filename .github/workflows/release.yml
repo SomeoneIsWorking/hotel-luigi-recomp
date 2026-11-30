@@ -218,7 +218,6 @@ jobs:
           cp launcher/ui/img/icon.png "dist/$name/hotel-luigi.png"
           LD_LIBRARY_PATH= ldd "dist/$name/build/hotel-luigi-game" | tee /dev/stderr | grep -q "dist/$name/build/libSDL3.so.0"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
 
       # the same folder as one file. Mounted it is read-only, so the launcher keeps the build in ~/.local/share/hotel-luigi
@@ -233,7 +232,6 @@ jobs:
           chmod +x "$RUNNER_TEMP/appimagetool"
           ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1 "$RUNNER_TEMP/appimagetool" --no-appstream --comp zstd \
             --runtime-file "$RUNNER_TEMP/runtime-$arch" "dist/$name" "dist/$app"
-          (cd dist && sha256sum "$app" > "$app.sha256")
           # it starts from wherever it is unpacked, as RecompLauncher runs it
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$app" --appimage-extract >/dev/null && test -x squashfs-root/AppRun && test -f squashfs-root/recomplauncher.json)
           ls -la dist
@@ -244,7 +242,6 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.AppImage
-            dist/*.sha256
 
       - name: Release
         if: github.ref_type == 'tag'
@@ -255,7 +252,6 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.AppImage
-            dist/*.sha256
 
   windows:
     runs-on: ubuntu-24.04
@@ -454,7 +450,7 @@ jobs:
           cp "$RUNNER_TEMP/freetype/FTL.TXT" "$p/licenses/FreeType-FTL.txt"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "$p/licenses/RmlUi.txt"
           cp "$RUNNER_TEMP/llvm-mingw/x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt" "$p/licenses/MinGW-w64-runtime.txt"
-          (cd dist && zip -q -r -9 "$name.zip" "$name" && sha256sum "$name.zip" > "$name.zip.sha256")
+          (cd dist && zip -q -r -9 "$name.zip" "$name")
           ls -la dist
 
       - uses: actions/upload-artifact@v4
@@ -462,7 +458,6 @@ jobs:
           name: ${{ steps.version.outputs.name }}
           path: |
             dist/*.zip
-            dist/*.sha256
 
   # the archive as a player unpacks it, on Windows: the build tool's own tests, then the link step on stand-in modules
   # with the bundled clang.exe and ld.lld.exe and the prebuilt runtime, run until hotel-luigi-runtime.exe has mapped the image
@@ -493,7 +488,7 @@ jobs:
         shell: bash
         run: |
           name="${{ steps.version.outputs.name }}"
-          (cd dist && sha256sum -c "$name.zip.sha256" && unzip -q "$name.zip")
+          (cd dist && unzip -q "$name.zip")
           p="$PWD/dist/$name"
           "$p/build/hlbuild.exe" smoke --repo "$p" --prebuilt "$p/prebuilt" --lib "$p/build/SDL3.dll"
 
@@ -505,7 +500,6 @@ jobs:
           generate_release_notes: true
           files: |
             dist/*.zip
-            dist/*.sha256
 
   # macOS (experimental, Apple silicon): the launcher, its bundle and the build tool, attached to the release as
   # Hotel-Luigi-<tag>-macos-arm64.tar.gz (the name the launcher on a Mac looks for). No prebuilt/ and no deps/llvm: the
@@ -553,7 +547,6 @@ jobs:
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
           ln -s build/hotel-luigi-game "dist/$name/hotel-luigi-game"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-          (cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
           ls -la dist
 
       # the archive as a player unpacks it: the runtime and game.dylib from stand-in modules, built there with Apple's
@@ -568,7 +561,6 @@ jobs:
           name: ${{ steps.version.outputs.name }}
           path: |
             dist/*.tar.gz
-            dist/*.sha256
 
       - name: Release
         if: github.ref_type == 'tag'
@@ -578,4 +570,3 @@ jobs:
           generate_release_notes: true
           files: |
             dist/*.tar.gz
-            dist/*.sha256
