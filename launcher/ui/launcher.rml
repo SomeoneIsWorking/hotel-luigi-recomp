@@ -39,15 +39,26 @@
 		<div class="crumb"><span class="home" data-event-click="go('title')">{{ app_name }}</span><span class="sep">›</span><span>{{ built ? 'Your dump' : 'Check in' }}</span></div>
 		<div class="dlg">
 			<div class="fill"></div><div class="who">Front Desk</div>
-			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>.<br/>Nothing is downloaded, decrypted or sent anywhere.</div></div>
+			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>,<br/>or the game's <em>.xci</em> or <em>.nsp</em>. Nothing is downloaded or sent anywhere.</div></div>
 		</div>
 		<div class="form">
-			<div class="label">DUMP FOLDER</div>
+			<div class="label">DUMP FOLDER OR GAME FILE</div>
 			<div class="field-row">
 				<input type="text" class="text autofocus" data-value="dump"/>
-				<div class="btn" data-event-click="browse()"><div class="fill"></div><span>Browse</span></div>
+				<div class="btn" data-event-click="browse('folder')"><div class="fill"></div><span>Folder</span></div>
+				<div class="btn" data-event-click="browse('game')"><div class="fill"></div><span>File</span></div>
 			</div>
-			<div class="row">
+			<div class="field-row" data-if="is_package">
+				<div class="label side">UPDATE .NSP</div>
+				<input type="text" class="text" data-value="update_file"/>
+				<div class="btn" data-event-click="browse('update')"><div class="fill"></div><span>Browse</span></div>
+			</div>
+			<div class="field-row" data-if="is_package">
+				<div class="label side">PROD.KEYS</div>
+				<input type="text" class="text" data-value="keys_file"/>
+				<div class="btn" data-event-click="browse('keys')"><div class="fill"></div><span>Browse</span></div>
+			</div>
+			<div class="row" data-if="!is_package">
 				<div class="switch" data-class-on="move_dump" data-event-click="toggle_move()"><div class="knob"></div></div>
 				<div class="what"><div class="name">{{ move_dump ? 'Move the game data here' : 'Copy the game data here' }}</div><div class="note">{{ move_dump ? 'The romfs leaves your dump folder for the game folder; nothing is stored twice.' : 'Your dump stays whole: free on the same drive, about 15 GB from another.' }}</div></div>
 			</div>
@@ -63,7 +74,7 @@
 				</div>
 			</div>
 			<div class="actions">
-				<div class="hold">{{ verified ? 'Your dump checks out. Begin the build.' : 'Choose the folder, then check the dump.' }}</div>
+				<div class="hold">{{ verified ? 'Your dump checks out. Begin the build.' : 'Choose the folder or file, then check the dump.' }}</div>
 				<div class="btn primary" data-if="!verified" data-event-click="check_dump()"><div class="fill"></div><span>{{ checking ? 'Checking…' : 'Check dump' }}</span></div>
 				<div class="btn primary" data-if="verified" data-event-click="start_build()"><div class="fill"></div><span>Begin build</span></div>
 			</div>

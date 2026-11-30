@@ -659,6 +659,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     }
     cx.state.insert("dump".into(), json!(given));
     cx.state.insert("update".into(), json!(cx.a.update));
+    cx.state.insert("keys".into(), json!(cx.a.keys)); // the path only: the launcher fills its box with it again
     say(format!("  exefs and romfs match the supported version: {} ({} RomFS files)", VERSION, count));
     Ok(())
 }

@@ -22,7 +22,8 @@ bool ini_set(const std::string& file, const std::string& section, const std::str
 
 // build/setup_state.json, as the build (hlbuild setup) leaves it
 struct SetupState {
-	std::string dump;                  // the dump folder an earlier run used
+	std::string dump;                  // the dump folder (or game package) an earlier run used
+	std::string update, keys;          // with a package: its update's .nsp and the prod.keys
 	std::string mods_dir;              // a mods folder given with --mods (else <repo>/mods)
 	std::vector<std::string> done;     // finished steps
 	bool has(const std::string& step) const;

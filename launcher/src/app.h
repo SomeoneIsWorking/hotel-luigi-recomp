@@ -102,6 +102,8 @@ private:
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
 	Rml::String dump;
+	Rml::String update_file, keys_file;   // with a package (.xci/.nsp) as the dump: its update's .nsp and the prod.keys
+	bool is_package = false;              // the dump is a package, not a folder (kept in step with the box by tick)
 	bool checking = false, verified = false;
 	bool move_dump = false;   // setup moves the dump's game data into the build folder instead of copying it
 	bool dump_modified = false;    // the last check found files that differ from the supported version
@@ -140,7 +142,8 @@ private:
 	bool typed = false;                // the dump folder's box was typed or clicked in since the screen opened
 	int returned_code = -1;            // --returned <code>: the game just ended
 	std::mutex picked_mutex;
-	std::string picked_folder;         // from the folder dialog (another thread)
+	std::string picked_folder;         // from the folder or file dialog (another thread)
+	std::string picked_what;           // which box it is for: "" the dump, "update", "keys"
 	bool picked = false;
 	SDL_AudioStream* sound_stream = nullptr;   // navigation sounds (issue 141): open from the first one until Play
 	bool sound_failed = false;
@@ -179,7 +182,8 @@ private:
 	void toggle_mod(int index);
 	void check_dump();
 	void start_build();
-	void browse();
+	void browse(const std::string& what);
+	std::vector<std::string> dump_args() const;
 	void play();
 	void release_window();
 	void sound(int which);
