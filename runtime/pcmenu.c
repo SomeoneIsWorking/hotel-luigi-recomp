@@ -21,7 +21,7 @@
  * subsets of Russo One and M PLUS Rounded 1c (SIL OFL 1.1, third_party/OFL-*.txt), embedded with #embed; opaque, the
  * whole window: the launcher's look (launcher/ui/launcher.rcss). The same drawing makes the first-start screen
  * (draw_prep) for nvn_vk_draw.c.
- * Some rows are not graphics.ini's: button_prompts, swap_confirm, layout, deadzone, invert_camera_x and invert_camera_y, of controllers.ini.
+ * Some rows are not graphics.ini's: button_prompts, layout, deadzone, invert_camera_x and invert_camera_y, of controllers.ini.
  * Test aids: HL_PCMENU_SHOT=<folder> (nvn_vk_pcmenu.c), HL_PCMENU_OPEN=<seconds> opens it that long after the first pad
  * read (for scripted runs without keys), HL_PCMENU_LOG=1 logs each input step. */
 #include <windows.h>
@@ -45,7 +45,7 @@ static const unsigned char k_font_ui[] = {                 /* M PLUS Rounded 1c 
 
 extern volatile LONG g_guest_frozen;                       /* hostrt.c */
 extern volatile LONG g_display_close;                      /* display.c: the window is being closed (the game must run to exit) */
-void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly, int swap_ab);       /* nnhid.c */
+void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly);       /* nnhid.c */
 int nnhid_menu_key(int vk);
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
@@ -57,9 +57,6 @@ void display_mouse_want(int on);
 int nnpad_mouse_cfg(float *sens, int *invert);             /* nnpad_sdl.c */
 const char *nnpad_prompts_setting(void);
 int nnpad_prompts_set(const char *val);
-const char *nnpad_menu_swap_setting(void);
-int nnpad_menu_swap_set(const char *val);
-int nnpad_menu_swapped(void);
 const char *nnpad_layout_setting(void);
 int nnpad_layout_set(const char *val);
 const char *nnpad_deadzone_setting(void);
@@ -73,9 +70,9 @@ int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(unsigned char *out);
 int nnpad_bind_set(const unsigned char *b);
 
-/* A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens Controls page.
+/* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens Controls page.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 1 (Controls) rows. */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_MENU_SWAP, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND };
+enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND };
 #define ROW_VALUES 16
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -134,10 +131,8 @@ static const Row k_rows[] = {
     /* ---- Tab 1: Controls ---- */
     {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
      {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, 0, 1},
-    {"swap_confirm", "Swap Confirm", "In menus the pad's A and B change places: the bottom button confirms, the right one goes back. Prompts follow; this panel when it next opens.", NULL, "off", A_MENU_SWAP, 0,
-     {"off", "on"}, {"Off", "On"}, 0, 1},
-    {"layout", "Face buttons", "Position: the right button acts as A, as on a Switch. Printed letter: the button marked A, Cross as A on PlayStation pads. Prompts follow.", NULL, "auto", A_LAYOUT, 0,
-     {"auto", "positional", "labels"}, {"Auto", "Position", "Printed letter"}, 0, 1},
+    {"layout", "Face buttons", "Which button is A, and so confirms. Nintendo: the right one. Xbox / PlayStation: the one marked A, or Cross. Menus, gameplay and prompts follow.", NULL, "auto", A_LAYOUT, 0,
+     {"auto", "positional", "labels"}, {"Auto", "Nintendo", "Xbox / PlayStation"}, 0, 1},
     {"deadzone", "Stick dead zone", "Radial dead zone for both controller sticks, to cancel stick drift. Increase if the character or camera moves on its own.", NULL, "0.10", A_DEADZONE, 0,
      {"0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50"},
      {"0 %", "5 %", "10 %", "15 %", "20 %", "25 %", "30 %", "35 %", "40 %", "45 %", "50 %"}, 0, 1},
@@ -179,7 +174,7 @@ static int g_sel, g_cur[NROW], g_start[NROW], g_shown[NROW], g_lock_why[NROW], g
 static char g_raw[NROW][32];                               /* a value of the file that is none of the row's: shown as it is */
 static unsigned g_ver;
 static int g_env_set[NROW];
-static int g_swap, g_quit_ask;                             /* swap_confirm as this opening of the panel began; Quit confirm */
+static int g_quit_ask;                                     /* Quit confirm */
 static int g_fam, g_letter;                                /* the button names of the hints */
 static int g_page, g_cap = -1, g_cap_armed;                /* 0 = Graphics tab, 1 = Controls tab, 2 = Button bindings; g_cap = row waiting for a pad button */
 static ULONGLONG g_cap_t;
@@ -234,10 +229,9 @@ static void menu_init(void) {                              /* the first opening:
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_BIND) { g_shown[i] = 1; g_lock_why[i] = 0; continue; }
-        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_MENU_SWAP || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || gfx_ini_get(r->key, v, sizeof v);
+        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* HL_WINDOW included */
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
-        else if (r->apply == A_MENU_SWAP) snprintf(v, sizeof v, "%s", nnpad_menu_swap_setting());
         else if (r->apply == A_LAYOUT) snprintf(v, sizeof v, "%s", nnpad_layout_setting());
         else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_INV_CAM_X) snprintf(v, sizeof v, "%s", nnpad_invert_camera_x_setting());
@@ -587,11 +581,11 @@ static void draw_panel_words(int W, int H, float s) {
     text_a(&g_f_ui, x0, fb - (int)(2 * s), "F1  \xC2\xB7  Start + Select", 14 * s, C_WHITE, 0, 0.6f);
     const char *ok_lbl = k_rows[g_sel].apply == A_PAGE ? "Open" : k_rows[g_sel].apply == A_QUIT ? (g_quit_ask ? "Confirm" : "Quit") : k_rows[g_sel].apply == A_BIND ? "Rebind" : "Change";
     const char *close = g_page == 2 ? "Back" : "Close";
-    float wc = hint_btn(0, fb, fpx, g_swap ? 1 : 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 0), wb = hint_btn(0, fb, fpx, g_swap ? 0 : 1, close, C_WHITE, C_DARK, C_WHITE, 0), x = x1 - wc - 26 * s - wb;
-    hint_btn(x, fb, fpx, g_swap ? 1 : 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 1);
+    float wc = hint_btn(0, fb, fpx, 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 0), wb = hint_btn(0, fb, fpx, 1, close, C_WHITE, C_DARK, C_WHITE, 0), x = x1 - wc - 26 * s - wb;
+    hint_btn(x, fb, fpx, 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 1);
     x += wc + 26 * s;
     g_close_r[0] = (int)(x - 10 * s); g_close_r[1] = fb - (int)(30 * s); g_close_r[2] = (int)(wb + 20 * s); g_close_r[3] = (int)(44 * s);
-    hint_btn(x, fb, fpx, g_swap ? 0 : 1, close, C_WHITE, C_DARK, C_WHITE, 1);
+    hint_btn(x, fb, fpx, 1, close, C_WHITE, C_DARK, C_WHITE, 1);
 }
 
 
@@ -829,7 +823,6 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     int ok;
     if (r->apply == A_SIZE) { char w[16], h[16]; sscanf(r->val[k], "%15[0-9]x%15[0-9]", w, h); ok = gfx_option_set("width", w) && gfx_option_set("height", h); }
     else if (r->apply == A_PROMPTS) { ok = nnpad_prompts_set(r->val[k]); g_fam = nnpad_button_prompts(); g_letter = nnpad_prompts_by_letter(); }      /* the hints and the bind names follow */
-    else if (r->apply == A_MENU_SWAP) ok = nnpad_menu_swap_set(r->val[k]);
     else if (r->apply == A_LAYOUT) { ok = nnpad_layout_set(r->val[k]); g_letter = nnpad_prompts_by_letter(); }
     else if (r->apply == A_DEADZONE) ok = nnpad_deadzone_set(r->val[k]);
     else if (r->apply == A_INV_CAM_X) ok = nnpad_invert_camera_x_set(r->val[k]);
@@ -907,7 +900,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     display_mouse_want(0);                                 /* the cursor back for the menu (the mouse camera lets it go) */
     while (g_open && !g_display_close) {
         uint64_t b; int lx, ly, mx, my, md;
-        nnhid_menu_read(&b, &lx, &ly, g_swap);
+        nnhid_menu_read(&b, &lx, &ly);
         enum { BA = 1 << 0, BB = 1 << 1, BL = 1 << 6, BR = 1 << 7, BPLUS = 1 << 10, BMINUS = 1 << 11, BLEFT = 1 << 12, BUP = 1 << 13, BRIGHT = 1 << 14, BDOWN = 1 << 15 };
         int up = (b & BUP) || ly > 16000 || nnhid_menu_key(VK_UP), down = (b & BDOWN) || ly < -16000 || nnhid_menu_key(VK_DOWN);
         int left = (b & BLEFT) || lx < -16000 || nnhid_menu_key(VK_LEFT), right = (b & BRIGHT) || lx > 16000 || nnhid_menu_key(VK_RIGHT);
@@ -1007,7 +1000,6 @@ static void menu_open(const char *why) {
     AcquireSRWLockExclusive(&g_lock);
     if (!g_f_ui.data && !fonts_init()) { ReleaseSRWLockExclusive(&g_lock); InterlockedExchange(&g_open, 0); printf("pcmenu: the font cannot be read\n"); return; }
     if (!g_inited) menu_init();
-    g_swap = nnpad_menu_swapped();
     g_fam = nnpad_button_prompts();
     g_letter = nnpad_prompts_by_letter();
     binds_load();

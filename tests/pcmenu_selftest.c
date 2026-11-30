@@ -8,7 +8,7 @@
 
 volatile LONG g_guest_frozen, g_display_close;
 static int g_vsync_applied, g_win_applied, g_quit_called;
-void nnhid_menu_read(uint64_t *b, int *lx, int *ly, int swap_ab) { (void)swap_ab; *b = 0; *lx = *ly = 0; }
+void nnhid_menu_read(uint64_t *b, int *lx, int *ly) { *b = 0; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 int nvn_front_post_pcmenu(void) { return 1; }
 int nvn_vk_hdr_on(void) { return 0; }
@@ -20,10 +20,6 @@ int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
 int nnpad_prompts_set(const char *val) { g_prompts = val; return 1; }
-static const char *g_menu_swap = "off";
-const char *nnpad_menu_swap_setting(void) { return g_menu_swap; }
-int nnpad_menu_swap_set(const char *val) { g_menu_swap = val; return 1; }
-int nnpad_menu_swapped(void) { return !strcmp(g_menu_swap, "on"); }
 static const char *g_layout = "auto";
 const char *nnpad_layout_setting(void) { return g_layout; }
 int nnpad_layout_set(const char *val) { g_layout = val; return 1; }

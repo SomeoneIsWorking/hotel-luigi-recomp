@@ -10,8 +10,7 @@
  *
  * Face buttons: by position (default layout) Switch A, the right button, is Circle / Xbox B, and so on; Xbox takes the
  * game's own letters, swapped. By printed letter (nnpad_prompts_by_letter) A is the bottom button: the letters are right,
- * but the pictures that show WHERE a button sits (four dots) swap the same way. swap_confirm (nnpad_menu_swapped) turns
- * A and B round once more in the menus (prompts_in_play), on a Switch pad too: `ab` below = the game's A is the bottom button.
+ * but the pictures that show WHERE a button sits (four dots) swap the same way.
  * Keyboard: the keys bound in [keyboard] (the first of a binding), the mouse as a mouse.
  *
  * In the rooms and on dialog buttons the game shows pictures instead: small ASTC 4x4 images with mip levels, one or two
@@ -186,16 +185,16 @@ static void keys(uint8_t *s, int first) {                   /* the first letters
 }
 
 static const uint8_t g_pro_glyph[16] = {G_A, G_B, G_X, G_Y, G_PRESS_L, G_PRESS_R, G_L, G_R, G_ZL, G_ZR, G_PLUS, G_MINUS, G_LEFT, G_UP, G_RIGHT, G_DOWN};
-static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter, int ab) {
+static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter) {
     typedef void Face(uint8_t *);
     if (family == 1) {
-        if (p == 0 && ab) p = 1; else if (p == 1 && ab) p = 0;
+        if (p == 0 && by_letter) p = 1; else if (p == 1 && by_letter) p = 0;
         if (g != g_pro_glyph[p]) copy(g, g_pro_glyph[p]);
         return;
     }
     if (family == 2) {
         if (p < 4) {
-            Face *f[4] = {ab ? ps_cross : ps_circle, ab ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square};
+            Face *f[4] = {by_letter ? ps_cross : ps_circle, by_letter ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square};
             memset(s, 0, S * S); f[p](s); draw(g, s);
         } else if (p == RB_L || p == RB_R) { memset(s, 0, S * S); bumper(s, p == RB_L ? "L1" : "R1"); draw(g, s); }
         else if (p == RB_ZL || p == RB_ZR) { memset(s, 0, S * S); trigger(s, p == RB_ZL ? "L2" : "R2"); draw(g, s); }
@@ -206,7 +205,7 @@ static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter,
     }
     if (family == 3) {
         if (p < 4) {
-            int src = p == 0 ? (ab ? G_A : G_B) : p == 1 ? (ab ? G_B : G_A) : p == 2 ? (by_letter ? G_X : G_Y) : (by_letter ? G_Y : G_X);
+            int src = p == 0 ? (by_letter ? G_A : G_B) : p == 1 ? (by_letter ? G_B : G_A) : p == 2 ? (by_letter ? G_X : G_Y) : (by_letter ? G_Y : G_X);
             if (g != src) copy(g, src);
         } else if (p == RB_L || p == RB_R) { memset(s, 0, S * S); bumper(s, p == RB_L ? "LB" : "RB"); draw(g, s); }
         else if (p == RB_ZL || p == RB_ZR) { memset(s, 0, S * S); trigger(s, p == RB_ZL ? "LT" : "RT"); draw(g, s); }
@@ -216,14 +215,14 @@ static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter,
     }
 }
 /* every live page from the game's own blocks: family 2 playstation, 3 xbox, 4 keyboard; else as the game made it */
-static void paint(int family, int by_letter, int ab, const uint8_t *rb) {
+static void paint(int family, int by_letter, const uint8_t *rb) {
     uint8_t *s = malloc(S * S);
     for (Live *l = g_live; l < g_live + LIVE_MAX; l++) {
         if (!l->mem) continue;
         size_t n = bytes_of(l->p);
         int blocks = l->p->size / 4;
         memcpy(l->shown, l->orig, n);
-        l->rgba = family > 1 || ab || rb ? malloc(n * 4 * 2 + n / 16) : NULL;
+        l->rgba = family > 1 || rb ? malloc(n * 4 * 2 + n / 16) : NULL;
         if (!l->rgba) continue;
         l->was = l->rgba + n * 4; l->touched = l->was + n * 4;
         tex_bl_to_linear(l->rgba, l->orig, blocks * 16, blocks, 1, tex_rule_block_height_log2(blocks), 0);      /* its blocks in rows, for the decode */
@@ -232,7 +231,7 @@ static void paint(int family, int by_letter, int ab, const uint8_t *rb) {
         memset(l->touched, 0, n / 16);
     }
     #define PIC(g, picture) (memset(s, 0, S * S), picture, draw(g, s))
-    if (!s) family = 1, ab = 0, rb = NULL;
+    if (!s) family = 1, by_letter = 0, rb = NULL;
     if (family == 4) {
         static const int pad[][2] = {{G_A, 0}, {G_B, 1}, {G_X, 2}, {G_Y, 3}, {DOT_R, 0}, {DOT_B, 1}, {DOT_T, 2}, {DOT_L, 3}, {G_PRESS_L, 4}, {G_PRESS_R, 5}, {G_L, 6}, {G_R, 7},
             {G_ZL, 8}, {G_ZR, 9}, {G_PLUS, 10}, {G_PLUS2, 10}, {G_MINUS, 11}, {G_MINUS2, 11}, {G_LEFT, 12}, {G_UP, 13}, {G_RIGHT, 14}, {G_DOWN, 15}};
@@ -243,15 +242,15 @@ static void paint(int family, int by_letter, int ab, const uint8_t *rb) {
     } else if (family >= 1 && family <= 3) {
         for (int b = 0; b < 16; b++) {
             int p = rb ? rb_physical_of(rb, b) : b;
-            paint_pad_glyph(s, g_pro_glyph[b], p, family, by_letter, ab);
-            if (b == RB_PLUS) paint_pad_glyph(s, G_PLUS2, p, family, by_letter, ab);
-            if (b == RB_MINUS) paint_pad_glyph(s, G_MINUS2, p, family, by_letter, ab);
+            paint_pad_glyph(s, g_pro_glyph[b], p, family, by_letter);
+            if (b == RB_PLUS) paint_pad_glyph(s, G_PLUS2, p, family, by_letter);
+            if (b == RB_MINUS) paint_pad_glyph(s, G_MINUS2, p, family, by_letter);
         }
         static const int dots[4] = {DOT_R, DOT_B, DOT_T, DOT_L};
         for (int b = 0; b < 4; b++) {
             int p = rb ? rb_physical_of(rb, b) : b;
             if (p < 4) {
-                if (ab && p < 2) p ^= 1;
+                if (by_letter && p < 2) p ^= 1;
                 if (by_letter && p >= 2) p ^= 1;
                 if (p != b) copy(dots[b], dots[p]);
             }
@@ -392,7 +391,7 @@ static int astc_ok(void) {
     return ok;
 }
 /* what stands for glyph g: s = 1 everywhere, 0 where the symbol is; 0 = the game's own letter stays */
-static int symbol(uint8_t *s, int g, int family, int by_letter, int ab, const uint8_t *rb) {
+static int symbol(uint8_t *s, int g, int family, int by_letter, const uint8_t *rb) {
     static const char *const sw_txt[16] = {"A", "B", "X", "Y", "L3", "R3", "L", "R", "ZL", "ZR", "+", "-", "LFT", "UP", "RGT", "DWN"};
     static const char *const ps_txt[16] = {0, 0, 0, 0, "L3", "R3", "L1", "R1", "L2", "R2", 0, 0, "LFT", "UP", "RGT", "DWN"};
     static const char *const xb_txt[16] = {"B", "A", "Y", "X", "LS", "RS", "LB", "RB", "LT", "RT", 0, 0, "LFT", "UP", "RGT", "DWN"};
@@ -409,7 +408,7 @@ static int symbol(uint8_t *s, int g, int family, int by_letter, int ab, const ui
         if (!t[0]) return 0;
         text(s, t);
     } else if (family == 1) {
-        int sp = p < 2 && ab ? p ^ 1 : p;
+        int sp = p < 2 && by_letter ? p ^ 1 : p;
         if (sp == b) return 0;
         text(s, sw_txt[sp]);
     } else if (p == RB_PLUS) {
@@ -417,10 +416,10 @@ static int symbol(uint8_t *s, int g, int family, int by_letter, int ab, const ui
     } else if (p == RB_MINUS) {
         (family == 2 ? bars_up : view)(s);
     } else if (family == 2 && p < 4) {
-        ((Face *[]){ab ? ps_cross : ps_circle, ab ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square})[p](s);
+        ((Face *[]){by_letter ? ps_cross : ps_circle, by_letter ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square})[p](s);
     } else if (family == 3 && p < 4) {
-        const char *lbl = (p < 2 ? ab : by_letter) ? sw_txt[p] : xb_txt[p];
-        if (p == b && (p < 2 ? ab : by_letter)) return 0;
+        const char *lbl = by_letter ? sw_txt[p] : xb_txt[p];
+        if (p == b && by_letter) return 0;
         text(s, lbl);
     } else {
         text(s, family == 2 ? ps_txt[p] : xb_txt[p]);
@@ -471,8 +470,8 @@ static void stamp(uint8_t *rgba, const uint8_t *was, int w, int h, const Icon *i
     #undef LUM
 }
 /* every live picture from the game's own blocks, like paint(); all = 0: only the ones that came since the last paint */
-static void paint_icons(int family, int by_letter, int ab, const uint8_t *rb, int all) {
-    uint8_t *s = (family > 1 || ab || rb) && astc_ok() ? malloc(S * S) : NULL;
+static void paint_icons(int family, int by_letter, const uint8_t *rb, int all) {
+    uint8_t *s = (family > 1 || rb) && astc_ok() ? malloc(S * S) : NULL;
     for (LiveIcon *l = g_icon; l < g_icon + ICON_MAX; l++) {
         if (!l->mem || (l->done && !all)) continue;
         l->done = 1;
@@ -486,7 +485,7 @@ static void paint_icons(int family, int by_letter, int ab, const uint8_t *rb, in
             tex_deswizzle_level(L, 0, l->orig, lin);
             tex_decode_rgba8(L->format, lin, w, h, was);
             memcpy(rgba, was, n);
-            for (const Icon *ic = l->first; ic < ICONS + ICON_N && ic->hash == l->first->hash; ic++) if (symbol(s, ic->g, family, by_letter, ab, rb))
+            for (const Icon *ic = l->first; ic < ICONS + ICON_N && ic->hash == l->first->hash; ic++) if (symbol(s, ic->g, family, by_letter, rb))
                 stamp(rgba, was, w, h, ic, s, box);
             int x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3], bw = tex_format(L->format)->bw, bh = tex_format(L->format)->bh;
             for (int lv = 0; x1 > x0 && lv < L->levels; lv++) {      /* the blocks under the letters, at every level; rgba halves in place */
@@ -520,7 +519,7 @@ static void paint_icons(int family, int by_letter, int ab, const uint8_t *rb, in
     free(s);
 }
 
-/* GameplayState is on top of the game's state stack (as presence.c asks): no menu, so swap_confirm does not apply.
+/* GameplayState is on top of the game's state stack (as presence.c asks): no menu, so the gameplay rebinding applies.
  * The pad poll's thread reads it as it is; a state change seen a poll late does no harm. */
 int prompts_in_play(void) {
     uint64_t *gsm = *(uint64_t **)(uintptr_t)(GUEST_BASE + 0x1cea920), *play = *(uint64_t **)(uintptr_t)(GUEST_BASE + 0x1c69280);
@@ -531,15 +530,15 @@ int prompts_in_play(void) {
  * whenever player 1 went from pad to mouse or back (issue 38). So it runs beside the game, the lock held.
  * shortcut: a texture the game makes or frees during those 0.6 s waits for the lock; paint texture by texture, the
  * lock dropped in between, if a device change during a loading screen is seen to stall it. */
-typedef struct { int family, by_letter, ab, has_rb; uint8_t rb[16]; uint64_t sig; } Want;
+typedef struct { int family, by_letter, has_rb; uint8_t rb[16]; uint64_t sig; } Want;
 static Want g_want;
 static volatile LONG g_busy;
 static void repaint(void) {                                    /* lock held */
     const uint8_t *rb = g_want.has_rb ? g_want.rb : NULL;
-    paint(g_want.family, g_want.by_letter, g_want.ab, rb);
-    paint_icons(g_want.family, g_want.by_letter, g_want.ab, rb, 1);
+    paint(g_want.family, g_want.by_letter, rb);
+    paint_icons(g_want.family, g_want.by_letter, rb, 1);
     g_family = g_want.family; g_sig = g_want.sig; g_dirty = g_dirty_pages = 0;
-    printf("button prompts: %s%s%s%s\n", g_family == 2 ? "PlayStation" : g_family == 3 ? "Xbox" : g_family == 4 ? "keyboard" : "Switch", g_want.by_letter ? ", face buttons by printed letter" : "", g_want.ab != g_want.by_letter ? ", A and B swapped" : "", g_want.has_rb ? ", custom controls" : "");
+    printf("button prompts: %s%s%s\n", g_family == 2 ? "PlayStation" : g_family == 3 ? "Xbox" : g_family == 4 ? "keyboard" : "Switch", g_want.by_letter ? ", face buttons by printed letter" : "", g_want.has_rb ? ", custom controls" : "");
 }
 static DWORD WINAPI repaint_thread(void *p) {
     (void)p;
@@ -553,10 +552,9 @@ static DWORD WINAPI repaint_thread(void *p) {
 void prompts_tick(void) {
     int in_play = prompts_in_play();
     int family = nnpad_button_prompts(), by_letter = family > 1 && family < 4 && nnpad_prompts_by_letter(), any = 0;
-    int ab = by_letter ^ (nnpad_menu_swapped() && !in_play);      /* (never with the keyboard's prompts: nnpad_menu_swapped) */
     uint8_t rb[16];
     int has_rb = family != 4 && in_play && nnpad_bind_live() && nnpad_bind_get(rb) && rb_valid(rb) && !rb_is_default(rb);
-    uint64_t sig = (uint64_t)(by_letter + ab * 2 + has_rb * 4) + 1;
+    uint64_t sig = (uint64_t)(by_letter + has_rb * 4) + 1;
     if (has_rb) for (int i = 0; i < 16; i++) sig = sig * 31 + rb[i];
     if (family == 4) { for (int i = 0; i < KB_N; i++) sig = sig * 31 + (uint64_t)nnpad_kb_vk(i); sig = sig * 2 + (uint64_t)nnpad_mouse_cfg(NULL, NULL); }
     if (g_busy) return;                                        /* the repaint has the lock; the next poll looks again */
@@ -570,13 +568,13 @@ void prompts_tick(void) {
         any |= l->mem != NULL;
     }
     if (any && (family != g_family || sig != g_sig)) {         /* another family: everything again, on a thread of its own */
-        g_want.family = family; g_want.by_letter = by_letter; g_want.ab = ab; g_want.has_rb = has_rb; g_want.sig = sig;
+        g_want.family = family; g_want.by_letter = by_letter; g_want.has_rb = has_rb; g_want.sig = sig;
         if (has_rb) memcpy(g_want.rb, rb, 16);
         HANDLE h = CreateThread(NULL, 0, repaint_thread, NULL, 0, NULL);
         if (h) { g_busy = 1; CloseHandle(h); } else repaint();
     } else if (any && g_dirty) {                               /* new textures, at once: they are right when first drawn */
-        if (g_dirty_pages) paint(family, by_letter, ab, has_rb ? rb : NULL);
-        paint_icons(family, by_letter, ab, has_rb ? rb : NULL, 0);
+        if (g_dirty_pages) paint(family, by_letter, has_rb ? rb : NULL);
+        paint_icons(family, by_letter, has_rb ? rb : NULL, 0);
         g_dirty = g_dirty_pages = 0;
     }
     ReleaseSRWLockExclusive(&g_lock);

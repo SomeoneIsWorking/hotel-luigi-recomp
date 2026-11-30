@@ -39,7 +39,6 @@ typedef struct {
     int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
-    int menu_swap;                      /* [witchtime] [general] swap_confirm */
     int input;                          /* [Recomps#1] [general] input: 0 both, 1 keyboard (pads unused), 2 controller (keyboard and mouse unused) */
     int bind_on;                        /* [lm3] [general] bind_controls: 1 = custom gameplay Pro button permutation in bind[16] */
     unsigned char bind[16];
@@ -162,6 +161,7 @@ static const char *const g_default_ini =
 "; Face buttons. positional = the button in Nintendo's A position (right) acts as A: right = A, bottom = B, top = X, left = Y.\r\n"
 ";   labels = the printed letter decides (an Xbox pad's A is Pro A; on a PlayStation pad Cross is A, Circle B, Square X,\r\n"
 ";   Triangle Y), and the PlayStation / Xbox button pictures follow it. auto = labels for GameCube controllers, positional otherwise.\r\n"
+";   A confirms in the menus and B goes back, so this also picks the confirm button. Gameplay alone: bind_controls below.\r\n"
 "layout = auto\r\n"
 "; Radial dead zone and outer zone of the sticks (fractions of full travel): inside the dead zone nothing, beyond the outer\r\n"
 "; zone full deflection; the stick is rescaled in between and its length is limited to 1 (circular gate).\r\n"
@@ -179,10 +179,6 @@ static const char *const g_default_ini =
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
 ";   bound in [keyboard] below). All built in, no mod needed.\r\n"
 "button_prompts = auto\r\n"
-"; In menus the pad's A and B change places, so the bottom button confirms and the right one goes back: on / off. Not in\r\n"
-";   play; the button prompts show it; the keyboard keeps its keys. (Bottom and right with layout = positional\r\n"
-";   above; with labels A is already the bottom button of an Xbox or PlayStation pad, and on moves it to the right.)\r\n"
-"swap_confirm = off\r\n"
 "; Gameplay controller button layout (set from F1 > Controls): game (default), or 16 comma-separated Pro button names\r\n"
 ";   in order A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN. Applies to gameplay and prompts only.\r\n"
 "bind_controls = game\r\n"
@@ -438,7 +434,6 @@ static void cfg_parse(Cfg *c, char *text) {
             c->input = !_stricmp(val, "keyboard") ? 1 : !_stricmp(val, "controller") ? 2 : 0;
         else if (sect == 1 && !_stricmp(key, "button_prompts"))                                /* [Recomps#1] */
             c->prompts = prompts_value(val);
-        else if (sect == 1 && !_stricmp(key, "swap_confirm")) c->menu_swap = !_stricmp(val, "on");
         else if (sect == 1 && !_stricmp(key, "bind_controls")) {
             unsigned char tmp[16];
             if (parse_bind(val, tmp)) { memcpy(c->bind, tmp, 16); c->bind_on = 1; }
@@ -1365,19 +1360,7 @@ int nnpad_prompts_set(const char *val) {
     unlock();
     return ok;
 }
-/* [witchtime] swap_confirm, the same way */
-const char *nnpad_menu_swap_setting(void) {
-    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.menu_swap ? "on" : "off"; unlock();
-    return s;
-}
-int nnpad_menu_swap_set(const char *val) {
-    lock();
-    int ok = cfg_key_set("swap_confirm", val);
-    if (ok) g_cfg.menu_swap = !_stricmp(val, "on");
-    unlock();
-    return ok;
-}
-/* [witchtime] layout (face buttons), the same way */
+/* [witchtime] layout (face buttons) */
 const char *nnpad_layout_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); int l = g_cfg.def.layout; unlock();
     return l == 1 ? "labels" : l == 2 ? "auto" : "positional";
@@ -1478,11 +1461,6 @@ int nnpad_bind_live(void) {
 }
 static volatile int g_prompts_kb;                    /* the last device player 1 used was the keyboard */
 void nnpad_prompts_used(int keyboard) { g_prompts_kb = keyboard; }
-/* swap_confirm as the prompts and the panel take it: off while the keyboard is in use (its keys stay, and so do their pictures) */
-int nnpad_menu_swapped(void) {
-    lock(); if (!g_cfg.path[0]) cfg_load(1); int on = g_cfg.menu_swap; unlock();
-    return on && nnpad_button_prompts() != 4;
-}
 int nnpad_button_prompts(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); int p = g_cfg.prompts, kb_only = g_cfg.input == 1; unlock();
     if (p) return p;
@@ -2211,16 +2189,15 @@ int nnpad_selftest(const NnHidHooks *h) {
         SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, true); settle(); h->state(0, &btn, st, &attr);
         int before = btn == 1ull << 1;
         snprintf(text, sizeof text,
-                 "[general]\r\nlayout = positional\r\ndeadzone = 0.10\r\nswap_confirm = on\r\n[keyboard]\r\nplayer = none\r\n"
+                 "[general]\r\nlayout = positional\r\ndeadzone = 0.10\r\n[keyboard]\r\nplayer = none\r\n"
                  "[device %s]\r\nlayout = labels\r\nmap.PLUS = north, button14\r\nmap.MINUS = none\r\nmap.Y = none\r\naxis.RX = leftx\r\ninvert.LY = on\r\nrumble = off\r\n", g5);
         Sleep(1100);
         write_text(path, text);
         Sleep(1100); nnpad_poll(1);
         vj_clear(js[0], SDL_GAMEPAD_BUTTON_COUNT, 6); settle(); h->state(0, &btn, st, &attr);
         SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, true); settle(); h->state(0, &btn, st, &attr);
-        int ok = btn == 1ull << 1 && !strcmp(nnpad_menu_swap_setting(), "on") && nnpad_menu_swap_set("off") && !strcmp(nnpad_menu_swap_setting(), "off");
-        { size_t n = 0; char *t = read_file(g_cfg.path, &n); ok = ok && t && strstr(t, "swap_confirm = off\r\n[keyboard]") && strstr(t, "deadzone = 0.10\r\n"); free(t); }
-        check(ok, "swap_confirm read from the ini: the game gets B for the pad's A; set keeps the file's other lines");
+        int ok = btn == 1ull << 0;
+        check(ok, "[device] layout = labels read from the ini: the game gets A for the pad's south button");
         {   /* #81: deadzone setting getter/setter applies live, validates range, and updates [general] without clobbering [device] */
             int dz_ok = !strcmp(nnpad_deadzone_setting(), "0.10") && !nnpad_deadzone_set("-0.05") && !nnpad_deadzone_set("0.95") && !nnpad_deadzone_set("abc");
             SDL_SetJoystickVirtualAxis(js[0], SDL_GAMEPAD_AXIS_LEFTX, 6553); settle(); h->state(0, &btn, st, &attr);   /* ~0.20 > 0.10 */
