@@ -756,8 +756,10 @@ static void dev_add(SDL_JoystickID id) {
     d->wireless = SDL_GetJoystickConnectionState(d->js) == SDL_JOYSTICK_CONNECTION_WIRELESS;
     d->slot = assign_slot(d);
     if (d->slot >= 0) { remember(d->guid, d->slot); apply_player_index(d); }
-    if (d->gp && is_steam_virtual_pad(d) && !g_deck_hid) deck_side_open(d);    /* shortcut: the first Steam virtual pad is taken to be the Deck's own controls, match Steam's slot info if an external pad ever gets the Deck's gyro */
     if (d->gp) enable_sensors(d, 0);                       /* #74: enable IMU after player-LED setup and stamp added_ms once blocking BT open/subcommands finish */
+    /* #108: SDL reports a Steam virtual pad with the VID/PID of the controller behind it (SDL_GetJoystickVendor reads
+     * Steam's virtual gamepad info), so the Deck's own controls arrive as 0x28de:0x1205 but without sensors. */
+    if (d->gp && !d->has_gyro && !g_deck_hid && (is_steam_deck_pad(d) || is_steam_virtual_pad(d))) deck_side_open(d);
     d->added_ms = GetTickCount64();
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
         d->has_gyro ? ", gyro" : "", d->guid, d->slot >= 0 ? "player " : "no free slot\n");
