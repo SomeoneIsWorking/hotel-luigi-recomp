@@ -2887,9 +2887,11 @@ static int tex_lookup_h(uint64_t nh, Tex **t, View *view, SamplerParams *sp, Tex
     return r;
 }
 static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp) { return tex_lookup_h(R.nvn_tex[s][u], t, view, sp, NULL); }
+static VkImageView g_rt_u0_view;      /* [hotelluigi] nvn_vk_rt.c, path tracing: this material draw reads the lamps' light without the bounce light at unit 0 (its own light is baked) */
 static VkImageView g_rt_mask_view; static VkSampler g_rt_mask_smp;      /* [hotelluigi] nvn_vk_rt.c: this draw's light stage reads its ray-traced shadow at unit 31 */
 static void resolve_sampler(int s, VStage *v, int i) {
     unsigned u = v->smp[i].unit;
+    if (s == 1 && u == 0 && g_rt_u0_view) { g_dtex[g_ndtex].view = g_rt_u0_view; g_dtex[g_ndtex].smp = g_rt_mask_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; g_ndtex++; g_ptr_n++; return; }
     if (s == 1 && u == 31 && g_rt_mask_view) { g_dtex[g_ndtex].view = g_rt_mask_view; g_dtex[g_ndtex].smp = g_rt_mask_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; g_ndtex++; g_ptr_n++; return; }
     int dim = v->smp[i].dim;
     if (g_texmemo_on < 0) { const char *e = getenv("HL_VK_TEXMEMO"); g_texmemo_on = e ? atoi(e) : 1; }

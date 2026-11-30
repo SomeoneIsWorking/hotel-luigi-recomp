@@ -1,5 +1,5 @@
-/* [hotelluigi] HL_RAY_TRACING=1 (EXPERIMENTAL, off by default, no graphics.ini key yet): hardware ray-traced ambient occlusion
- * and shadows.
+/* [hotelluigi] HL_RAY_TRACING=1 (EXPERIMENTAL, off by default, no graphics.ini key yet): hardware ray-traced ambient occlusion,
+ * shadows and bounce light.
  * Included at the end of nvn_vk.c. Needs VK_KHR_acceleration_structure, VK_KHR_ray_query and VK_EXT_transform_feedback.
  *
  * LM3 draws a frame as: shadow maps; a pre-pass (depth D24S8 + R32UI + RGBA8UI, about 80 draws); the lights into two
@@ -34,6 +34,29 @@
  *            out of the soft edge. All bottom levels of a frame are built in one call. Measured on an RX 9070 XT at 1080p,
  *            laundry room: casters 0.4 ms, structures 1.8 ms, 7 lights 2.1 ms, occlusion 2.1 ms.
  *
+ *  bounce:   one bounce of diffuse light (more over frames), added to the game's diffuse light image (unit 0 of the material
+ *            draws; unit 1 is the specular one) before the materials are drawn. See k_gi_trace for what a hit can and cannot
+ *            give: the game has no colour for a surface out of the picture.
+ *
+ *  materials: every captured triangle of the pre-pass carries its texture coordinates (LM3's vertex stages give them in output 9)
+ *            and the slot of its mesh's colour texture (LM3's material stages have it at texture unit 3; an sRGB format). The
+ *            pre-pass does not bind that texture: a mesh's material draw of the frame before names it (rt_mesh_key, g_rtm).
+ *            A ray's hit can so be given its own colour (albedo() of the passes). Used so far only for hits the picture does
+ *            not show: they give the picture's average light in their colour, at a quarter (HL_RT_GI_HIDDEN): a guess, until
+ *            the lights are known. HL_RT_DEBUG=7 with HL_RT_GIDUMP shows the colour the eye's ray finds.
+ *            Not matched yet: characters (Luigi) and some props come out without a material (other stages, or another unit).
+ *
+ *  lights:   every light of the game's light pass is read from its draw's constants (rt_light_note): spots with their cones,
+ *            projected patterns and falloff, points, the wall lamps' ramps. lamps() of the passes gives their light on any
+ *            point as the game's own stages would; a hit of a bounce ray that the picture does not show is lit by it, with
+ *            a shadow ray to each light the game shadows. Checked against the game's diffuse light image (HL_RT_DEBUG=8 with
+ *            HL_RT_LBDUMP, HL_RT_LIGHT_ONLY): the two agree to within a tenth on average in the six rooms looked at.
+ *
+ * What stands between this and path tracing as the whole lighting: the picture's own direct light is still the game's light
+ * pass (the same model as lamps(), with the ray-traced shadow masks: nothing to gain by drawing it twice); the game's ambient
+ * term is still under the bounce light (where it comes from is not found: the 2384-byte blocks of the light pass, a box
+ * each, are the suspect); the specular light and reflections are the game's; characters have no material yet.
+ *
  * shortcut: the pre-pass's triangles and every shadow map that was drawn are built again each frame: the main lobby (627 000
  *   triangles) pays 4.9 ms for it. What does not move could keep its structure.
  * shortcut: casters are captured only while the shadows are on: after F6 turned them on, a map's still part that was drawn
@@ -43,12 +66,20 @@
  * shortcut: capture pipelines are made on the render thread, RT_PIPES_A_FRAME a frame (a first visit fills in over a few
  *   frames); move to a thread as fsr_mv_thread if the hitch shows.
  * shortcut: everything is built again each frame; static meshes could keep a structure of their own.
- * While the game runs, F6 steps through occlusion + shadows, occlusion only, shadows only, off (rt_mode).
- * TEST switches: HL_RT_AO=0, HL_RT_SHADOWS=0 (what F6 starts from), HL_RT_ALT=<n> (off in every second run of n frames), HL_RT_SHADOW_RAYS (2), HL_RT_SHADOW_SOFT (the light's radius, 0.03),
+ * While the game runs, F6 steps through all three, occlusion only, shadows only, bounce light only, off (rt_mode).
+ * TEST switches: HL_RT_AO=0, HL_RT_SHADOWS=0 (what F6 starts from), HL_RT_ALT=<n> (off in every second run of n frames), HL_RT_GI=0, HL_RT_SHADOW_RAYS (2), HL_RT_SHADOW_SOFT (the light's radius, 0.03),
+ *   HL_RT_GI_RAYS (2), HL_RT_GI_DIST (8), HL_RT_GI_STRENGTH (1), HL_RT_GI_CLAMP (8 x the picture's average), HL_RT_GI_BLEND (0.05), HL_RT_GI_UNIT (0), HL_RT_GI_HIDDEN (1: the strength of hits out of the picture),
+ *   HL_RT_LBDUMP=<run> and HL_RT_LIGHT_ONLY=<i> (rt_gi),
  *   HL_RT_RAYS (8), HL_RT_RADIUS (view units), HL_RT_POWER, HL_RT_DEBUG (1: no fallback to the game's value,
- *   2: the game's own (occlusion and shadows) left of the middle, 3: off but still captured and built, 4: writes how well the two normals agree, 5: face normals only), HL_RT_DUMP=<run>: that run's images to HL_SHOT_DIR. */
+ *   2: the game's own (occlusion and shadows) left of the middle, 3: off but still captured and built, 4: writes how well the two normals agree, 5: face normals only, 6: the bounce light alone in the light image,
+ *   7: the colour the eye's ray finds (with HL_RT_GIDUMP), 8: the lamps' light as worked out here in place of the game's diffuse light), HL_RT_DUMP=<run>: that run's images to HL_SHOT_DIR. */
 
 #define RT_PIPES_A_FRAME 4
+#define RT_PIPES 9
+#define RT_VF 8                                    /* floats a captured vertex: x y z, the draw's culling rule; u v, the material's slot, 0 */
+#define RT_LIGHTS 128                              /* lights a frame for the passes */
+#define RT_LF 40                                   /* floats a light (rt_light_note) */
+#define RT_MATS 256                                /* colour textures a frame (slot 0: none) */
 #define RT_INST 65                                 /* the top level's instances: the pre-pass and 64 shadow maps' casters */
 static VkPhysicalDeviceAccelerationStructureFeaturesKHR g_rt_as;
 static VkPhysicalDeviceRayQueryFeaturesKHR g_rt_rq;
@@ -70,7 +101,9 @@ static RtPipe g_rtp[4096];                         /* shortcut: never emptied, a
 enum { RT_A, RT_B, RT_N };                         /* traced (occlusion, view distance); blurred */
 typedef struct { RtBuf vb, as_buf; VkAccelerationStructureKHR as; uint64_t as_addr, scratch; uint32_t room, tris; } RtGeo;      /* triangles (4 floats a vertex) and their bottom level */
 struct RtLight;
-typedef struct { MvDraw d; float m[16]; struct RtLight *l; } RtDraw;      /* a noted draw; a caster's: m its world from its light's clip space (column major), l its shadow map */
+typedef struct { MvDraw d; float m[16]; struct RtLight *l; uint64_t vkey; } RtDraw;      /* vkey: which mesh (rt_mesh_key): its material is looked up by it */
+typedef struct { uint64_t key; Tex *t; LONG64 frame; } RtMat;      /* a mesh's colour texture, as its material draw had it bound */
+static RtMat g_rtm[8192];      /* a noted draw; a caster's: m its world from its light's clip space (column major), l its shadow map */
 typedef struct { RtDraw *d; int n, cap; uint32_t verts; } RtList;
 /* a shadow map: the view-projection it was drawn with (the game's c3 of that pass: row vectors), the map it is a copy of, and
  * its casters: what its own draws drew, in world space. drawn / alive: the frame it was last drawn in / last drawn, copied from or looked up by a light */
@@ -84,17 +117,28 @@ static struct {
     uint32_t pipes_frame;
     RtBuf tlas_buf, scratch, inst; uint64_t tlas_scratch;
     VkAccelerationStructureKHR tlas;
-    VkPipelineLayout cap_pl, pl; VkDescriptorSetLayout cap_dl, dl; VkPipeline pipe[3]; VkSampler smp, lin;
+    VkPipelineLayout cap_pl, pl; VkDescriptorSetLayout cap_dl, dl; VkPipeline pipe[RT_PIPES]; VkSampler smp, lin;
+    /* the bounce light: traced, two histories, blurred (half size); the light image with it added (full size); last frame's finished scene (half size) */
+    FImg gi[4], rf[3], pt[3], gic, prev; int gw, gh, cw, ch, prev_levels; Tex *scene; LONG64 scene_frame, prev_frame, keep_tried, gi_last, gi_runs, rf_runs, pt_runs, pt_frame; VkImageView pt_view; Tex *pt_lt; int pt_was; float pvp[16];
     FImg img[RT_N]; int w, h;
-    FImg mask, none; int mw, mh;                   /* a light's shadow at the scene's size; 1 x 1 of 2.0 = "keep the shadow map's answer" */
+    /* materials: the colour textures of this frame's captured draws by slot; the set that holds their views (four, one a frame in turn);
+       the texture a material draw has at unit 3, between rt_draw and rt_commit; 1 x 1 mid grey for a slot without a texture */
+    Tex *slot[RT_MATS]; int nslot; VkDescriptorSetLayout mdl; VkDescriptorPool mpool; VkDescriptorSet mset[4], mset_cur; VkSampler rep; Tex *mat_pending; FImg grey; int mats_known;
+    /* the lights of this frame's light pass (rt_light_note), each RT_LF floats: place (view space) and reach; direction and where the falloff starts;
+       colour and the cone's outer cosine; the cone's two inner cosines, kind (0 a point, 1 a spot, 2 a ramp) and how near an occluder counts (below 0: it casts
+       no shadow); where the light fades in, the slot of the texture it projects (0 none) and that texture's scale; the light's clip space from view
+       space (a mat4). lb_off, lb_n: their upload for the passes */
+    float lamp[RT_LIGHTS][RT_LF]; int nl, nl_skip; LONG64 nl_frame; uint64_t lb_off; int lb_n;
+    FImg mask, none, zero; int mw, mh;      /* zero: 1 x 1 black: what a material's stage takes off the game's ambient light while there is no bounce light */                   /* a light's shadow at the scene's size; 1 x 1 of 2.0 = "keep the shadow map's answer" */
     LONG64 built; uint32_t built_verts; int lights, lights_frame, marked, nolight; LONG64 tried; GameCam cam;      /* built: the frame whose structure stands; cam: its camera */
     LONG64 runs, left_out, stale, over; int pipes, bad;
 } H;
 
 static float rt_env(const char *name, float def) { const char *e = getenv(name); return e && e[0] ? (float)atof(e) : def; }
 static int rt_on(void) { return H.ext && H.ok >= 0; }
-/* What runs now: bit 0 the occlusion, bit 1 the shadows. Starts from HL_RT_AO / HL_RT_SHADOWS (both on); the F6 key steps
- * through both, occlusion only, shadows only, off, while the game runs (rt_present; the window's title says which).
+/* What runs now: bit 0 the occlusion, bit 1 the shadows, bit 2 the bounce light, bit 3 the reflections (only with the bounce light), bit 4 path
+ * tracing (HL_RT_PT, on: with bits 2 and 3; the lamps' direct light is traced too and replaces the game's light image, so bits 0 and 1 are off). Else from
+ * HL_RT_AO / HL_RT_SHADOWS / HL_RT_GI / HL_RT_REFL (all on); the F6 key steps through all, occlusion, shadows, bounce light, that with reflections, off, while the game runs (rt_present; the window's title says which).
  * TEST: HL_RT_ALT=<n>: off in every second run of n frames, so one run's pictures hold both.
  * Off is the game's own picture, but not a game that never had it on: a light stage translated for the mask stays, and reads
  * "keep the shadow map's answer" (H.none). */
@@ -102,7 +146,7 @@ extern const char *display_title_note;             /* display.c */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
 static int g_rt_mode = -1, g_rt_alt;
 static int rt_mode(void) {
-    if (g_rt_mode < 0) { g_rt_mode = (rt_env("HL_RT_AO", 1.0f) != 0.0f) | (rt_env("HL_RT_SHADOWS", 1.0f) != 0.0f) << 1; g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f); }
+    if (g_rt_mode < 0) { g_rt_mode = (rt_env("HL_RT_AO", 1.0f) != 0.0f) | (rt_env("HL_RT_SHADOWS", 1.0f) != 0.0f) << 1 | (rt_env("HL_RT_GI", 1.0f) != 0.0f) << 2 | (rt_env("HL_RT_REFL", 1.0f) != 0.0f) << 3; if (rt_env("HL_RT_PT", 1.0f) != 0.0f) g_rt_mode = 28; g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f); }
     return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2 ? 0 : g_rt_mode;
 }
 static void rt_off(const char *why) { printf("nvn_vk_rt: ray tracing is off: %s\n", why); fflush(stdout); H.ok = -1; }
@@ -144,17 +188,58 @@ static RtBuf rt_buf(uint64_t size, VkFlags usage, int host) {
 static void rt_buf_free(RtBuf *b) { if (b->buf) { vkDestroyBuffer(V.device, b->buf, NULL); vkFreeMemory(V.device, b->mem, NULL); } memset(b, 0, sizeof *b); }
 
 static const char k_rt_head[] =
-    "#version 460\n#extension GL_EXT_ray_query : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
+    "#version 460\n#extension GL_EXT_ray_query : require\n#extension GL_EXT_nonuniform_qualifier : require\nlayout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform sampler2D dep;\nlayout(set = 0, binding = 1) uniform sampler2D gao;\nlayout(set = 0, binding = 2) uniform sampler2D ta;\n"
-    "layout(set = 0, binding = 3, rg16f) writeonly uniform image2D o0;\n"
-    "layout(set = 0, binding = 4) uniform accelerationStructureEXT tlas;\nlayout(std430, set = 0, binding = 5) readonly buffer VB { float vb[]; };\nlayout(set = 0, binding = 6) uniform usampler2D gb;\n"
+    "layout(set = 0, binding = 3, $) writeonly uniform image2D o0;\n"      /* $: rg16f, or the bounce light's rgba16f (rt_setup) */
+    "layout(set = 0, binding = 4) uniform accelerationStructureEXT tlas;\nlayout(std430, set = 0, binding = 5) readonly buffer VB { float vb[]; };\nlayout(set = 0, binding = 6) uniform usampler2D gb;\nlayout(set = 1, binding = 0) uniform sampler2D mats[256];\n"
+    "layout(std430, set = 0, binding = 7) readonly buffer LB { vec4 lhdr; vec4 lt[]; };\n"      /* lhdr.x: how many; ten vec4 a light (rt_light_note) */
     /* pr: P00, P11, P02, P12; ab: P22, P23, frame, mode; sz: w, h, rays, 0; k: radius, power, 0, 0 */
     "layout(push_constant) uniform U { vec4 pr; vec4 ab; vec4 sz; @ } u;\n"      /* @: "vec4 k;", or the light's "vec4 lp; mat4 lm;" (rt_setup) */
     /* a triangle the game's rasteriser culled from the camera does not exist for the rays either: LM3 shows a room as a cutaway, the
      * wall between the camera and the room is drawn and only its back faces hide it. vb: 4 floats a vertex, the 4th the draw's rule. */
-    "bool seen(int prim) {\n  int i = prim * 12;\n  float f = vb[i + 3];\n  if (f == 0.0) return true;\n"
-    "  vec3 a = vec3(vb[i], vb[i + 1], vb[i + 2]), b = vec3(vb[i + 4], vb[i + 5], vb[i + 6]), c = vec3(vb[i + 8], vb[i + 9], vb[i + 10]);\n"
+    "bool seen(int prim) {\n  int i = prim * 24;\n  float f = vb[i + 3];\n  if (f == 0.0) return true;\n"
+    "  vec3 a = vec3(vb[i], vb[i + 1], vb[i + 2]), b = vec3(vb[i + 8], vb[i + 9], vb[i + 10]), c = vec3(vb[i + 16], vb[i + 17], vb[i + 18]);\n"
     "  return dot(cross(b - a, c - a), a) * f < 0.0;\n}\n"
+    /* the same for a ray that is not the camera's (a bounce, a reflection): the side the ray comes from decides. So the cutaway wall,
+     * which the camera sees from behind, is there for the light inside the room: it sends light back as the real wall would. */
+    "bool seen2(int prim, vec3 rd) {\n  int i = prim * 24;\n  float f = vb[i + 3];\n  if (f == 0.0) return true;\n"
+    "  vec3 a = vec3(vb[i], vb[i + 1], vb[i + 2]), b = vec3(vb[i + 8], vb[i + 9], vb[i + 10]), c = vec3(vb[i + 16], vb[i + 17], vb[i + 18]);\n"
+    "  return dot(cross(b - a, c - a), rd) * f < 0.0;\n}\n"
+    /* A hit's own colour (a triangle of the pre-pass's instance): the colour texture of its material (mats[slot]: the draw's
+     * texture unit 3 in the material pass, sRGB so linear here) at the hit's texture coordinates (the vertex stage's output 9,
+     * by the corners' weights). Slot 0: a draw whose material is not known (yet): mid grey. */
+    /* The lamps' light on a point with normal n (view space), as the game's diffuse light image would hold it: each of the
+     * game's lights (its place, cone and falloff read from its own draw's constants) that a ray from the point reaches. */
+    "vec3 rt_jit = vec3(0.0);\n"      /* the path tracer's direct light: where in the lamp's own size this pixel's shadow ray ends (soft shadows over time) */
+    "vec3 lamps(vec3 P, vec3 n) {\n  vec3 s = vec3(0.0);\n  int nl = int(lhdr.x);\n"
+    "  for (int i = 0; i < nl; i++) {\n    vec4 lp = lt[i * 10], ld = lt[i * 10 + 1], lc = lt[i * 10 + 2], lm = lt[i * 10 + 3], lf = lt[i * 10 + 4];\n"
+    "    vec3 v = lp.xyz - P;\n    float d = length(v);\n    if (d >= lp.w) continue;\n    v /= d;\n"
+    /* the game's own falloff (its spot stage, read from the translated text): ((1 - t^4)^2) / (x^2 + 1), x the way past where the
+       falloff starts, t that as a part of the way to the reach; times a fade-in between two distances from the light */
+    "    float x = max(d - ld.w, 0.0), t = min(x / max(lp.w - ld.w, 1e-4), 1.0), t4 = t * t * t * t;\n"
+    "    float a = max(dot(n, v), 0.0) * (1.0 - t4) * (1.0 - t4) / (x * x + 1.0);\n"
+    "    if (lf.y > lf.x) { float f = clamp((d - lf.x) / (lf.y - lf.x), 0.0, 1.0); f *= f; a *= f * f; }\n"
+    "    if (lm.y > 1.5) {\n"                                                                  /* a light with a ramp: its strength by the angle to its direction, from the ramp texture (a wall lamp's beams up and down) */
+    "      float c = dot(v, ld.xyz);\n      if (c < 0.0) c *= 1.0 - 2.0 * lf.w;\n"            /* (lf.w 1: the same on both sides) */
+    "      a *= textureLod(mats[nonuniformEXT(int(lf.z))], vec2(clamp(1.0 - c, 0.002, 0.998), 0.5), 0.0).r;\n"
+    "    } else if (lm.y > 0.5) {\n"                                                           /* a spot: nothing outside the outer cosine; (half of the two ramps' sum)^2 inside */
+    "      float c = dot(v, ld.xyz);\n      if (c < lc.w) continue;\n"
+    "      float da = lm.x - lm.z, db = lc.w - lm.x;\n"
+    "      float A = da == 0.0 ? (c < lm.x ? 1e30 : 0.0) : max((lm.x - c) / da, 0.0), B = db == 0.0 ? 1e30 : (lc.w - c) / db;\n"      /* as the stage divides: two inner cosines that differ in their last bit decide between a hard cone and a soft one */
+    "      float k = clamp(0.5 * (A + B), 0.0, 1.0);\n      a *= k * k;\n    }\n"
+    "    if (a <= 0.0) continue;\n    float tm = d - lm.w;\n"
+    "    if (lm.w >= 0.0 && tm > 0.0) {\n      rayQueryEXT q;\n      rayQueryInitializeEXT(q, tlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xff, P + n * 0.01, 0.0, normalize(v * d + rt_jit), tm);\n"
+    "      while (rayQueryProceedEXT(q)) if (seen(rayQueryGetIntersectionPrimitiveIndexEXT(q, false))) rayQueryConfirmIntersectionEXT(q);\n"
+    "      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;\n    }\n"
+    "    vec3 col = lc.rgb;\n"
+    "    if (lf.z > 0.5 && lm.y < 1.5) {\n"                                                    /* a spot that projects a texture: its colour there, as the game's stage finds it */
+    "      vec4 pc = mat4(lt[i * 10 + 6], lt[i * 10 + 7], lt[i * 10 + 8], lt[i * 10 + 9]) * vec4(P, 1.0);\n"
+    "      vec2 pu = pc.xy / pc.w * lf.w * vec2(0.5, -0.5) + 0.5;\n"
+    "      col *= pc.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0 ? textureLod(mats[nonuniformEXT(int(lf.z))], pu, 0.0).rgb : vec3(0.0);\n    }\n"
+    "    s += col * a;\n  }\n  return s;\n}\n"
+    "vec3 albedo(int prim, vec2 w) {\n  int i = prim * 24;\n  int m = int(vb[i + 6]);\n  if (m <= 0) return vec3(0.5);\n"
+    "  vec2 t = vec2(vb[i + 4], vb[i + 5]) * (1.0 - w.x - w.y) + vec2(vb[i + 12], vb[i + 13]) * w.x + vec2(vb[i + 20], vb[i + 21]) * w.y;\n"
+    "  return textureLod(mats[nonuniformEXT(m)], t, 2.0).rgb;\n}\n"
     "void main() {\n  ivec2 p = ivec2(gl_GlobalInvocationID.xy);\n  if (p.x >= int(u.sz.x) || p.y >= int(u.sz.y)) return;\n"
     "  vec2 uv = (vec2(p) + 0.5) / u.sz.xy;\n";
 
@@ -169,8 +254,8 @@ static const char k_rt_trace[] =
     "  float t = rayQueryGetIntersectionTEXT(q, true);\n"
     "  if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT || abs(t - want) > 0.02 * want + 0.002) {\n"
     "    imageStore(o0, p, vec4(mode == 1 ? 1.0 : g, -L, 0.0, 0.0)); return;\n  }\n"         /* the visible surface is not in the structure: the game's own value */
-    "  int i = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 12;\n"
-    "  vec3 a = vec3(vb[i], vb[i + 1], vb[i + 2]), b = vec3(vb[i + 4], vb[i + 5], vb[i + 6]), c = vec3(vb[i + 8], vb[i + 9], vb[i + 10]);\n"
+    "  int i = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 24;\n"
+    "  vec3 a = vec3(vb[i], vb[i + 1], vb[i + 2]), b = vec3(vb[i + 8], vb[i + 9], vb[i + 10]), c = vec3(vb[i + 16], vb[i + 17], vb[i + 18]);\n"
     "  vec3 n = normalize(cross(b - a, c - a));\n  if (dot(n, dir) > 0.0) n = -n;\n"
     "  vec3 o = dir * t + n * (0.002 * t + 0.0005);\n"
     /* the rays' hemisphere: the game's own smooth normal (the pre-pass's R32UI: 10 and 14 bits of a view-space normal, Lambert azimuthal, as the
@@ -227,13 +312,184 @@ static const char k_rt_shadow[] =
     "    if (s == 1 && N > 2 && (vis == 0.0 || vis == 2.0)) { vis *= 0.5 * float(N); break; }\n"      /* the first two agree: not a shadow's edge, the rest would say the same */
     "  }\n  imageStore(o0, p, vec4(vis / float(N)));\n}\n";
 
+/* The bounce light (one bounce of diffuse light, and more over frames: what it lights is in the next frame's picture).
+ * The game has no colour for a surface the camera does not see: the light pre-pass keeps normals and light, each material
+ * knows its own colour only while it is drawn. So a ray's hit gives light only where the hit is in the picture: its colour is
+ * last frame's finished scene at that place (pm: last frame's clip space from this frame's view space). A hit out of the
+ * picture or behind something gives nothing.
+ * The result is ADDED to the game's diffuse light image before the materials are drawn: each material multiplies it by its own
+ * colour, as it does the lamps' light. k: reach, strength, the most one hit may give, this frame's share over time. */
+static const char k_gi_trace[] =
+    "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  if (int(u.ab.w) == 8) {\n"                                                               /* TEST 8: the lamps' light as this file works it out, in place of the game's diffuse light image */
+    "    vec3 P8 = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "    uint g8 = textureLod(gb, uv, 0.0).r;\n    vec2 e8 = vec2(float(g8 >> 22) * (2.0 / 1023.0), float((g8 >> 8) & 0x3fffu) * (2.0 / 16383.0)) - 1.0;\n"
+    "    float f8 = clamp(1.0 - dot(e8, e8), 0.0, 1.0);\n    vec3 n8 = normalize(vec3(2.0 * e8 * sqrt(f8), 2.0 * f8 - 1.0));\n"
+    "    imageStore(o0, p, vec4(lamps(P8 + n8 * (0.004 * L + 0.003), n8), L)); return;\n  }\n"
+    "  if (int(u.ab.w) == 7) {\n"                                                               /* TEST 7: the colour of what the eye's ray hits (HL_RT_GIDUMP writes it out) */
+    "    vec3 e = normalize(vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0));\n"
+    "    rayQueryEXT q0;\n    rayQueryInitializeEXT(q0, tlas, gl_RayFlagsNoneEXT, 0x01, vec3(0.0), 0.0, e, 1000.0);\n"
+    "    while (rayQueryProceedEXT(q0)) if (seen(rayQueryGetIntersectionPrimitiveIndexEXT(q0, false))) rayQueryConfirmIntersectionEXT(q0);\n"
+    "    vec3 c0 = vec3(1.0, 0.0, 1.0);\n"
+    "    if (rayQueryGetIntersectionTypeEXT(q0, true) != gl_RayQueryCommittedIntersectionNoneEXT) c0 = albedo(rayQueryGetIntersectionPrimitiveIndexEXT(q0, true), rayQueryGetIntersectionBarycentricsEXT(q0, true));\n"
+    "    imageStore(o0, p, vec4(c0, L)); return;\n  }\n"
+    "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "  uint gv = textureLod(gb, uv, 0.0).r;\n  vec2 en = vec2(float(gv >> 22) * (2.0 / 1023.0), float((gv >> 8) & 0x3fffu) * (2.0 / 16383.0)) - 1.0;\n"
+    "  float ef = clamp(1.0 - dot(en, en), 0.0, 1.0);\n  vec3 n = normalize(vec3(2.0 * en * sqrt(ef), 2.0 * ef - 1.0));\n"
+    "  vec3 o = P + n * (0.004 * L + 0.003);\n"
+    "  vec3 tx = normalize(abs(n.y) < 0.99 ? cross(n, vec3(0.0, 1.0, 0.0)) : cross(n, vec3(1.0, 0.0, 0.0))), ty = cross(n, tx);\n"
+    "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
+    "  int N = int(u.sz.z);\n  vec3 sum = vec3(0.0), avg = textureLod(gao, vec2(0.5), 20.0).rgb;\n"
+    "  float cap = u.k.z * max(avg.r, max(avg.g, avg.b));\n"                                   /* a hit gives no more than k.z x the picture's average: the torch's lens, found by one ray in a thousand, would be streaks for seconds */
+    "  for (int s = 0; s < N; s++) {\n"
+    "    float r1 = fract(r0 + float(s) * 0.618034), r2 = (float(s) + fract(r0 * 7.0 + 0.5)) / float(N), ph = 6.2831853 * r1, sr = sqrt(r2);\n"
+    "    vec3 rd = tx * cos(ph) * sr + ty * sin(ph) * sr + n * sqrt(1.0 - r2);\n"
+    /* a path: at each hit the lamps' light on it (lamps(), a shadow ray each) in its own colour (albedo()), then on from there, k.y
+       hits deep. A hit the picture shows ends the path with last frame's finished scene there: that holds every later bounce,
+       and the baked light and glowing things that no lamp of the list brings. */
+    "    vec3 ro = o, thr = vec3(1.0);\n"
+    "    for (int bn = 0; bn < int(u.k.y); bn++) {\n"
+    "      rayQueryEXT q;\n      rayQueryInitializeEXT(q, tlas, gl_RayFlagsNoneEXT, 0x01, ro, bn == 0 ? 0.12 : 0.0, rd, u.k.x);\n"
+    "      while (rayQueryProceedEXT(q)) if (seen2(rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rd)) rayQueryConfirmIntersectionEXT(q);\n"
+    /* a ray that leaves the set: LM3's rooms are open towards the camera (and often above), with nothing there to send light back. With the
+       baked light gone, that open side is taken as the rest of the room: the picture's average light (lhdr.y of it; 0 while the bake stays) */
+    "      if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) { sum += thr * avg * lhdr.y; break; }\n"
+    "      vec3 h = ro + rd * rayQueryGetIntersectionTEXT(q, true);\n      float hz = -h.z;\n"
+    "      vec2 hu = vec2((u.pr.x * h.x / hz - u.pr.z) * 0.5 + 0.5, 0.5 - (u.pr.y * h.y / hz - u.pr.w) * 0.5);\n"
+    "      if (hz > 0.05 && hu.x > 0.0 && hu.y > 0.0 && hu.x < 1.0 && hu.y < 1.0 && abs(u.ab.y / (u.ab.x + textureLod(dep, hu, 0.0).r) - hz) <= 0.03 * hz + 0.03) {\n"
+    "        vec4 c = u.pm * vec4(h, 1.0);\n        vec2 pu = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);\n"
+    "        if (c.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0) sum += thr * min(max(textureLod(gao, pu, 3.0).rgb, vec3(0.0)), vec3(cap));\n"
+    "        break;\n      }\n"
+    "      if (u.sz.w <= 0.0) break;\n"
+    "      int hp = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 24;\n"
+    "      vec3 ha = vec3(vb[hp], vb[hp + 1], vb[hp + 2]), hn = normalize(cross(vec3(vb[hp + 8], vb[hp + 9], vb[hp + 10]) - ha, vec3(vb[hp + 16], vb[hp + 17], vb[hp + 18]) - ha));\n"
+    "      if (dot(hn, rd) > 0.0) hn = -hn;\n"
+    "      thr *= albedo(hp / 24, rayQueryGetIntersectionBarycentricsEXT(q, true));\n"
+    "      sum += min(thr * lamps(h + hn * 0.01, hn) * u.sz.w, vec3(cap));\n"
+    "      ro = h + hn * 0.01;\n"
+    "      float b1 = fract(r1 * 3.7 + 0.31 * float(bn + 1)), b2 = fract(r2 * 5.3 + 0.17 * float(bn + 1)), bp = 6.2831853 * b1, bs = sqrt(b2);\n"
+    "      vec3 bx = normalize(abs(hn.y) < 0.99 ? cross(hn, vec3(0.0, 1.0, 0.0)) : cross(hn, vec3(1.0, 0.0, 0.0))), by = cross(hn, bx);\n"
+    "      rd = bx * cos(bp) * bs + by * sin(bp) * bs + hn * sqrt(1.0 - b2);\n"
+    "    }\n"
+    "  }\n  imageStore(o0, p, vec4(sum / float(N), L));\n}\n";
+static const char k_gi_temporal[] =
+    "  vec4 cur = texelFetch(ta, p, 0);\n  float L = cur.a;\n  if (L <= 0.0 || u.k.w >= 1.0) { imageStore(o0, p, cur); return; }\n"
+    "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "  vec4 c = u.pm * vec4(P, 1.0);\n  vec2 pu = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);\n"
+    "  if (c.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0) {\n"
+    "    vec4 h = textureLod(gao, pu, 0.0);\n"
+    "    if (abs(h.a - c.w) < 0.05 * c.w + 0.02) cur.rgb = mix(h.rgb, cur.rgb, u.k.w);\n  }\n"      /* the same surface was there (c.w: its distance from last frame's camera) */
+    "  imageStore(o0, p, cur);\n}\n";
+static const char k_gi_blur[] =
+    "  vec4 c = texelFetch(ta, p, 0);\n  if (c.a <= 0.0) { imageStore(o0, p, c); return; }\n"
+    "  vec3 s = vec3(0.0);\n  float ws = 0.0;\n"
+    "  for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {\n"
+    "    vec4 q = texelFetch(ta, clamp(p + ivec2(x, y) * 2, ivec2(0), ivec2(u.sz.xy) - 1), 0);\n"
+    "    float w = q.a > 0.0 ? exp(-abs(q.a - c.a) / (0.03 * c.a)) * exp(-float(x * x + y * y) / 8.0) : 0.0;\n"
+    "    s += q.rgb * w; ws += w;\n  }\n  imageStore(o0, p, vec4(s / ws, c.a));\n}\n";
+static const char k_gi_comp[] =                    /* at the light image's size: gao the light image, ta the blurred bounce light (half size) */
+    "  vec3 lb = textureLod(gao, uv, 0.0).rgb;\n  float d = textureLod(dep, uv, 0.0).r;\n  int mode = int(u.ab.w);\n"
+    "  if (d >= 1.0 || (mode == 2 && uv.x < 0.5)) { imageStore(o0, p, vec4(lb, 1.0)); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  ivec2 hs = textureSize(ta, 0);\n  vec2 hp = uv * vec2(hs) - 0.5;\n  ivec2 b = ivec2(floor(hp));\n  vec2 f = hp - vec2(b);\n"
+    "  vec3 g = vec3(0.0);\n  float ws = 0.0;\n"
+    "  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {\n"                            /* the four half-size pixels around, by how near their surface is */
+    "    vec4 q = texelFetch(ta, clamp(b + ivec2(i, j), ivec2(0), hs - 1), 0);\n"
+    "    float w = (i == 0 ? 1.0 - f.x : f.x) * (j == 0 ? 1.0 - f.y : f.y) * (q.a > 0.0 ? exp(-abs(q.a - L) / (0.03 * L)) : 0.0) + 1e-5;\n"
+    "    g += q.rgb * w; ws += w;\n  }\n  g = max(g / ws, vec3(0.0)) * u.k.y;\n"
+    "  imageStore(o0, p, vec4(mode == 6 || mode == 8 ? g : lb + g, 1.0));\n}\n";      /* TEST 6: the bounce light alone; 8: the lamps' light as worked out here */
+
+/* Path tracing, the first hit's direct light (at the light image's size): every lamp of the game's list that reaches the
+ * pixel, each behind one shadow ray that ends somewhere in the lamp's own size (k.x), so the passes over time give soft
+ * shadows. It goes in the place of the game's diffuse light image: the game's own light draws and shadow maps count no more. */
+static const char k_pt_direct[] =
+    "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "  uint gv = textureLod(gb, uv, 0.0).r;\n  vec2 en = vec2(float(gv >> 22) * (2.0 / 1023.0), float((gv >> 8) & 0x3fffu) * (2.0 / 16383.0)) - 1.0;\n"
+    "  float ef = clamp(1.0 - dot(en, en), 0.0, 1.0);\n  vec3 n = normalize(vec3(2.0 * en * sqrt(ef), 2.0 * ef - 1.0));\n"
+    "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715)))), r1 = fract(r0 * 7.0 + 0.5), r2 = fract(r0 * 13.0 + 0.25);\n"
+    "  float jz = 2.0 * r1 - 1.0, jr = sqrt(max(1.0 - jz * jz, 0.0)), ja = 6.2831853 * r0;\n"
+    "  rt_jit = vec3(jr * cos(ja), jr * sin(ja), jz) * (u.k.x * pow(r2, 0.3333));\n"
+    "  imageStore(o0, p, vec4(lamps(P + n * (0.004 * L + 0.003), n), L));\n}\n";
+
+/* Reflections (half size): one ray a pixel along the mirror direction of the eye's ray, spread a little (k.z) so that the
+ * passes over time give a glossy picture; what it hits is coloured as a bounce ray's hit is (last frame's scene where the hit
+ * is in the picture, else the lamps' light on its own colour). Times the surface's Fresnel share (4 % head on, all of it at a
+ * grazing angle), then over time and ADDED to the game's specular light image: each material applies its own specular mask.
+ * shortcut: the light pre-pass keeps no roughness, so every surface gets the same spread; read it from the material's specular
+ * map (as its colour is read from unit 3) when rough and polished surfaces must differ.
+ * k: reach, strength, the most one hit may give, this frame's share over time; sz.z the spread, sz.w as the bounce light's. */
+static const char k_rf_trace[] =
+    "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
+    "  float L = u.ab.y / (u.ab.x + d);\n"
+    "  vec3 P = vec3((uv.x * 2.0 - 1.0 + u.pr.z) / u.pr.x, (1.0 - uv.y * 2.0 + u.pr.w) / u.pr.y, -1.0) * L;\n"
+    "  uint gv = textureLod(gb, uv, 0.0).r;\n  vec2 en = vec2(float(gv >> 22) * (2.0 / 1023.0), float((gv >> 8) & 0x3fffu) * (2.0 / 16383.0)) - 1.0;\n"
+    "  float ef = clamp(1.0 - dot(en, en), 0.0, 1.0);\n  vec3 n = normalize(vec3(2.0 * en * sqrt(ef), 2.0 * ef - 1.0));\n"
+    "  vec3 e = normalize(P), o = P + n * (0.004 * L + 0.003);\n  float ce = max(dot(-e, n), 0.0);\n"
+    "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715)))), ph = 6.2831853 * fract(r0 * 7.0 + 0.5);\n"
+    "  vec3 rd = reflect(e, n);\n  vec3 tx = normalize(abs(rd.y) < 0.99 ? cross(rd, vec3(0.0, 1.0, 0.0)) : cross(rd, vec3(1.0, 0.0, 0.0))), ty = cross(rd, tx);\n"
+    "  rd = normalize(rd + (tx * cos(ph) + ty * sin(ph)) * (u.sz.z * sqrt(r0)));\n"
+    "  if (dot(rd, n) <= 0.0) { imageStore(o0, p, vec4(0.0, 0.0, 0.0, L)); return; }\n"
+    "  float f5 = 1.0 - ce, fres = 0.04 + 0.96 * f5 * f5 * f5 * f5 * f5;\n"
+    "  vec3 avg = textureLod(gao, vec2(0.5), 20.0).rgb, c = vec3(0.0);\n  float cap = u.k.z * max(avg.r, max(avg.g, avg.b));\n"
+    "  rayQueryEXT q;\n  rayQueryInitializeEXT(q, tlas, gl_RayFlagsNoneEXT, 0x01, o, 0.0, rd, u.k.x);\n"
+    "  while (rayQueryProceedEXT(q)) if (seen2(rayQueryGetIntersectionPrimitiveIndexEXT(q, false), rd)) rayQueryConfirmIntersectionEXT(q);\n"
+    "  if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) {\n"
+    "    vec3 h = o + rd * rayQueryGetIntersectionTEXT(q, true);\n    float hz = -h.z;\n"
+    "    vec2 hu = vec2((u.pr.x * h.x / hz - u.pr.z) * 0.5 + 0.5, 0.5 - (u.pr.y * h.y / hz - u.pr.w) * 0.5);\n"
+    "    bool shown = hz > 0.05 && hu.x > 0.0 && hu.y > 0.0 && hu.x < 1.0 && hu.y < 1.0 && abs(u.ab.y / (u.ab.x + textureLod(dep, hu, 0.0).r) - hz) <= 0.03 * hz + 0.03;\n"
+    "    vec4 pc = u.pm * vec4(h, 1.0);\n    vec2 pu = vec2(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5);\n"
+    "    if (shown && pc.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0) c = max(textureLod(gao, pu, 1.0).rgb, vec3(0.0));\n"
+    "    else if (u.sz.w > 0.0) {\n"
+    "      int hp = rayQueryGetIntersectionPrimitiveIndexEXT(q, true) * 24;\n"
+    "      vec3 ha = vec3(vb[hp], vb[hp + 1], vb[hp + 2]), hn = normalize(cross(vec3(vb[hp + 8], vb[hp + 9], vb[hp + 10]) - ha, vec3(vb[hp + 16], vb[hp + 17], vb[hp + 18]) - ha));\n"
+    "      if (dot(hn, rd) > 0.0) hn = -hn;\n"
+    "      c = lamps(h + hn * 0.01, hn) * albedo(hp / 24, rayQueryGetIntersectionBarycentricsEXT(q, true)) * u.sz.w;\n    }\n  }\n"
+    "  imageStore(o0, p, vec4(min(c, vec3(cap)) * fres, L));\n}\n";
+
 /* nvn_vk_m4.c, the translation of a light's fragment stage (Stage.rtsh): every shadow-map lookup goes through rt_sh(), which
  * answers with the ray-traced mask at unit 31 where that has an answer. The stage's own lookups stay, as the fallback. */
-static void rt_shadow_text(MxOut *out, unsigned tex_base) {
+/* HL_RT_BAKE (1): how much of the game's baked light (light probes, lightmaps) stays under the bounce light. 1: all of it, giving way
+ * where the bounce light is the stronger. 0: none, the rays' light alone, with HL_RT_PT_ENV for the set's open side: right in rooms with
+ * lamps of their own (the main lobby, the guest hall), far too dark in rooms the bake alone lights (the restaurant's entrance, the film
+ * studio), which have no light source a ray could find. So not the default until glowing surfaces are light sources.
+ * shortcut: part of the stages' text, so fixed at the start; a constant buffer of our own for the stages when it must switch live. */
+static float rt_bake(void) { static float k = -1.0f; if (k < 0.0f) { k = rt_env("HL_RT_BAKE", 1.0f); if (k < 0.0f) k = 0.0f; } return k; }
+static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind) {
     char *m = strstr(out->glsl, "void main() {\n");
     if (!m || out->nsmp >= 64 || (out->tex_units >> 31 & 1)) return;
     FsrStr s = {0};
-    char decl[1024];
+    if (kind == 2) {
+        /* A material's stage. LM3's ambient light is baked: four light probes around the object, blended in the vertex stage
+         * into output 12, which the material adds. The probes hold the room's bounced light and its baked lamps, which no
+         * light draw brings. So the bounce light (unit 31, half size; black while it is off) takes the probes' place only up
+         * to what it brings itself: the larger of the two counts, never both. 2: the materials' scale of the light image. */
+        char decl[600];
+        if (!strstr(m, "in_attr12[")) return;
+        snprintf(decl, sizeof decl, "layout(set = 1, binding = %u) uniform sampler2D rt_mask;\nvec4 rt_a12;\nvoid main() {\n rt_a12 = in_attr12;\n"
+                 " { ivec2 rs = textureSize(rt_mask, 0); rt_a12.rgb = max(in_attr12.rgb * (rs.x > 1 ? %.6f : 1.0) - 2.0 * textureLod(rt_mask, gl_FragCoord.xy / vec2(2 * rs), 0.0).rgb, vec3(0.0)); }\n", tex_base + 31, rt_bake());
+        fsr_put(&s, out->glsl, (size_t)(m - out->glsl)); fsr_put(&s, decl, strlen(decl));
+        for (const char *q = m + 14; *q; ) {
+            if (!strncmp(q, "in_attr12[", 10)) { fsr_put(&s, "rt_a12[", 7); q += 10; }
+            else { fsr_put(&s, q, 1); q++; }
+        }
+        free(out->glsl); out->glsl = s.p;
+        out->smp[out->nsmp].unit = 31; out->smp[out->nsmp].shadow = 0; out->smp[out->nsmp].binding = (uint16_t)(tex_base + 31); snprintf(out->smp[out->nsmp].type, sizeof out->smp[0].type, "sampler2D");
+        out->nsmp++;
+        return;
+    }
+    char decl[1024], lm[40] = "Shadow";
+    /* A material with a lightmap (0x40 + its unit): static geometry's baked light, the same rule as the probes'. The stage adds
+     * lightmap x 4 x its constant 1 beside light image x 2 x the baked mask, so the bounce light is taken off it whole.
+     * shortcut: the factor is by eye (the main lobby's brightness against the game's), not from the stage's constants; read constant 1 and the mask when a room is off. */
+    if (kind >= 0x40) {
+        snprintf(lm, sizeof lm, "mx_t%d_sampler2D", kind - 0x40);
+        if (!strstr(m, lm)) return;
+        snprintf(decl, sizeof decl, "layout(set = 1, binding = %u) uniform sampler2D rt_mask;\n"
+                 "vec4 rt_sh(vec4 v) { ivec2 rs = textureSize(rt_mask, 0); v.rgb = max(v.rgb * (rs.x > 1 ? %.6f : 1.0) - 1.0 * textureLod(rt_mask, gl_FragCoord.xy / vec2(2 * rs), 0.0).rgb, vec3(0.0)); return v; }\n", tex_base + 31, rt_bake());
+    } else
     snprintf(decl, sizeof decl, "layout(set = 1, binding = %u) uniform sampler2D rt_mask;\n"
              /* four taps between the pixels with a linear sampler: a 3 x 3 tent, which takes the rays' dither out of a shadow's soft edge */
              "float rt_m() { vec2 s = 1.0 / vec2(textureSize(rt_mask, 0)), c = gl_FragCoord.xy * s, h = 0.5 * s;\n"
@@ -249,7 +505,7 @@ static void rt_shadow_text(MxOut *out, unsigned tex_base) {
                 const char *b = q; int depth = 0;
                 while (b < e && *b != '(') b++;
                 for (; b < e; b++) { if (*b == '(') depth++; else if (*b == ')' && !--depth) { close = b + 1; break; } }
-                if (close && !memmem(q, (size_t)(close - q), "Shadow", 6)) close = NULL;
+                if (close && !memmem(q, (size_t)(close - q), lm, strlen(lm))) close = NULL;
             }
             if (close) { fsr_put(&s, "rt_sh(", 6); fsr_put(&s, q, (size_t)(close - q)); fsr_put(&s, ")", 1); q = close; }
             else { fsr_put(&s, q, 1); q++; }
@@ -263,6 +519,7 @@ static void rt_shadow_text(MxOut *out, unsigned tex_base) {
 
 static int rt_setup(void) {                        /* render thread, once */
     if (D.use_rp || !D.has_vids || !D.has_push) { rt_off("it needs dynamic rendering, VK_EXT_vertex_input_dynamic_state and VK_KHR_push_descriptor"); return 0; }
+    if (!D.f12.shaderSampledImageArrayNonUniformIndexing || !D.f2.features.shaderSampledImageArrayDynamicIndexing) { rt_off("the device cannot pick a texture of an array per pixel (the materials' colours)"); return 0; }
     if (!g_rt_as.accelerationStructure || !g_rt_rq.rayQuery || !g_rt_xfb.transformFeedback || !D.f12.bufferDeviceAddress) { rt_off("the device has the extensions but not the features (acceleration structure, ray query, transform feedback, buffer device address)"); return 0; }
     if (!fmt_supported(VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT)) { rt_off("no RG16F storage images"); return 0; }
 #define RTF(v, name) v = (void *)vkGetDeviceProcAddr(V.device, name); if (!v) { rt_off("the driver does not export " name); return 0; }
@@ -281,23 +538,36 @@ static int rt_setup(void) {                        /* render thread, once */
         pli.setLayoutCount = 1; pli.pSetLayouts = &H.cap_dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &H.cap_pl));
     }
-    {   static const VkDescriptorType ty[7] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                               VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-        VkDescriptorSetLayoutBinding lb[7];
-        for (uint32_t i = 0; i < 7; i++) { VkDescriptorSetLayoutBinding b = {i, ty[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[i] = b; }
+    {   static const VkDescriptorType ty[8] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                               VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+        VkDescriptorSetLayoutBinding lb[8];
+        for (uint32_t i = 0; i < 8; i++) { VkDescriptorSetLayoutBinding b = {i, ty[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[i] = b; }
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 7; li.pBindings = lb;
+        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = 8; li.pBindings = lb;
         VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &H.dl));
         VkPushConstantRange pc = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
+        VkDescriptorSetLayoutBinding mb = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, RT_MATS, VK_SHADER_STAGE_COMPUTE_BIT, NULL};      /* set 1: the materials' colour textures */
+        VkDescriptorSetLayoutCreateInfo mli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        mli.bindingCount = 1; mli.pBindings = &mb;
+        VKC(vkCreateDescriptorSetLayout(V.device, &mli, NULL, &H.mdl));
+        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * RT_MATS};
+        VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets = 4; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+        VKC(vkCreateDescriptorPool(V.device, &dpi, NULL, &H.mpool));
+        VkDescriptorSetLayout ml[4] = {H.mdl, H.mdl, H.mdl, H.mdl}, both[2] = {H.dl, H.mdl};
+        VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dai.descriptorPool = H.mpool; dai.descriptorSetCount = 4; dai.pSetLayouts = ml;
+        VKC(vkAllocateDescriptorSets(V.device, &dai, H.mset));
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1; pli.pSetLayouts = &H.dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pc;
+        pli.setLayoutCount = 2; pli.pSetLayouts = both; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pc;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &H.pl));
     }
-    for (int p = 0; p < 3; p++) {
-        static const char *const body[3] = {k_rt_trace, k_rt_blur, k_rt_shadow}, *const what[3] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow"};
+    for (int p = 0; p < RT_PIPES; p++) {
+        static const char *const body[RT_PIPES] = {k_rt_trace, k_rt_blur, k_rt_shadow, k_gi_trace, k_gi_temporal, k_gi_blur, k_gi_comp, k_rf_trace, k_pt_direct};
+        static const char *const what[RT_PIPES] = {"ray tracing, trace", "ray tracing, blur", "ray tracing, a light's shadow", "ray tracing, bounce light", "ray tracing, bounce light over time", "ray tracing, bounce light blur", "ray tracing, bounce light into the light image", "ray tracing, reflections", "path tracing, direct light"};
         FsrStr src = {0};
-        const char *at = strchr(k_rt_head, '@'), *mem = p == 2 ? "vec4 lp; mat4 lm;" : "vec4 k;";
-        fsr_put(&src, k_rt_head, (size_t)(at - k_rt_head)); fsr_put(&src, mem, strlen(mem)); fsr_put(&src, at + 1, strlen(at + 1));
+        const char *mem = p == 2 ? "vec4 lp; mat4 lm;" : p >= 3 ? "vec4 k; mat4 pm;" : "vec4 k;", *fmt = p >= 3 ? "rgba16f" : "rg16f";
+        for (const char *c = k_rt_head; *c; c++) { if (*c == '@') fsr_put(&src, mem, strlen(mem)); else if (*c == '$') fsr_put(&src, fmt, strlen(fmt)); else fsr_put(&src, c, 1); }
         fsr_put(&src, body[p], strlen(body[p]));
         VkShaderModule mod = module_from_glsl(5, src.p, what[p], &g_spv_unused);
         free(src.p);
@@ -312,9 +582,11 @@ static int rt_setup(void) {                        /* render thread, once */
     VkSamplerCreateInfo si = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = si.minFilter = VK_FILTER_NEAREST; si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     VKC(vkCreateSampler(V.device, &si, NULL, &H.smp));
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR; si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR; si.maxLod = 16.0f;
     VKC(vkCreateSampler(V.device, &si, NULL, &H.lin));
-    H.geo.vb = rt_buf(96ull << 20, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0);      /* shortcut: 2 million triangles a frame, more are left out (counted) */
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;      /* the materials' textures tile */
+    VKC(vkCreateSampler(V.device, &si, NULL, &H.rep));
+    H.geo.vb = rt_buf(192ull << 20, VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT | VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0);      /* shortcut: 2 million triangles a frame, more are left out (counted) */
     H.inst = rt_buf(4 * RT_INST * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1);
     H.ok = 1;
     printf("nvn_vk_rt: HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) is set up\n");
@@ -344,14 +616,18 @@ static VkPipeline rt_pipe(VStage *vs, int now) {      /* now: a caster's: its sh
     while (loc < 32 && (out.out_attr >> loc & 1)) loc++;
     char *m = strstr(out.glsl, "void main() {\n");
     VkShaderModule vm = NULL;
-    if (m && loc < 32 && !out.nsmp && !out.ssbos && !out.images) {
+    if (m && loc < 31 && !out.nsmp && !out.ssbos && !out.images) {
         FsrStr s = {0};
-        char tail[600];
+        char tail[900];
+        int loc2 = loc + 1;
+        while (loc2 < 32 && (out.out_attr >> loc2 & 1)) loc2++;
         fsr_put(&s, out.glsl, (size_t)(m - out.glsl)); fsr_put(&s, "void mx_body() {\n", 17); fsr_put(&s, m + 14, strlen(m + 14));
-        snprintf(tail, sizeof tail, "layout(std430, set = 0, binding = 60) readonly buffer RTU { mat4 rt_ip; float rt_cull; };\n"
-                 "layout(location = %d, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 16) out vec4 rt_pos;\n"
-                 "void main() {\n mx_body();\n vec4 v = rt_ip * gl_Position;\n rt_pos = vec4(v.xyz / v.w, rt_cull);\n"
-                 " if (!(dot(rt_pos.xyz, rt_pos.xyz) < 1e12)) rt_pos.xyz = vec3(uintBitsToFloat(0x7fc00000u));\n}\n", loc);      /* not finite: NaN, a triangle the structure leaves out */
+        if (loc2 < 32) snprintf(tail, sizeof tail, "layout(std430, set = 0, binding = 60) readonly buffer RTU { mat4 rt_ip; float rt_cull; float rt_mat; };\n"
+                 "layout(location = %d, xfb_buffer = 0, xfb_offset = 0, xfb_stride = 32) out vec4 rt_pos;\n"
+                 "layout(location = %d, xfb_buffer = 0, xfb_offset = 16) out vec4 rt_uv;\n"      /* LM3's stages give the first texture coordinates in output 9 */
+                 "void main() {\n mx_body();\n vec4 v = rt_ip * gl_Position;\n rt_pos = vec4(v.xyz / v.w, rt_cull);\n rt_uv = vec4(%s, rt_mat, 0.0);\n"
+                 " if (!(dot(rt_pos.xyz, rt_pos.xyz) < 1e12)) rt_pos.xyz = vec3(uintBitsToFloat(0x7fc00000u));\n}\n", loc, loc2, (out.out_attr >> 9 & 1) ? "out_attr9.xy" : "0.0, 0.0");
+        else tail[0] = 0;      /* not finite: NaN, a triangle the structure leaves out */
         fsr_put(&s, tail, strlen(tail));
         vm = module_from_glsl(0, s.p, "ray tracing, a vertex stage", &g_spv_unused);
         free(s.p);
@@ -390,7 +666,7 @@ static int rt_wants(VStage *fs, int other_stages) {
     H.open = 0;                                    /* (a draw prepared twice, or one not noted: nothing to commit) */
     if (!rt_on() || !rt_mode() || !R.depth.tex || R.depth.tex->dead || !((R.ds >> 1) & 1)) return 0;
     int kind = R.ncol == 2 && fs && R.col[0].tex && R.col[0].tex->b.format == 0xb && R.depth.tex->b.width >= 640 ? 1 :
-               !R.ncol && R.depth.tex->b.format == 0x32 && (rt_mode() & 2) && R.ubo[0][0].addr && R.ubo[0][0].size >= 64 ? 2 : 0;
+               !R.ncol && R.depth.tex->b.format == 0x32 && (rt_mode() & 18) && R.ubo[0][0].addr && R.ubo[0][0].size >= 64 ? 2 : 0;
     if (kind && other_stages) { H.left_out++; return 0; }
     return kind;
 }
@@ -435,8 +711,61 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     }
     H.open = kind;
 }
+/* which mesh a draw draws: its first vertex stream's place in the game's memory and the draw's numbers. The pre-pass and the
+ * material pass draw a mesh with the same ones, and only the material pass has the colour texture bound. */
+static uint64_t rt_mesh_key(uint32_t count, uint32_t first, int32_t base) {
+    for (uint32_t sm = R.vi_streams & 0xffffu; sm; sm &= sm - 1) {
+        int i = __builtin_ctz(sm);
+        if (R.vbuf[i].addr) return (R.vbuf[i].addr * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)count << 40) ^ ((uint64_t)first << 20) ^ (uint32_t)base;
+    }
+    return 0;
+}
+static RtMat *rt_mat_at(uint64_t key, int make) {
+    RtMat *free_ = NULL;
+    for (unsigned i = (unsigned)(key >> 44), n = 0; n < 16; i++, n++) {
+        RtMat *m = &g_rtm[i & 8191];
+        if (m->key == key) return m;
+        if (!free_ && (!m->key || m->frame < F.frame - 600)) free_ = m;      /* (a mesh not drawn for 600 frames gives its place up) */
+    }
+    return make ? free_ : NULL;
+}
+/* the slot of a mesh's colour texture in this frame's set (0: not known: its material draw comes later in its first frame) */
+static int rt_mat_slot(uint64_t key) {
+    RtMat *m = key ? rt_mat_at(key, 0) : NULL;
+    if (!m || m->frame < F.frame - 2 || !m->t || m->t->dead) return 0;      /* shortcut: the texture is taken to live as long as its mesh was drawn with it last frame */
+    for (int i = 1; i < H.nslot; i++) if (H.slot[i] == m->t) return i;
+    if (H.nslot >= RT_MATS) return 0;
+    H.slot[H.nslot] = m->t;
+    return H.nslot++;
+}
+/* before the bounce light's passes: this frame's set, every slot a view (mid grey where there is no texture, or it is not ready) */
+static void rt_mats_set(void) {
+    static VkDescriptorImageInfo ii[RT_MATS];
+    H.mats_known = 0;
+    for (int i = 0; i < RT_MATS; i++) {
+        Tex *t = i && i < H.nslot ? H.slot[i] : NULL;
+        VTex *vt = t ? vt_get(t) : NULL;
+        ii[i].sampler = H.rep; ii[i].imageView = H.grey.all; ii[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        if (vt && vt->samples == 1 && vt->aspect == VK_IMAGE_ASPECT_COLOR_BIT && vt->layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            EView e;
+            eview_of(t, vt, NULL, &e);
+            if (target_dim(e.target) == DIM_2D) { ii[i].imageView = vt_view(vt, &e, DIM_2D, 0); ii[i].imageLayout = vt->layout; H.mats_known++; }
+        }
+    }
+    cmd_begin();                                   /* (vt_get may have given the command buffer to the GPU) */
+    H.mset_cur = H.mset[F.frame & 3];              /* shortcut: as the instance lists, a GPU more than three frames behind would read a later frame's */
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = H.mset_cur; w.dstBinding = 0; w.descriptorCount = RT_MATS; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = ii;
+    vkUpdateDescriptorSets(V.device, 1, &w, 0, NULL);
+}
 /* after the game's own draw call: the draw's numbers */
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept) {
+    uint64_t key = H.mat_pending || H.open == 1 ? rt_mesh_key(count, first, base) : 0;
+    if (H.mat_pending) {                           /* a material draw: its mesh has this colour texture */
+        RtMat *m = key ? rt_mat_at(key, 1) : NULL;
+        if (m) { m->key = key; m->t = H.mat_pending; m->frame = F.frame; }
+        H.mat_pending = NULL;
+    }
     if (!H.open) return;
     RtList *ls = H.open == 1 ? &H.main : &H.cast;
     H.open = 0;
@@ -444,8 +773,9 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
     count -= count % 3;
     uint64_t nv = (uint64_t)count * inst;
     if (!count || (indexed && ib != R.ring && !ikept)) { H.left_out++; return; }
-    if (((uint64_t)ls->verts + nv) * 16 > (ls == &H.main ? H.geo.vb.size : 256ull << 20)) { H.over++; return; }
+    if (((uint64_t)ls->verts + nv) * (RT_VF * 4) > (ls == &H.main ? H.geo.vb.size : 256ull << 20)) { H.over++; return; }
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;
+    ls->d[ls->n].vkey = key;
     MvDraw *e = &ls->d[ls->n++].d;
     e->indexed = indexed; e->ib = ib; e->iboff = iboff; e->it = it; e->count = count; e->inst = inst; e->first = first; e->base = base; e->first_inst = first_inst;
     ls->verts += (uint32_t)nv;
@@ -457,10 +787,16 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
  * structure stays), a caster is left out. */
 static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *ip) {
     uint32_t at0 = at;
-    uint64_t ip_off[3], *off = ip ? NULL : malloc((size_t)ls->n * sizeof *off);
-    if (ip) { for (int i = 0; i < 3; i++) { float u[20]; memcpy(u, ip, 64); u[16] = (float)(i - 1); ip_off[i] = ring_raw(u, sizeof u); } }
-    else for (int i = 0; i < ls->n; i++) { float u[20]; memcpy(u, ls->d[i].m, 64); u[16] = 0.0f; off[i] = ring_raw(u, sizeof u); }
-    if (ip) for (int i = 0; i < ls->n; i++) if (ls->d[i].d.gen != (uint32_t)R.ring_gen) { H.stale++; cmd_begin(); return 0; }      /* (after the uploads: they may wrap the ring) */
+    uint64_t *off = malloc(((size_t)ls->n + 1) * sizeof *off);
+    for (int i = 0; i < ls->n; i++) {              /* each draw's block: the matrix, its culling rule (-1, 0 none, 1), its material's slot */
+        float u[20];
+        const MvDraw *e = &ls->d[i].d;
+        int f = e->cull == VK_CULL_MODE_BACK_BIT ? 1 : e->cull == VK_CULL_MODE_FRONT_BIT ? -1 : 0;
+        if (e->ff != VK_FRONT_FACE_COUNTER_CLOCKWISE) f = -f;
+        memcpy(u, ip ? ip : ls->d[i].m, 64); u[16] = ip ? (float)f : 0.0f; u[17] = ip ? (float)rt_mat_slot(ls->d[i].vkey) : 0.0f;
+        off[i] = ring_raw(u, sizeof u);
+    }
+    if (ip) for (int i = 0; i < ls->n; i++) if (ls->d[i].d.gen != (uint32_t)R.ring_gen) { H.stale++; cmd_begin(); free(off); return 0; }      /* (after the uploads: they may wrap the ring) */
     cmd_begin();                                   /* (an upload that wrapped the ring gave the command buffer to the GPU) */
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent.width = ri.renderArea.extent.height = 1; ri.layerCount = 1;
@@ -477,9 +813,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
             bi[k].buffer = e->b[k].buf; bi[k].offset = e->b[k].off; bi[k].range = e->b[k].range;
             wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, e->b[k].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL};
         }
-        int f = e->cull == VK_CULL_MODE_BACK_BIT ? 1 : e->cull == VK_CULL_MODE_FRONT_BIT ? -1 : 0;
-        if (e->ff != VK_FRONT_FACE_COUNTER_CLOCKWISE) f = -f;
-        bi[k].buffer = R.ring; bi[k].offset = ip ? ip_off[f + 1] : off[i]; bi[k].range = 80;
+        bi[k].buffer = R.ring; bi[k].offset = off[i]; bi[k].range = 80;
         wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, 60, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL}; k++;
         if (e->p != bound) { vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, e->p); bound = e->p; }
         vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
@@ -487,7 +821,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, H.cap_pl, 0, (uint32_t)k, wr);
         vkCmdPushConstants(R.cmd, H.cap_pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, e->pc);
         if (e->indexed) vkCmdBindIndexBuffer(R.cmd, e->ib, e->iboff, e->it);
-        VkDeviceSize o = (VkDeviceSize)at * 16, size = (VkDeviceSize)e->count * e->inst * 16;
+        VkDeviceSize o = (VkDeviceSize)at * (RT_VF * 4), size = (VkDeviceSize)e->count * e->inst * (RT_VF * 4);
         rc_flush();                                /* (HL_VK_REC: the calls below are not the recorder's) */
         rt_BindXfb(R.cmd, 0, 1, &dst, &o, &size);
         rt_BeginXfb(R.cmd, 0, 0, NULL, NULL);
@@ -551,7 +885,7 @@ static void rt_blas_all(uint32_t tris) {
         memset(&ge[n], 0, sizeof ge[n]);
         ge[n].sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR; ge[n].geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR; ge[n].flags = i < 0 ? 0 : VK_GEOMETRY_OPAQUE_BIT_KHR;
         ge[n].geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR; ge[n].geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-        ge[n].geometry.triangles.vertexData.deviceAddress = q->vb.addr; ge[n].geometry.triangles.vertexStride = 16; ge[n].geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+        ge[n].geometry.triangles.vertexData.deviceAddress = q->vb.addr; ge[n].geometry.triangles.vertexStride = RT_VF * 4; ge[n].geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
         rt_as_fill(&b[n], &ge[n], 0);
         if (t > q->room) {
             uint32_t room = t + t / 2;
@@ -587,7 +921,7 @@ static void rt_tlas(void) {
     H.casters = 0; H.cast_tris = 0;
     for (int i = 0; i < 64 && g_rtl[i].t && n < RT_INST; i++) {
         RtLight *l = &g_rtl[i];
-        if (!l->geo.as || !l->geo.tris || l->alive < F.frame - 1 || !(rt_mode() & 2)) continue;
+        if (!l->geo.as || !l->geo.tris || l->alive < F.frame - 1 || !(rt_mode() & 18)) continue;
         memcpy(in[n].transform.matrix, H.cam.m, 48);      /* world to view: the first three rows */
         in[n].mask = 2; in[n].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in[n].accelerationStructureReference = l->geo.as_addr; n++;
         H.casters++; H.cast_tris += l->geo.tris;
@@ -628,7 +962,7 @@ static void rt_cast_flush(void) {
     pt_mark(1, 1, 0, 0x11d, 0, 0, 1);              /* HL_VK_PASSTIME: a kind of its own (0x11a the frame's structure, 0x11b the occlusion, 0x11c a light, 0x11d the casters) */
     for (int i = 0; i < 64 && g_rtl[i].t; i++) {
         RtLight *l = &g_rtl[i];
-        uint64_t need = ((uint64_t)l->verts + l->pend) * 16;
+        uint64_t need = ((uint64_t)l->verts + l->pend) * (RT_VF * 4);
         if (!l->pend || need <= l->geo.vb.size) continue;
         if (l->verts) { l->skip = 1; H.over++; continue; }      /* (a later go that does not fit: shortcut, left out until the map is drawn from its start again) */
         cmd_wait_all(); cmd_begin();
@@ -640,23 +974,26 @@ static void rt_cast_flush(void) {
     H.cast.n = 0; H.cast.verts = 0;
 }
 
-/* one pass (0 trace, 1 blur, 2 a light's shadow) into `out` of w x h; kn bytes of constants */
+static VkImageView g_rt_ta; static VkSampler g_rt_s1;      /* the bounce light's passes: what binding 2 (ta) reads, and binding 1's sampler; NULL: the occlusion's */
+/* one pass (0 trace, 1 blur, 2 a light's shadow, 3 .. 6 the bounce light) into `out` of w x h; kn bytes of constants */
 static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView gao, VkImageLayout gl, VkImageView gb, VkImageLayout gbl, VkImageView out, int ow, int oh, const float *k, uint32_t kn, const uint32_t *rect) {      /* rect: groups x, y, across, down (a light's shadow); NULL: all of it */
-    VkWriteDescriptorSet w[7];
-    VkImageView ta = H.img[RT_A].vt ? H.img[RT_A].all : out;      /* (a light's shadow before the first occlusion run: any image of ours) */
-    VkDescriptorImageInfo ii[5] = {{H.smp, dep, dl}, {H.smp, gao, gl}, {H.smp, ta, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL}, {H.smp, gb, gbl}};
+    VkWriteDescriptorSet w[8];
+    VkDescriptorBufferInfo li = {H.lb_n ? R.ring : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};      /* the lights (rt_gi's upload; none: any buffer, its count is not read as lights) */
+    VkImageView ta = g_rt_ta ? g_rt_ta : H.img[RT_A].vt ? H.img[RT_A].all : out;      /* (a light's shadow before the first occlusion run: any image of ours) */
+    VkDescriptorImageInfo ii[5] = {{H.smp, dep, dl}, {g_rt_s1 ? g_rt_s1 : H.smp, gao, gl}, {H.smp, ta, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL}, {H.smp, gb, gbl}};
     VkDescriptorBufferInfo bi = {H.geo.vb.buf, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSetAccelerationStructureKHR as = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     as.accelerationStructureCount = 1; as.pAccelerationStructures = &H.tlas;
     memset(w, 0, sizeof w);
-    for (uint32_t i = 0; i < 7; i++) {
+    for (uint32_t i = 0; i < 8; i++) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[i].dstBinding = i; w[i].descriptorCount = 1;
         w[i].descriptorType = i < 3 || i == 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : i == 3 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : i == 4 ? VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        if (i < 4) w[i].pImageInfo = &ii[i]; else if (i == 4) w[i].pNext = &as; else if (i == 5) w[i].pBufferInfo = &bi; else w[i].pImageInfo = &ii[4];
+        if (i < 4) w[i].pImageInfo = &ii[i]; else if (i == 4) w[i].pNext = &as; else if (i == 5) w[i].pBufferInfo = &bi; else if (i == 6) w[i].pImageInfo = &ii[4]; else w[i].pBufferInfo = &li;
     }
     if (p == 1) { ii[0] = ii[2]; ii[1] = ii[2]; }  /* the blur reads only `ta`: the other bindings still name an image */
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pipe[p]);
-    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 0, 7, w);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 0, 8, w);
+    if (p >= 3 && H.mset_cur) vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, H.pl, 1, 1, &H.mset_cur, 0, NULL);      /* the bounce light's passes: the materials' colours */
     vkCmdPushConstants(R.cmd, H.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, kn, k);
     if (rect) { rc_flush(); rt_DispatchBase(R.cmd, rect[0], rect[1], 0, rect[2], rect[3], 1); }
     else vkCmdDispatch(R.cmd, (uint32_t)(ow + 7) / 8, (uint32_t)(oh + 7) / 8, 1);
@@ -684,12 +1021,19 @@ static void rt_frame(void) {
     rt_cast_flush();                               /* the shadow maps' draws of this frame */
     pass_end(); cmd_begin();
     pt_mark(1, 1, 0, 0x11a, 0, 0, 1);      /* HL_VK_PASSTIME: a kind of its own, "format 0x11a" */
-    if (!H.none.vt) {                              /* 1 x 1 of 2.0: what a light's stage reads when its light has no ray-traced shadow */
+    if (!H.none.vt) {                              /* 1 x 1 of 2.0: what a light's stage reads when its light has no ray-traced shadow; 1 x 1 mid grey: a material without a texture */
         fsr_img(&H.none, VK_FORMAT_R16G16_SFLOAT, 1, 1, 1, 1);
+        fsr_img(&H.grey, VK_FORMAT_R16G16B16A16_SFLOAT, 1, 1, 1, 1);
         VkClearColorValue cv; cv.float32[0] = cv.float32[1] = 2.0f; cv.float32[2] = cv.float32[3] = 0.0f;
         VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
         vkCmdClearColorImage(R.cmd, H.none.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rg);
+        cv.float32[0] = cv.float32[1] = cv.float32[2] = 0.5f; cv.float32[3] = 1.0f;
+        vkCmdClearColorImage(R.cmd, H.grey.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rg);
+        fsr_img(&H.zero, VK_FORMAT_R16G16_SFLOAT, 1, 1, 1, 1);
+        cv.float32[0] = cv.float32[1] = 0.0f;
+        vkCmdClearColorImage(R.cmd, H.zero.vt->img, VK_IMAGE_LAYOUT_GENERAL, &cv, 1, &rg);
     }
+    H.nslot = 1;
     uint32_t verts = rt_capture(&H.main, H.geo.vb.buf, 0, ip);
     if (!verts && !H.geo.as) return;
     if (verts) H.built_verts = verts;
@@ -716,7 +1060,7 @@ static void rt_run(void) {
                    rt_env("HL_RT_RADIUS", 1.0f), rt_env("HL_RT_POWER", 1.0f), 0.0f, 0.0f};
     VkImageView dv = rt_view(H.depth, vd), av = rt_view(H.ao, va), gv = rt_view(H.gbuf, vg);
     vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(va, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);      /* last frame's reads of our images */
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);      /* last frame's reads of our images (the materials read the bounce light) */
     rt_dispatch(0, dv, vd->layout, av, va->layout, gv, vg->layout, H.img[RT_A].lvl[0], H.w, H.h, k, 64, NULL);
     rt_dispatch(1, dv, vd->layout, av, va->layout, gv, vg->layout, H.img[RT_B].lvl[0], H.w, H.h, k, 64, NULL);
     {   /* TEST ONLY: HL_RT_DUMP=<run>: that run's traced and blurred images (2 x half float a pixel) as rt_<name>_<w>x<h>.bin in HL_SHOT_DIR. One GPU wait. */
@@ -727,14 +1071,14 @@ static void rt_run(void) {
             VkBufferImageCopy c; memset(&c, 0, sizeof c);
             c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)H.w; c.imageExtent.height = (uint32_t)H.h; c.imageExtent.depth = 1;
             for (int i = 0; i < RT_N; i++) { db[i] = vbuf_new((uint64_t)H.w * H.h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &dm[i]); vkCmdCopyImageToBuffer(R.cmd, H.img[i].vt->img, VK_IMAGE_LAYOUT_GENERAL, db[i], 1, &c); }
-            VMem vm; VkBuffer vbh = vbuf_new((uint64_t)verts * 16 + 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &vm);      /* and the triangles, as rt_verts.bin */
-            VkBufferCopy bc = {0, 0, (uint64_t)verts * 16};
+            VMem vm; VkBuffer vbh = vbuf_new((uint64_t)verts * (RT_VF * 4) + 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &vm);      /* and the triangles, as rt_verts.bin */
+            VkBufferCopy bc = {0, 0, (uint64_t)verts * (RT_VF * 4)};
             if (verts) { vkCmdCopyBuffer(R.cmd, H.geo.vb.buf, vbh, 1, &bc); }
             fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
             cmd_wait_all();
             {   char path[MAX_PATH]; snprintf(path, sizeof path, "%s/rt_verts.bin", getenv("HL_SHOT_DIR") ? getenv("HL_SHOT_DIR") : ".");
                 FILE *f = fopen(path, "wb");
-                if (f) { fwrite(vm.map, 16, verts, f); fclose(f); }
+                if (f) { fwrite(vm.map, RT_VF * 4, verts, f); fclose(f); }
                 vkDestroyBuffer(V.device, vbh, NULL); vmem_free(vm); }
             for (int i = 0; i < RT_N; i++) {
                 char path[MAX_PATH]; snprintf(path, sizeof path, "%s/rt_%s_%dx%d.bin", getenv("HL_SHOT_DIR") ? getenv("HL_SHOT_DIR") : ".", i ? "blur" : "trace", H.w, H.h);
@@ -756,18 +1100,261 @@ static void rt_run(void) {
     if (H.runs++ == 0) printf("nvn_vk_rt: first occlusion run: %d draws, %u triangles, occlusion image %dx%d, projection %.3f %.3f, depth terms %.5f %.5f\n", H.main.n, verts / 3, H.w, H.h, (double)m[16], (double)m[21], (double)m[26], (double)m[27]);
 }
 
+/* a draw of the light pass: the light, read from its fragment stage's constants (c3). LM3's layouts, found by lining the
+ * blocks of a frame's light draws up against the places the shadow maps give, and from the stages' translated text:
+ *   a spot (208, 224, 272, 304 or 336 bytes): [4..6] place in view space, [8..10] direction (from the lit point towards the
+ *     light's back), [12] / [13] where the light fades in, [14] where the falloff starts, [15] its reach (the stage discards
+ *     beyond), [16] [17] [18] the cone's cosines (it discards outside [18]), [20..22] colour x strength. A stage that also
+ *     writes the specular light image (two colour targets) has that light's colour next ([24..26]). Then four projection
+ *     terms and a mat4 (the light's clip space from view space: the shadow map's, and the projected texture's). A stage with
+ *     a texture at unit 3 projects it (a pattern; without it such a light came out five to seven times too bright): the light's colour times that texture at (clip.xy / clip.w) x [19] x (0.5, -0.5) + 0.5.
+ *   a point (176 bytes, or 192 with two colour targets): [4..6] place, [8] / [9] fade in, [10] falloff start, [11] reach,
+ *     [12..14] colour x strength
+ *   a light with a 256 x 1 ramp texture at unit 3 (192 bytes, one colour target; a wall lamp): [4..6] place, [8..10] direction,
+ *     [12] / [13] fade in, [14] falloff start, [15] reach, [16..18] colour x strength; its strength is the ramp's red at
+ *     1 - the cosine of the angle to the direction ([3] = 1: the same on both sides).
+ * The falloff is the spot stage's; the point's and the ramp light's stages were not read through and are taken to share it.
+ * A light whose stage looks a shadow map up casts shadows, from that map's near plane on (the lamp's own shade is nearer); the
+ * others are the game's fill lights and cast none, here as there.
+ * [2] (an integer): bits 4..7 name a group of things the light is for (its stage compares them with the pre-pass's RGBA8UI);
+ *   0 in every light of the rooms looked at, so not read.
+ * The 2384-byte blocks (23 to 62 a frame, a box each, colours near 0) are not lights this can use yet: counted in nl_skip. */
+static void rt_light_note(VStage *fs) {
+    const Range *u = &R.ubo[1][0];
+    if (H.nl_frame != F.frame) { H.nl_frame = F.frame; H.nl = 0; H.nl_skip = 0; }
+    if (!(fs->cbufs >> 3 & 1) || !u->addr || H.nl == RT_LIGHTS) { H.nl_skip++; return; }
+    const float *q = (const float *)P(u->addr);
+    float *l = H.lamp[H.nl];
+    Tex *t3 = NULL, *sm = NULL;
+    for (int i = 0; i < fs->nsmp; i++) {
+        Tex *t = NULL; View view; SamplerParams sp;
+        if (fs->smp[i].unit >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) || !t || t->dead) continue;
+        if (fs->smp[i].shadow && t->b.format == 0x32) sm = t;
+        else if (fs->smp[i].unit == 3 && fs->smp[i].dim == DIM_2D) t3 = t;
+    }
+    int ramp = u->size == 192 && R.ncol == 1 && t3 && t3->b.height == 1, spot = u->size == 208 || u->size == 224 || u->size == 272 || u->size == 304 || u->size == 336;
+    memset(l, 0, RT_LF * 4);
+    if (ramp) {
+        memcpy(l, &q[4], 12); l[3] = q[15]; memcpy(&l[4], &q[8], 12); l[7] = q[14]; memcpy(&l[8], &q[16], 12); l[16] = q[12]; l[17] = q[13];
+        int sl = 0;                                /* its ramp, into the passes' textures (rt_mats_set); without a slot left it is a plain point */
+        for (int i = 1; i < H.nslot && !sl; i++) if (H.slot[i] == t3) sl = i;
+        if (!sl && H.nslot < RT_MATS) { H.slot[H.nslot] = t3; sl = H.nslot++; }
+        if (sl) { l[13] = 2.0f; l[18] = (float)sl; l[19] = q[3]; }
+    }
+    else if (u->size == 176 || u->size == 192) { memcpy(l, &q[4], 12); l[3] = q[11]; l[7] = q[10]; memcpy(&l[8], &q[12], 12); l[16] = q[8]; l[17] = q[9]; }
+    else if (spot) {
+        memcpy(l, &q[4], 12); l[3] = q[15]; memcpy(&l[4], &q[8], 12); l[7] = q[14]; memcpy(&l[8], &q[20], 12); l[11] = q[18]; l[12] = q[17]; l[13] = 1.0f; l[14] = q[16];
+        l[16] = q[12]; l[17] = q[13];
+        int mo = R.ncol == 2 ? 32 : 28;
+        if (t3 && t3->b.height > 1 && u->size >= (unsigned)(mo + 16) * 4) {      /* the texture it projects (a pattern: any format), into the passes' textures (rt_mats_set) */
+            int sl = 0;
+            for (int i = 1; i < H.nslot && !sl; i++) if (H.slot[i] == t3) sl = i;
+            if (!sl && H.nslot < RT_MATS) { H.slot[H.nslot] = t3; sl = H.nslot++; }
+            if (sl) { l[18] = (float)sl; l[19] = q[19]; memcpy(&l[24], &q[mo], 64); }
+        }
+    } else { H.nl_skip++; return; }
+    if (!(l[3] > 0.0f) || !(l[3] < 1e4f)) { H.nl_skip++; return; }
+    l[15] = -1.0f;                                 /* no shadow, unless its stage looks a shadow map up whose camera is known: then from that map's near plane */
+    RtLight *sl = sm ? rt_light_of(sm, 0) : NULL;
+    if (sl) {
+        double lvp[16], inv[16];
+        for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) lvp[r * 4 + c] = sl->vp[c * 4 + r];
+        fsr_inv4(lvp, inv);
+        l[15] = 0.3f;
+        if (fabs(inv[14]) > 1e-9 && fabs(inv[15]) > 1e-9) { double nr[3] = {inv[3] / inv[15] - inv[2] / inv[14], inv[7] / inv[15] - inv[6] / inv[14], inv[11] / inv[15] - inv[10] / inv[14]}; l[15] = (float)sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]); }
+    }
+    H.nl++;
+}
+
+/* a later draw samples the finished scene (H.scene, the materials' target) into another image: kept at half size for next
+ * frame's bounce light, with this frame's view-projection */
+static void rt_keep_scene(void) {
+    VTex *vs = vt_get(H.scene);
+    H.prev_frame = -1;
+    if (!vs || !fmt_supported(vs->fmt, VK_FORMAT_FEATURE_BLIT_SRC_BIT)) return;
+    pass_end(); cmd_begin();
+    int w = vs->w / 2, h = vs->h / 2;
+    if (!H.prev.vt || w != H.gw || h != H.gh) {
+        if (H.prev.vt) { vt_garbage(H.prev.vt); for (int i = 0; i < 4; i++) vt_garbage(H.gi[i].vt); for (int i = 0; i < 3; i++) vt_garbage(H.rf[i].vt); }
+        H.prev_levels = 1; while ((w >> H.prev_levels) || (h >> H.prev_levels)) H.prev_levels++;
+        fsr_img(&H.prev, VK_FORMAT_R16G16B16A16_SFLOAT, w, h, H.prev_levels, 1);      /* every level: the rays read the fourth (a small bright thing is spread out: two rays a pixel find it evenly); the last is the picture's average */
+        for (int i = 0; i < 4; i++) fsr_img(&H.gi[i], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, 1, 1);
+        for (int i = 0; i < 3; i++) fsr_img(&H.rf[i], VK_FORMAT_R16G16B16A16_SFLOAT, w, h, 1, 1);      /* the reflections: traced, two histories */
+        H.gw = w; H.gh = h; H.gi_last = -2;
+    }
+    vt_layout(vs, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = vs->w; b.srcOffsets[1].y = vs->h; b.dstOffsets[1].x = w; b.dstOffsets[1].y = h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, vs->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, H.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    for (int l = 1; l < H.prev_levels; l++) {
+        fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+        b.srcSubresource.mipLevel = (uint32_t)l - 1; b.dstSubresource.mipLevel = (uint32_t)l;
+        b.srcOffsets[1].x = w >> (l - 1) ? w >> (l - 1) : 1; b.srcOffsets[1].y = h >> (l - 1) ? h >> (l - 1) : 1; b.dstOffsets[1].x = w >> l ? w >> l : 1; b.dstOffsets[1].y = h >> l ? h >> l : 1;
+        vkCmdBlitImage(R.cmd, H.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, H.prev.vt->img, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    }
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    memcpy(H.pvp, &H.cam.m[32], sizeof H.pvp);
+    H.prev_frame = F.frame;
+}
+/* the bounce light, added to the game's diffuse light image before the first material draw (fs: that draw's stage, which
+ * samples the light images at units 0 and 1) */
+static void rt_gi(VStage *fs) {
+    if (H.built != F.frame || H.prev_frame != F.frame - 1 || !H.prev.vt) return;
+    Tex *lt = NULL; View view; SamplerParams sp;
+    unsigned un = (unsigned)rt_env("HL_RT_GI_UNIT", 0.0f);
+    (void)fs;
+    if (un >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][un], &lt, &view, &sp) & 1) || !lt || lt->dead || lt->b.format != 0x3f || lt->b.width != H.depth->b.width) return;
+    VTex *vl = vt_get(lt), *vd = vt_get(H.depth), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
+    if (!vl || !vd || !vg || vl->w / 2 != H.gw || vl->h / 2 != H.gh || !fmt_supported(vl->fmt, VK_FORMAT_FEATURE_BLIT_DST_BIT)) return;
+    const float *m = H.cam.m;
+    pass_end(); cmd_begin();
+    rt_mats_set();                                 /* this frame's textures: the captured draws' colours and what the lights project */
+    {   float hdr[4] = {H.nl_frame == F.frame ? (float)H.nl : 0.0f, (rt_mode() & 16) ? rt_env("HL_RT_PT_ENV", 0.12f) * (1.0f - (rt_bake() < 1.0f ? rt_bake() : 1.0f)) : 0.0f, 0, 0};      /* this frame's lights, for the passes */
+        static float up[4 + RT_LIGHTS * RT_LF];
+        memcpy(up, hdr, 16); memcpy(up + 4, H.lamp, sizeof H.lamp);
+        { int only = (int)rt_env("HL_RT_LIGHT_ONLY", -1.0f); if (only >= 0 && only < H.nl) { up[0] = 1.0f; memcpy(up + 4, H.lamp[only], RT_LF * 4); } }      /* TEST: one light of the list alone */
+        H.lb_n = RT_LIGHTS; H.lb_off = ring_raw(up, sizeof up);
+        cmd_begin(); }
+    pt_mark(1, 1, 0, 0x11e, 0, 0, 1);
+    if (!H.gic.vt || vl->w != H.cw || vl->h != H.ch) {
+        if (H.gic.vt) { vt_garbage(H.gic.vt); for (int i = 0; i < 3; i++) vt_garbage(H.pt[i].vt); }
+        fsr_img(&H.gic, VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1); H.cw = vl->w; H.ch = vl->h;
+        for (int i = 0; i < 3; i++) fsr_img(&H.pt[i], VK_FORMAT_R16G16B16A16_SFLOAT, vl->w, vl->h, 1, 1);      /* the path tracer's direct light: traced, two histories */
+    }
+    int reset = H.gi_last != F.frame - 1, pt = (rt_mode() & 16) && H.nl_frame == F.frame;      /* path tracing: only with this frame's lamps read */
+    if (pt != H.pt_was) { reset = 1; H.pt_was = pt; }
+    H.gi_last = F.frame;
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("HL_RT_DEBUG", 0.0f), (float)H.gw, (float)H.gh, rt_env("HL_RT_GI_RAYS", 2.0f), rt_env("HL_RT_GI_HIDDEN", 1.0f),
+                   pt ? rt_env("HL_RT_PT_DIST", 80.0f) : rt_env("HL_RT_GI_DIST", 8.0f), pt ? rt_env("HL_RT_PT_BOUNCES", 3.0f) : 1.0f, rt_env("HL_RT_GI_CLAMP", 8.0f), reset ? 1.0f : rt_env("HL_RT_GI_BLEND", 0.05f)};
+    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double v = 0; for (int i = 0; i < 4; i++) v += (double)H.pvp[r * 4 + i] * m[48 + i * 4 + c]; k[16 + c * 4 + r] = (float)v; }      /* last frame's clip from this frame's view, column major */
+    VkImageView dv = rt_view(H.depth, vd), gv = rt_view(H.gbuf, vg), lv = rt_view(lt, vl);
+    vt_layout(vd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vg, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(vl, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);      /* last frame's reads of our images (the materials read the bounce light) */
+    int cur = 1 + (int)(F.frame & 1), old = 3 - cur;
+    g_rt_s1 = H.lin;
+    rt_dispatch(3, dv, vd->layout, H.prev.all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.gi[0].lvl[0], H.gw, H.gh, k, 128, NULL);
+    {   /* TEST ONLY: HL_RT_GIDUMP=<run>: that run's traced image (4 x half float a pixel) as rt_gi_<w>x<h>.bin in HL_SHOT_DIR; with HL_RT_DEBUG=7 it is the colour the eye's ray finds. One GPU wait. */
+        static LONG64 at = -2;
+        if (at == -2) at = getenv("HL_RT_GIDUMP") ? atoll(getenv("HL_RT_GIDUMP")) : -1;
+        if (at >= 0 && H.gi_runs >= at) {
+            VMem dm; VkBuffer db = vbuf_new((uint64_t)H.gw * H.gh * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &dm);
+            VkBufferImageCopy c; memset(&c, 0, sizeof c);
+            c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)H.gw; c.imageExtent.height = (uint32_t)H.gh; c.imageExtent.depth = 1;
+            vkCmdCopyImageToBuffer(R.cmd, H.gi[0].vt->img, VK_IMAGE_LAYOUT_GENERAL, db, 1, &c);
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+            cmd_wait_all();
+            char path[MAX_PATH]; snprintf(path, sizeof path, "%s/rt_gi_%dx%d.bin", getenv("HL_SHOT_DIR") ? getenv("HL_SHOT_DIR") : ".", H.gw, H.gh);
+            FILE *f = fopen(path, "wb");
+            if (f) { fwrite(dm.map, 8, (size_t)H.gw * H.gh, f); fclose(f); }
+            vkDestroyBuffer(V.device, db, NULL); vmem_free(dm);
+            printf("nvn_vk_rt: TEST: bounce light run %lld dumped (%dx%d); %d colour textures in %d slots, %d ready\n", (long long)H.gi_runs, H.gw, H.gh, H.nslot - 1, RT_MATS, H.mats_known);
+            at = -1; cmd_begin();
+        }
+    }
+    g_rt_ta = H.gi[0].all;
+    rt_dispatch(4, dv, vd->layout, H.gi[old].all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.gi[cur].lvl[0], H.gw, H.gh, k, 128, NULL);
+    g_rt_s1 = VK_NULL_HANDLE; g_rt_ta = H.gi[cur].all;
+    rt_dispatch(5, dv, vd->layout, dv, vd->layout, gv, vg->layout, H.gi[3].lvl[0], H.gw, H.gh, k, 128, NULL);
+    k[8] = (float)vl->w; k[9] = (float)vl->h; k[13] = rt_env("HL_RT_GI_STRENGTH", 1.0f);
+    VkImageView base = lv; VkImageLayout basel = vl->layout;      /* what the bounce light is added to: the game's light image, or the path tracer's direct light */
+    if (pt) {
+        float blend = k[15];
+        k[12] = rt_env("HL_RT_PT_SOFT", 0.03f); k[15] = reset ? 1.0f : rt_env("HL_RT_PT_BLEND", 0.3f);
+        g_rt_ta = VK_NULL_HANDLE;
+        rt_dispatch(8, dv, vd->layout, dv, vd->layout, gv, vg->layout, H.pt[0].lvl[0], vl->w, vl->h, k, 128, NULL);
+        g_rt_ta = H.pt[0].all; g_rt_s1 = H.lin;
+        rt_dispatch(4, dv, vd->layout, H.pt[old].all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.pt[cur].lvl[0], vl->w, vl->h, k, 128, NULL);
+        g_rt_s1 = VK_NULL_HANDLE; k[15] = blend;
+        base = H.pt[cur].all; basel = VK_IMAGE_LAYOUT_GENERAL; H.pt_runs++;
+        H.pt_frame = F.frame; H.pt_view = base; H.pt_lt = lt;
+    }
+    g_rt_ta = H.gi[3].all;
+    rt_dispatch(6, dv, vd->layout, base, basel, gv, vg->layout, H.gic.lvl[0], vl->w, vl->h, k, 128, NULL);
+    g_rt_ta = VK_NULL_HANDLE;
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);      /* the materials read the bounce light; the blit below reads the sum */
+    {   /* TEST ONLY: HL_RT_LBDUMP=<run>: the game's diffuse light image (packed B10G11R11, 4 bytes a pixel) and what goes in its place (4 x half float) as rt_lb_game / rt_lb_ours_<w>x<h>.bin in HL_SHOT_DIR.
+           With HL_RT_DEBUG=8 the second is the lamps' light as worked out here: the two side by side say which light is read wrong. One GPU wait. */
+        static LONG64 at = -2;
+        if (at == -2) at = getenv("HL_RT_LBDUMP") ? atoll(getenv("HL_RT_LBDUMP")) : -1;
+        if (at >= 0 && H.gi_runs >= at && vl->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32) {
+            VMem dm[2]; VkBuffer db[2];
+            VkBufferImageCopy c; memset(&c, 0, sizeof c);
+            c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = (uint32_t)vl->w; c.imageExtent.height = (uint32_t)vl->h; c.imageExtent.depth = 1;
+            db[0] = vbuf_new((uint64_t)vl->w * vl->h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &dm[0]); db[1] = vbuf_new((uint64_t)vl->w * vl->h * 8, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &dm[1]);
+            vt_layout(vl, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            vkCmdCopyImageToBuffer(R.cmd, vl->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, db[0], 1, &c);
+            vkCmdCopyImageToBuffer(R.cmd, H.gic.vt->img, VK_IMAGE_LAYOUT_GENERAL, db[1], 1, &c);
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+            cmd_wait_all();
+            for (int i = 0; i < 2; i++) {
+                char path[MAX_PATH]; snprintf(path, sizeof path, "%s/rt_lb_%s_%dx%d.bin", getenv("HL_SHOT_DIR") ? getenv("HL_SHOT_DIR") : ".", i ? "ours" : "game", vl->w, vl->h);
+                FILE *f = fopen(path, "wb");
+                if (f) { fwrite(dm[i].map, i ? 8 : 4, (size_t)vl->w * vl->h, f); fclose(f); }
+                vkDestroyBuffer(V.device, db[i], NULL); vmem_free(dm[i]);
+            }
+            printf("nvn_vk_rt: TEST: light images of bounce light run %lld dumped (%dx%d), %d lights\n", (long long)H.gi_runs, vl->w, vl->h, H.nl);
+            for (int i = 0; i < H.nl; i++) printf("nvn_vk_rt: TEST: light %d: place %.2f %.2f %.2f reach %.2f start %.2f colour %.3f %.3f %.3f cone %.9g %.9g %.9g kind %g shadow from %.2f fade in %.2f %.2f texture slot %g\n", i,
+                                                  H.lamp[i][0], H.lamp[i][1], H.lamp[i][2], H.lamp[i][3], H.lamp[i][7], H.lamp[i][8], H.lamp[i][9], H.lamp[i][10], H.lamp[i][14], H.lamp[i][12], H.lamp[i][11], H.lamp[i][13], H.lamp[i][15], H.lamp[i][16], H.lamp[i][17], H.lamp[i][18]);
+            for (int i = 0; i < H.nl; i++) if (H.lamp[i][18] > 0.5f) { Tex *t = H.slot[(int)H.lamp[i][18]]; VTex *vt = t && !t->dead ? t->vk : NULL;
+                printf("nvn_vk_rt: TEST: light %d projects format 0x%x %dx%d target %d, image %s layout %d samples %d, scale %.3f, matrix", i, t->b.format, t->b.width, t->b.height, t->b.target, vt ? "made" : "NOT MADE", vt ? (int)vt->layout : -1, vt ? vt->samples : 0, H.lamp[i][19]);
+                for (int k = 24; k < 40; k++) printf(" %.3f", H.lamp[i][k]); printf("\n"); }
+            at = -1; cmd_begin();
+        }
+    }
+    vt_layout(vl, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = b.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = b.dstSubresource.layerCount = 1;
+    b.srcOffsets[1].x = b.dstOffsets[1].x = vl->w; b.srcOffsets[1].y = b.dstOffsets[1].y = vl->h; b.srcOffsets[1].z = b.dstOffsets[1].z = 1;
+    vkCmdBlitImage(R.cmd, H.gic.vt->img, VK_IMAGE_LAYOUT_GENERAL, vl->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    {   /* the reflections, into the specular light image (unit 1 of the material draws), with the same lights, colours and last frame's scene.
+           shortcut: they run only with the bounce light (its uploads and images); a pass of their own when one is wanted without the other */
+        Tex *st = NULL; VTex *vsp;
+        if ((rt_mode() & 8) && un == 0 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][1], &st, &view, &sp) & 1) && st && !st->dead && st != lt && st->b.format == 0x3f && st->b.width == lt->b.width && st->b.height == lt->b.height &&
+            (vsp = vt_get(st)) != NULL && vsp->w == vl->w && vsp->h == vl->h && vsp->fmt == vl->fmt) {
+            k[8] = (float)H.gw; k[9] = (float)H.gh; k[10] = rt_env("HL_RT_REFL_SPREAD", 0.03f); k[12] = rt_env("HL_RT_REFL_DIST", 30.0f); k[13] = rt_env("HL_RT_REFL_STRENGTH", 2.0f);
+            k[15] = reset ? 1.0f : rt_env("HL_RT_REFL_BLEND", 0.15f);
+            VkImageView sv = rt_view(st, vsp);
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);      /* the blit above read the image the sum goes into */
+            vt_layout(vsp, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            g_rt_s1 = H.lin;
+            rt_dispatch(7, dv, vd->layout, H.prev.all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.rf[0].lvl[0], H.gw, H.gh, k, 128, NULL);
+            g_rt_ta = H.rf[0].all;
+            rt_dispatch(4, dv, vd->layout, H.rf[old].all, VK_IMAGE_LAYOUT_GENERAL, gv, vg->layout, H.rf[cur].lvl[0], H.gw, H.gh, k, 128, NULL);
+            g_rt_s1 = VK_NULL_HANDLE; g_rt_ta = H.rf[cur].all;
+            k[7] = k[7] == 6.0f || k[7] == 8.0f ? 0.0f : k[7];      /* (the bounce light's own test views) */
+            k[8] = (float)vsp->w; k[9] = (float)vsp->h;
+            rt_dispatch(6, dv, vd->layout, sv, vsp->layout, gv, vg->layout, H.gic.lvl[0], vsp->w, vsp->h, k, 128, NULL);
+            g_rt_ta = VK_NULL_HANDLE;
+            vt_layout(vsp, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            vkCmdBlitImage(R.cmd, H.gic.vt->img, VK_IMAGE_LAYOUT_GENERAL, vsp->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+            fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+            H.rf_runs++;
+        }
+    }
+    H.lb_n = 0;
+    if (H.gi_runs++ % 600 == 0) printf("nvn_vk_rt: reflections: %lld runs so far (HL_RT_REFL); path-traced direct light: %lld runs (HL_RT_PT), %d lamps this frame, %d light draws not read\n", (long long)H.rf_runs, (long long)H.pt_runs, H.nl_frame == F.frame ? H.nl : 0, H.nl_skip);
+    if (H.gi_runs % 600 == 1) printf("nvn_vk_rt: bounce light run %lld: %dx%d traced, added to the light image at unit %u (%dx%d); lights read this frame %d, light draws not read %d; colour textures %d\n", (long long)H.gi_runs, H.gw, H.gh, un, vl->w, vl->h, H.nl_frame == F.frame ? H.nl : 0, H.nl_skip, H.mats_known);
+}
+
 /* before a shadowed light's draw (its stage is the rt_shadow_text one): that light's shadow, traced into H.mask */
-static void rt_light(VStage *fs) {
+/* a shadowed light's draw: its shadow map's light; its casters, and those of the map it is a copy of, stay in the top level */
+static RtLight *rt_light_keep(VStage *fs) {
     Tex *sm = NULL;
     for (int i = 0; i < fs->nsmp && !sm; i++) {
         Tex *t = NULL; View view; SamplerParams sp;
         if (fs->smp[i].shadow && fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && !t->dead && t->b.format == 0x32) sm = t;
     }
-    RtLight *l = sm ? rt_light_of(sm, 0) : NULL;
+    RtLight *l = sm ? rt_light_of(sm, 0) : NULL, *sl = l && l->src ? rt_light_of(l->src, 0) : NULL;
+    if (l) l->alive = F.frame;
+    if (sl) sl->alive = F.frame;
+    return l;
+}
+static void rt_light(VStage *fs) {
+    RtLight *l = rt_light_keep(fs);
     VTex *vc = vt_get(R.col[0].tex), *vd = vt_get(H.depth), *vg = H.gbuf && !H.gbuf->dead ? vt_get(H.gbuf) : NULL;
     if (!l || !vc || !vd || !vg) { H.nolight++; return; }
-    l->alive = F.frame;                            /* its casters, and those of the map it is a copy of, stay in the top level */
-    { RtLight *sl = l->src ? rt_light_of(l->src, 0) : NULL; if (sl) sl->alive = F.frame; }
     double lvp[16], inv[16];
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) lvp[r * 4 + c] = l->vp[c * 4 + r];      /* the game's matrices are for row vectors */
     fsr_inv4(lvp, inv);
@@ -823,7 +1410,7 @@ static void rt_light(VStage *fs) {
  *  - the game's occlusion pass names its image; the first draw into the scene that samples it runs rt_run.
  * potential: a draw the GPU may cull (only the bindings are set). */
 static void rt_draw(VStage *fs, int potential) {
-    g_rt_mask_view = VK_NULL_HANDLE;
+    g_rt_mask_view = VK_NULL_HANDLE; g_rt_u0_view = VK_NULL_HANDLE; H.mat_pending = NULL;
     if (!rt_on()) return;
     Tex *c = R.ncol >= 1 ? R.col[0].tex : NULL;
     int shadow_map = !R.ncol && R.depth.tex && R.depth.tex->b.format == 0x32;
@@ -846,8 +1433,9 @@ static void rt_draw(VStage *fs, int potential) {
         }
         return;
     }
-    int patched = H.none.vt && R.prog[1] && R.prog[1]->st[1].rtsh;
+    int kind = H.none.vt && R.prog[1] ? R.prog[1]->st[1].rtsh : 0, patched = kind == 1;
     if (patched) { g_rt_mask_view = H.none.all; g_rt_mask_smp = H.lin; }      /* whatever follows, unit 31 names an image */
+    if (kind >= 2) { g_rt_mask_view = H.zero.all; g_rt_mask_smp = H.lin; }    /* a material's stage: the game's ambient light as it is, unless the bounce light ran (below) */
     if (potential || H.frame != F.frame || !H.depth || H.depth->dead) return;
     if (H.tried != F.frame && fsr_reads_vt(fs, H.depth, H.depth->vk)) { H.tried = F.frame; rt_frame(); }
     if (R.ncol == 1 && !R.depth.tex && c->b.format == 0x1 && c->b.width * 2 == H.depth->b.width && H.ao_frame != F.frame) {      /* R8 at half the scene's size, reading the pre-pass's R32UI */
@@ -857,23 +1445,62 @@ static void rt_draw(VStage *fs, int potential) {
         }
         return;
     }
-    if (c && c->b.format == 0x3f && R.depth.tex == H.depth && H.built == F.frame && (rt_mode() & 2)) {      /* a light: R11G11B10F with the scene's depth */
+    if (c && c->b.format == 0x3f && R.depth.tex == H.depth && H.ao_frame != F.frame && (rt_mode() & 4) && R.blend_on && H.gbuf && !H.gbuf->dead && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) rt_light_note(fs);      /* a light's draw: before the game's occlusion pass, added to the light images, reading the pre-pass's normals */
+    if (c && c->b.format == 0x3f && R.depth.tex == H.depth && H.built == F.frame && (rt_mode() & 18)) {      /* a light: R11G11B10F with the scene's depth */
         int sh = 0;
         for (int i = 0; i < fs->nsmp; i++) sh |= fs->smp[i].shadow;
+        if (rt_mode() & 16) { if (sh && H.ao_frame != F.frame && H.gbuf && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) rt_light_keep(fs); sh = 0; }      /* path tracing: the lamps' rays want its casters; its own draw is replaced */
         if (sh && patched) { rt_light(fs); return; }
         if (sh && H.none.vt && H.gbuf && fsr_reads_vt(fs, H.gbuf, H.gbuf->vk)) { R.prog[1]->st[1].rtsh = 1;      /* (a light reads the pre-pass's normals; a material with a shadow map of its own does not) */ R.prog[1]->st[1].vk = NULL; H.marked++; return; }
     }
-    if (H.ran == F.frame || H.ao_frame != F.frame || R.depth.tex != H.depth || !H.ao || H.ao->dead || !H.ao->vk || !(rt_mode() & 1)) return;
-    if (fsr_reads_vt(fs, H.ao, H.ao->vk)) rt_run();
+    if (H.ao_frame == F.frame && R.ncol == 1 && c && c->b.format == 0x3f && R.depth.tex == H.depth && (rt_mode() & 4)) {      /* a material draw (after the game's occlusion pass): LM3's colour texture is unit 3 */
+        if (!kind && H.none.vt && (fs->in_attr >> 12 & 1)) { R.prog[1]->st[1].rtsh = 2; R.prog[1]->st[1].vk = NULL; H.marked++; }      /* its next translation scales the ambient light (rt_shadow_text) */
+        else if (!kind && H.none.vt) for (int i = 0; i < fs->nsmp; i++) {      /* a lightmap: LM3's are BC6H (0x40), 2048 x 2048 */
+            Tex *t = NULL; View view; SamplerParams sp;
+            if (fs->smp[i].unit < 31 && !fs->smp[i].shadow && fs->smp[i].dim == DIM_2D && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && !t->dead && t->b.format == 0x40 && t->b.width >= 1024)
+                { R.prog[1]->st[1].rtsh = 0x40 + fs->smp[i].unit; R.prog[1]->st[1].vk = NULL; H.marked++; break; }
+        }
+        for (int i = 0; i < fs->nsmp; i++) {
+            Tex *t = NULL; View view; SamplerParams sp;
+            if (fs->smp[i].unit != 3 || fs->smp[i].shadow || fs->smp[i].dim != DIM_2D) continue;
+            if ((nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][3], &t, &view, &sp) & 1) && t && !t->dead) {
+                int f = t->b.format;               /* a colour: an sRGB format (a normal map or a mask at unit 3 is another kind of material) */
+                if (f == 0x37 || f == 0x38 || (f >= 0x45 && f <= 0x48) || f == 0x4e || (f >= 0x87 && f <= 0x94) || f == 0x9b || f == 0x9c) H.mat_pending = t;
+            }
+            break;
+        }
+    }
+    if (H.ran != F.frame && H.ao_frame == F.frame && R.depth.tex == H.depth && H.ao && !H.ao->dead && H.ao->vk && c && fsr_reads_vt(fs, H.ao, H.ao->vk)) {      /* the first material draw */
+        H.ran = F.frame; H.scene = c; H.scene_frame = F.frame;
+        if (rt_mode() & 1) rt_run();
+        if (rt_mode() & 4) rt_gi(fs);
+    }
+    /* Path tracing, a material whose light is baked (LM3: no light probes, so no input 12: a lightmap or vertex light, with the room's bounced
+       light in it): it reads the lamps' traced light alone at unit 0. The bounce light is for what the bake does not cover.
+       shortcut: by the missing input, not by a lightmap found; a material with neither loses the bounce light (never brighter than the game). */
+    if (!kind && H.pt_frame == F.frame && c == H.scene && H.ao_frame == F.frame && !(fs->in_attr >> 12 & 1) && (rt_mode() & 16) && rt_env("HL_RT_PT_BAKED", 1.0f) != 0.0f)
+        for (int i = 0; i < fs->nsmp; i++) if (fs->smp[i].unit == 0 && !fs->smp[i].shadow && fs->smp[i].dim == DIM_2D) {
+            Tex *t = NULL; View view; SamplerParams sp;
+            if ((nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][0], &t, &view, &sp) & 1) && t == H.pt_lt) { g_rt_u0_view = H.pt_view; g_rt_mask_smp = H.smp; }
+            break;
+        }
+    if (kind >= 2 && H.gi_last == F.frame && c == H.scene && (rt_mode() & 4) && !((int)rt_env("HL_RT_DEBUG", 0.0f) == 2)) g_rt_mask_view = H.gi[3].all;      /* the bounce light is in the light image: the ambient light gives way to it (the scene's own draws only: the image is the scene's size) */
+    if (H.ran == F.frame && H.scene_frame == F.frame && c == H.scene) return;
+    if ((rt_mode() & 4) && H.scene_frame == F.frame && H.prev_frame != F.frame && H.keep_tried != F.frame && c && !c->dead && c->vk && !H.scene->dead && H.scene->vk && c->vk != H.scene->vk &&
+        fsr_reads_vt(fs, H.scene, H.scene->vk)) { H.keep_tried = F.frame; rt_keep_scene(); }
 }
 
 static void rt_present(void) {                     /* a frame ends (before fsr_present counts it) */
     H.lights = H.lights_frame; H.lights_frame = 0;
     if (rt_on()) {                                 /* F6: the next of both, occlusion only, shadows only, off */
-        static const char *const name[4] = {" - ray tracing OFF", " - ray tracing: occlusion", " - ray tracing: shadows", " - ray tracing: occlusion + shadows"};
+        static char name[96];
         rt_mode();
-        if (InterlockedExchange(&pcmenu_rt_key, 0)) { g_rt_mode = g_rt_mode == 3 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 0 : 3; printf("nvn_vk_rt: F6 at frame %lld:%s\n", (long long)F.frame, name[g_rt_mode] + 2); fflush(stdout); }
-        display_title_note = name[g_rt_mode];
+        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;      /* path tracing, the four effects on the game's lighting, occlusion, shadows, bounce light, that + reflections, off */
+        else if (name[0]) goto named;
+        if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
+        else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
+        printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
+        named: display_title_note = name;
     }
     if (rt_on() && H.ok == 1 && F.frame % 600 == 599) {
         printf("nvn_vk_rt: shadows: %d lights traced last frame, %d light stages take the mask, %d light draws without a known light in the window; casters: %d shadow maps' in the top level, %u triangles\n", H.lights, H.marked, H.nolight, H.casters, H.cast_tris); H.nolight = 0;
@@ -891,10 +1518,11 @@ static void rt_shutdown(void) {                    /* the GPU is idle (its image
     for (int i = 0; i < 64; i++) { if (g_rtl[i].geo.as) rt_DestroyAs(V.device, g_rtl[i].geo.as, NULL); rt_buf_free(&g_rtl[i].geo.vb); rt_buf_free(&g_rtl[i].geo.as_buf); }
     memset(g_rtl, 0, sizeof g_rtl);
     rt_buf_free(&H.geo.vb); rt_buf_free(&H.geo.as_buf); rt_buf_free(&H.tlas_buf); rt_buf_free(&H.scratch); rt_buf_free(&H.inst);
-    for (int p = 0; p < 3; p++) vkDestroyPipeline(V.device, H.pipe[p], NULL);
+    for (int p = 0; p < RT_PIPES; p++) vkDestroyPipeline(V.device, H.pipe[p], NULL);
     vkDestroyPipelineLayout(V.device, H.pl, NULL); vkDestroyPipelineLayout(V.device, H.cap_pl, NULL);
     vkDestroyDescriptorSetLayout(V.device, H.dl, NULL); vkDestroyDescriptorSetLayout(V.device, H.cap_dl, NULL);
-    vkDestroySampler(V.device, H.smp, NULL); vkDestroySampler(V.device, H.lin, NULL);
+    vkDestroySampler(V.device, H.smp, NULL); vkDestroySampler(V.device, H.lin, NULL); vkDestroySampler(V.device, H.rep, NULL);
+    vkDestroyDescriptorPool(V.device, H.mpool, NULL); vkDestroyDescriptorSetLayout(V.device, H.mdl, NULL);
     free(H.main.d); free(H.cast.d);
     memset(&H, 0, sizeof H);
 }
