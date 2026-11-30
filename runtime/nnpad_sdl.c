@@ -795,7 +795,7 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
  * counts without factory bias subtraction (which Steam Input normally handles), so closing Steam on Steam Deck exposes
  * a steady static bias (~1-5 deg/s) that drifts the camera even while the Deck sits motionless on a desk. Estimate the
  * resting offset whenever accel (~1 G) and gyro stay steady within tight bounds for GYRO_CAL_WINDOW_MS. */
-#define GYRO_CAL_MAX_RAD    0.35f                 /* ~20 deg/s: max plausible static MEMS zero-rate offset */
+#define GYRO_CAL_MAX_RAD    1.0f                  /* ~57 deg/s: a reporter's Deck rests at 31 deg/s on two axes (#108), so 20 deg/s never calibrated; stillness is the variance bounds' job */
 #define GYRO_CAL_VAR_RAD    0.04f                 /* ~2.3 deg/s: max gyro deviation from window reference while still */
 #define GYRO_CAL_ACC_VAR    0.50f                 /* ~0.05 G: max accel deviation from window reference while still */
 #define GYRO_CAL_WINDOW_MS  500                   /* continuous stillness required before updating bias */
@@ -1018,11 +1018,28 @@ int nnpad_init(void) {
     cfg_load(1);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
-    {   const char *ign = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
-        static char keep[8192];
-        if (ign && deck_unhide(ign, keep, sizeof keep)) {
-            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, keep, SDL_HINT_OVERRIDE);
-            say("nn::pad: Steam hides the physical Steam Deck (SDL_GAMECONTROLLER_IGNORE_DEVICES): using it anyway for gyro and rumble\n");
+    {   /* the joystick ignore list, hidapi's own, and the allow list (anything not on it is ignored) */
+        const char *ign = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES"), *hid = getenv("SDL_HIDAPI_IGNORE_DEVICES");
+        const char *exc = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+        static char keep[8192], keep_hid[8192], allow[8192];
+        int a = ign && deck_unhide(ign, keep, sizeof keep), b = hid && deck_unhide(hid, keep_hid, sizeof keep_hid), c = 0;
+        if (a) SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, keep, SDL_HINT_OVERRIDE);
+        if (b) SDL_SetHintWithPriority(SDL_HINT_HIDAPI_IGNORE_DEVICES, keep_hid, SDL_HINT_OVERRIDE);
+        if (exc && exc[0] && exc[0] != '@' && !deck_unhide(exc, allow, sizeof allow) && strlen(exc) + 15 < sizeof allow) {
+            snprintf(allow, sizeof allow, "%s,0x28de/0x1205", exc);
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, allow, SDL_HINT_OVERRIDE);
+            c = 1;
+        }
+        if (ign || hid || exc) {                           /* Steam started the game: say what it set, for reports */
+            const char *h1 = getenv("SDL_JOYSTICK_HIDAPI"), *h2 = getenv("SDL_JOYSTICK_HIDAPI_STEAMDECK");
+            int n = 0;
+            SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
+            for (SDL_hid_device_info *i = list; i; i = i->next) n++;
+            SDL_hid_free_enumeration(list);
+            say("nn::pad: Steam's SDL device lists: physical Steam Deck %s (ignore %s, hidapi ignore %s, allow list %s; SDL_JOYSTICK_HIDAPI=%s SDL_JOYSTICK_HIDAPI_STEAMDECK=%s); %d Steam Deck HID interfaces readable\n",
+                a || b || c ? "was hidden: using it anyway for gyro and rumble" : "not listed",
+                !ign ? "unset" : a ? "had it" : "without it", !hid ? "unset" : b ? "had it" : "without it", !exc || !exc[0] ? "unset" : c ? "lacked it" : "has it",
+                h1 ? h1 : "unset", h2 ? h2 : "unset", n);
         }
     }
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
@@ -1952,7 +1969,7 @@ int nnpad_selftest(const NnHidHooks *h) {
              * real rotation on top is preserved and intentional fast rotation never corrupts the learned bias. */
             {
                 float rest_a[3] = {0, SDL_STANDARD_GRAVITY, 0};
-                float bias_g[3] = {0.06f, -0.05f, 0.03f};
+                float bias_g[3] = {0.54f, -0.54f, 0.01f};       /* 30.8 / -31.0 / 0.6 deg/s: the resting rates on a reporter's Deck (#108) */
                 lock();
                 if (sd) { gyro_cal_reset(sd); sd->gyro_cal_done = 0; memset(sd->gyro_bias, 0, sizeof sd->gyro_bias); }
                 unlock();
