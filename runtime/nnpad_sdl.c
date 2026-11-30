@@ -962,7 +962,19 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         if (d->motion_live) {
             if (d->sensor_retries && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS)
                 d->sensor_retries = 0;
-            if ((!is_switch_pad(d->gtype) && !is_steam_deck_pad(d)) || !d->sensor_rx_ms || now < d->sensor_rx_ms || now - d->sensor_rx_ms < IMU_STALE_MS)
+            if (is_steam_deck_pad(d)) {                   /* #108: Steam switched the Deck's raw IMU off again: accel reads exactly 0 (update gaps are normal on the Deck) */
+                float a[3] = {1, 1, 1};
+                if (!SDL_GetGamepadSensorData(d->gp, SDL_SENSOR_ACCEL, a, 3) || a[0] * a[0] + a[1] * a[1] + a[2] * a[2] >= 0.01f ||
+                    d->sensor_retries >= IMU_MAX_RETRIES) continue;
+                d->motion_live = 0;
+                d->sensor_retries++;
+                say("nn::pad: \"%s\": IMU switched off (accel reads 0), re-enabling sensors (attempt %d)\n", d->name, d->sensor_retries);
+                recover_sensors(d);
+                d->sensor_retry_ms = GetTickCount64();
+                now = d->sensor_retry_ms;
+                continue;
+            }
+            if (!is_switch_pad(d->gtype) || !d->sensor_rx_ms || now < d->sensor_rx_ms || now - d->sensor_rx_ms < IMU_STALE_MS)
                 continue;
             if (d->sensor_retries >= IMU_MAX_RETRIES) continue;
             ULONGLONG stall_ms = now - d->sensor_rx_ms;
@@ -1034,7 +1046,15 @@ int nnpad_init(void) {
             const char *h1 = getenv("SDL_JOYSTICK_HIDAPI"), *h2 = getenv("SDL_JOYSTICK_HIDAPI_STEAMDECK");
             int n = 0;
             SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
-            for (SDL_hid_device_info *i = list; i; i = i->next) n++;
+            for (SDL_hid_device_info *i = list; i; i = i->next) {      /* what SDL's Steam Deck driver needs: open + a report within 16 ms */
+                Uint8 r[64] = {0};
+                SDL_hid_device *h = SDL_hid_open_path(i->path);
+                int r16 = h ? SDL_hid_read_timeout(h, r, sizeof r, 16) : -2, r200 = h && r16 <= 0 ? SDL_hid_read_timeout(h, r, sizeof r, 200) : r16;
+                say("nn::pad: Steam Deck HID interface %d (usage 0x%04x/0x%04x): open %s, read 16 ms = %d, 200 ms = %d, header %02x %02x %02x %02x%s%s\n",
+                    i->interface_number, i->usage_page, i->usage, h ? "ok" : "failed", r16, r200, r[0], r[1], r[2], r[3], h ? "" : ": ", h ? "" : SDL_GetError());
+                if (h) SDL_hid_close(h);
+                n++;
+            }
             SDL_hid_free_enumeration(list);
             say("nn::pad: Steam's SDL device lists: physical Steam Deck %s (ignore %s, hidapi ignore %s, allow list %s; SDL_JOYSTICK_HIDAPI=%s SDL_JOYSTICK_HIDAPI_STEAMDECK=%s); %d Steam Deck HID interfaces readable\n",
                 a || b || c ? "was hidden: using it anyway for gyro and rumble" : "not listed",
