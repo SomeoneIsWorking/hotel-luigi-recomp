@@ -622,8 +622,50 @@ static int is_switch_pad(int gtype) {
     return gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
            gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || gtype == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 }
+/* #108: Steam (Gaming Mode, or a game started from Steam) hides the physical Steam Deck from SDL through
+ * SDL_GAMECONTROLLER_IGNORE_DEVICES and leaves only its virtual pad, which has no gyro and weak rumble. Copy the list
+ * without the Deck's entry so the physical pad shows up and replaces the virtual one (dev_add); pads Steam wraps stay
+ * hidden. `ignore = <Deck GUID>` in controllers.ini keeps the virtual pad (Steam Input layouts). Returns 1 if removed. */
+static int deck_unhide(const char *in, char *out, size_t n) {
+    int hit = 0; size_t o = 0;
+    while (*in) {
+        size_t l = strcspn(in, ",");
+        if (l == 13 && !_strnicmp(in, "0x28de/0x1205", 13)) hit = 1;
+        else if (l) {
+            if (o + l + 2 > n) return 0;                  /* does not fit: leave Steam's list alone */
+            if (o) out[o++] = ',';
+            memcpy(out + o, in, l); o += l;
+        }
+        in += l; if (*in == ',') in++;
+    }
+    out[o] = 0;
+    return hit;
+}
+/* #108: while Steam runs, the Deck's raw accel/gyro read 0 (log: |a|=0.00) and SDL 3.4's Steam Deck driver has no sensor
+ * enable (SetSensorsEnabled is a no-op). Ask the controller for raw accel + gyro the way SDL does for the Steam
+ * Controller: feature report ID_SET_SETTINGS_VALUES (0x87), SETTING_IMU_MODE (48) = SEND_RAW_ACCEL | SEND_RAW_GYRO (0x18).
+ * Sent to every HID interface of the Deck: only the controller interface accepts it. */
+static int deck_imu_on(void) {
+    Uint8 b[65] = {0, 0x87, 3, 48, 0x18, 0};
+    int ok = 0;
+    SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
+    for (SDL_hid_device_info *i = list; i; i = i->next) {
+        SDL_hid_device *h = SDL_hid_open_path(i->path);
+        if (!h) continue;
+        if (SDL_hid_send_feature_report(h, b, sizeof b) == (int)sizeof b) ok++;
+        SDL_hid_close(h);
+    }
+    SDL_hid_free_enumeration(list);
+    return ok;
+}
+static int dev_vid(const Dev *d);
+static int dev_pid(const Dev *d);
 static void recover_sensors(Dev *d) {
     if (!d->gp) return;
+    if (dev_vid(d) == 0x28de && dev_pid(d) == 0x1205) {
+        if (!deck_imu_on()) say("nn::pad: \"%s\": could not send the IMU setting: %s\n", d->name, SDL_GetError());
+        return;
+    }
     /* #108: Switch Pro / single Joy-Con over HIDAPI: when SDL already considers sensors enabled, send
      * SetInputReportMode(0x30) + EnableIMU(1) directly via SDL_SendGamepadEffect. This bypasses SDL_hidapi_switch's
      * cached m_nCurrentInputMode check (which skips 0x30 if Steam switched the controller to 0x3F before any 0x3F
@@ -920,7 +962,7 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         if (d->motion_live) {
             if (d->sensor_retries && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS)
                 d->sensor_retries = 0;
-            if (!is_switch_pad(d->gtype) || !d->sensor_rx_ms || now < d->sensor_rx_ms || now - d->sensor_rx_ms < IMU_STALE_MS)
+            if ((!is_switch_pad(d->gtype) && !is_steam_deck_pad(d)) || !d->sensor_rx_ms || now < d->sensor_rx_ms || now - d->sensor_rx_ms < IMU_STALE_MS)
                 continue;
             if (d->sensor_retries >= IMU_MAX_RETRIES) continue;
             ULONGLONG stall_ms = now - d->sensor_rx_ms;
@@ -976,6 +1018,13 @@ int nnpad_init(void) {
     cfg_load(1);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    {   const char *ign = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+        static char keep[8192];
+        if (ign && deck_unhide(ign, keep, sizeof keep)) {
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, keep, SDL_HINT_OVERRIDE);
+            say("nn::pad: Steam hides the physical Steam Deck (SDL_GAMECONTROLLER_IGNORE_DEVICES): using it anyway for gyro and rumble\n");
+        }
+    }
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, true);                    /* #108: keep sensor-update events so Switch IMU stalls are detected */
@@ -1890,6 +1939,13 @@ int nnpad_selftest(const NnHidHooks *h) {
                 }
                 unlock();
                 check(stalled && frozen_blocked && recovered && budget_reset, "Switch IMU post-connect stall triggers recovery, blocks frozen sensor cache, resumes on fresh ~1 G packet, and resets retries when stable");
+            }
+            {   /* #108: only the Deck's entry leaves Steam's ignore list */
+                char o[64], tiny[8];
+                int a = deck_unhide("0x28de/0x11ff,0x28DE/0x1205,0x045e/0x028e", o, sizeof o) && !strcmp(o, "0x28de/0x11ff,0x045e/0x028e");
+                int b = deck_unhide("0x28de/0x1205", o, sizeof o) && !o[0];
+                int c = !deck_unhide("0x28de/0x11ff,0x045e/0x028e", o, sizeof o) && !deck_unhide("0x045e/0x028e,0x28de/0x1205", tiny, sizeof tiny);
+                check(a && b && c, "Steam's SDL ignore list loses only the physical Steam Deck entry (and is left alone when absent or too long)");
             }
             /* #108: stationary resting gyro bias calibration (e.g. Steam Deck raw MEMS gyro with Steam closed):
              * constant resting offset (< GYRO_CAL_MAX_RAD) over GYRO_CAL_WINDOW_MS is learned and cancelled to ~0 while
