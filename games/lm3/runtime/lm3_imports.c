@@ -83,12 +83,31 @@ static void hid_EnqueueVibrationValue(Ctx *c) {
 /* nn::hid::GetNpadState(NpadFullKeyState *, id): the runtime's own, then at player 1's Discord's turn (presence.c) and,
  * with LM3_DEBUG, the debug menu's (debug_menu.c) */
 int lm3_debug_tick(Ctx *c, uint64_t pad); void lm3_debug_boot(void); int lm3_debug_on(void); void lm3_presence_tick(Ctx *c);
+/* graphics.ini hud = off (#118; game_shim_eh.c hud_hidden). The game picks the HUD's state only when a level starts or
+ * the pause menu closes, so a change made in a level (the F1 panel) asks it again here, on the game's own thread: its
+ * "show the HUD" function (main+0xcf8f0) for the HUD last shown, only while GameplayState (main+0x1c69230) is the top
+ * state of the GameStateManager (*(main+0x1cea920): count, +8 the stack). Paused: closing the menu asks anyway. */
+__declspec(dllimport) extern volatile int game_hide_hud;
+__declspec(dllimport) extern volatile uint64_t game_hud_obj;
+static void hud_option_tick(Ctx *c) {
+    static int was = -1;
+    int now = gfx_options()->hide_hud;
+    game_hide_hud = now;
+    if (was >= 0 && now != was && game_hud_obj) {
+        uint64_t m = *(uint64_t *)(uintptr_t)(GUEST_BASE + 0x1cea920);
+        uint32_t n = m ? *(uint32_t *)(uintptr_t)m : 0;
+        uint64_t top = n ? *(uint64_t *)(uintptr_t)(*(uint64_t *)(uintptr_t)(m + 8) + (n - 1) * 8ull) : 0;
+        if (top == GUEST_BASE + 0x1c69230) { Ctx keep = *c; c->x[0] = game_hud_obj; call_guest(c, GUEST_BASE + 0xcf8f0); *c = keep; }
+    }
+    was = now;
+}
 static ImportFn g_pad_state;
 static void hid_GetNpadState_tick(Ctx *c) {
     uint64_t out = A0;
     uint32_t id = *(uint32_t *)(uintptr_t)A1;
     g_pad_state(c);
     if (id) return;
+    hud_option_tick(c);
     lm3_presence_tick(c);
     if (lm3_debug_on() && lm3_debug_tick(c, *(uint64_t *)(uintptr_t)(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18);      /* buttons and sticks, as nnhid.c pad_gate */
 }

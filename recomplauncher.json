@@ -242,6 +242,15 @@
       "defaults": { "hud_area": "screen" }
     },
     {
+      "id": "hud", "label": "HUD", "group": "Graphics",
+      "help": "Off hides health, money and the map in the story. Menus, button prompts and talk stay.",
+      "choices": [
+        { "label": "On", "set": { "hud": "on" } },
+        { "label": "Off", "set": { "hud": "off" } }
+      ],
+      "defaults": { "hud": "on" }
+    },
+    {
       "id": "model_lod", "label": "Model detail", "group": "Graphics",
       "help": "Highest keeps every model at its finest detail at any distance. Weaker GPUs may lose frame rate.",
       "choices": [
