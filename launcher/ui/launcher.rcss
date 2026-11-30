@@ -136,6 +136,7 @@ body {
 .form > div { position: relative; }
 .label { font-family: "Russo One"; font-size: 15dp; letter-spacing: 3dp; color: #ffffff; }
 .field-row { display: flex; flex-direction: row; gap: 14dp; align-items: center; }
+.label.side { width: 150dp; }
 input.text { flex: 1; height: 54dp; padding: 0 16dp; line-height: 50dp; background-color: #ececec; border: 2dp #262626; color: #1e1e1e; font-size: 18dp; tab-index: auto; nav: auto; }
 input.text:focus { border-color: #0a86d8; }
 .rows { display: flex; flex-direction: column; min-height: 0; flex-shrink: 1; overflow-y: auto; }
