@@ -51,7 +51,7 @@ static struct {
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
     VkPhysicalDeviceFaultFeaturesEXT fault;        /* [issue 140] fault_dump */
     struct { VkStructureType sType; void *pNext; VkBool32 f[15]; } port;      /* [witchtime] VkPhysicalDevicePortabilitySubsetFeaturesKHR (vulkan_beta.h), macOS */
-    const char *exts[24]; uint32_t next;
+    const char *exts[32]; uint32_t next;
     int has_vids, has_cbc, has_pv, has_iu8, has_plr, has_vad, has_push, has_eds3, has_fault, debug;
     int has_gpl, ext_gpl, ext_so, has_budget;
     int use_rp;                                    /* [issue 55] VkRenderPass / VkFramebuffer instead of dynamic rendering (Intel Windows < 101.5000; HL_VK_RENDERPASS=0/1) */
@@ -75,6 +75,7 @@ static int vk_gpl_mode(void) { static int m = -1; if (m < 0) { const char *e = g
 /* ---------------------------------------------------------------- device features */
 static void dlss_device_exts(const VkExtensionProperties *dext, uint32_t ndext);      /* nvn_vk_dlss.c */
 static void **fsr4_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail);      /* nvn_vk_fsr4.c */
+static void **rt_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail);      /* nvn_vk_rt.c (HL_RAY_TRACING=1) */
 static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties *dext, uint32_t ndext) {
     void **tail;
     vkGetPhysicalDeviceFeatures2 = vk_sym("vkGetPhysicalDeviceFeatures2");
@@ -138,6 +139,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     }
     dlss_device_exts(dext, ndext);                 /* [hotelluigi] issue 190 (nvn_vk_dlss.c) */
     tail = fsr4_device_exts(dext, ndext, tail);    /* [hotelluigi] FSR 4 (nvn_vk_fsr4.c) */
+    tail = rt_device_exts(dext, ndext, tail);      /* [hotelluigi] HL_RAY_TRACING=1 (nvn_vk_rt.c) */
     if (has_name(dext, ndext, "VK_EXT_memory_budget")) { D.has_budget = 1; D.exts[D.next++] = "VK_EXT_memory_budget"; }      /* [issue 153] vmem_report */
     if (has_name(dext, ndext, "VK_KHR_push_descriptor") && !(getenv("HL_VK_PUSH") && !atoi(getenv("HL_VK_PUSH")))) { D.has_push = 1; D.exts[D.next++] = "VK_KHR_push_descriptor"; }
     vkGetPhysicalDeviceFeatures2(V.gpu, &D.f2);                    /* every supported feature of these structures is enabled */
@@ -2885,8 +2887,10 @@ static int tex_lookup_h(uint64_t nh, Tex **t, View *view, SamplerParams *sp, Tex
     return r;
 }
 static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp) { return tex_lookup_h(R.nvn_tex[s][u], t, view, sp, NULL); }
+static VkImageView g_rt_mask_view; static VkSampler g_rt_mask_smp;      /* [hotelluigi] nvn_vk_rt.c: this draw's light stage reads its ray-traced shadow at unit 31 */
 static void resolve_sampler(int s, VStage *v, int i) {
     unsigned u = v->smp[i].unit;
+    if (s == 1 && u == 31 && g_rt_mask_view) { g_dtex[g_ndtex].view = g_rt_mask_view; g_dtex[g_ndtex].smp = g_rt_mask_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_GENERAL; g_ndtex++; g_ptr_n++; return; }
     int dim = v->smp[i].dim;
     if (g_texmemo_on < 0) { const char *e = getenv("HL_VK_TEXMEMO"); g_texmemo_on = e ? atoi(e) : 1; }
     uint64_t nh = u < 32 ? R.nvn_tex[s][u] : 0;
@@ -5000,6 +5004,11 @@ static int fsr_mv_prepare(VStage *vs, int tess, MvPrep *o);
 static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                           const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept);
+/* [hotelluigi] HL_RAY_TRACING=1 (nvn_vk_rt.c): the pre-pass draws are noted the same way, for the ray tracing geometry */
+static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential);
+static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
+                      const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
+static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept);
 /* [witchtime] The compute buffers a storing draw writes. Their wserial was the batch's last submission (cb_batch_end), so the
  * landing of such a buffer in the next frame (the game wrote into its range: B3's light lists, two of 130 KB a frame in
  * Shibuya) waited for the whole previous frame on the GPU. The draw is in the command buffer being recorded once its
@@ -5160,6 +5169,7 @@ static int draw_prepare(unsigned prim) {
     if (g_hdr_var && R.ncol && R.prog[1] && stage_fx(&R.prog[1]->st[1]) == FX_GRAIN && R.col[0].tex &&
         (g_hdr_tm_frame != nvn_front_frame_next() || !g_hdr_tm || R.col[0].tex->b.width >= g_hdr_tm->b.width)) { g_hdr_tm = R.col[0].tex; g_hdr_tm_frame = nvn_front_frame_next(); }      /* [witchtime] HDR: hdr_tm_view; the widest of the frame (not a screen inside the scene) */
     if (!g_dp_potential) fg_draw(fs);              /* [witchtime] issue 119: the window texture before its second draw of a scene frame = the picture without the HUD (may end the pass) */
+    rt_draw(fs, g_dp_potential);                   /* [hotelluigi] HL_RAY_TRACING=1: the frame's structure, a light's shadow, the occlusion (may end the pass) */
     if (!g_dp_potential) fsr_draw(fs);             /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); not from a draw the GPU may cull (g_dp_potential) */
     /* 1. textures (may upload, change layouts, end the pass) */
     if (R.depth.tex && !R.depth.tex->dead && R.depth.tex->vk && ((VTex *)R.depth.tex->vk)->feedback == 2 && draw_writes_ds()) {
@@ -5331,7 +5341,10 @@ static int draw_prepare(unsigned prim) {
             } else g_dsh_kept++;
         }
         for (uint32_t km = vkept_mask; km; km &= km - 1) vkept[__builtin_ctz(km)]->busy = R.serial + 1;      /* finding 140: freed only after this command buffer */
-        if (mv) { for (int i = 0; i < 16; i++) if (!(vkept_mask >> i & 1)) vkept[i] = NULL; fsr_mv_record(&mvq, vs, bufs, vnb, vbd, vna, vad, vb, vo, vkept, from_cb); }
+        int rt = g_dp_potential ? 0 : rt_wants(fs, tess || gs != NULL);      /* 1 the pre-pass, 2 a shadow map (a caster) */
+        if (mv || rt) for (int i = 0; i < 16; i++) if (!(vkept_mask >> i & 1)) vkept[i] = NULL;
+        if (mv) fsr_mv_record(&mvq, vs, bufs, vnb, vbd, vna, vad, vb, vo, vkept, from_cb);
+        if (rt) rt_record(rt, vs, bufs, vnb, vbd, vna, vad, vb, vo, vkept, from_cb);
     }
     PT(7);
     /* 5. descriptors */
@@ -6215,6 +6228,7 @@ static void exec(const Cmd *m, int depth) {
         { LONG64 t0 = tk(); int ok = draw_prepare((unsigned)a[0]); g_tm[8] += tk() - t0; { int dtag = nvn_front_draw_tag(); if (dtag) dt_vk(dtag, nvn_front_draw_tag_next(), ok, m, 0, NULL); } shlog_draw(ok, m, 0); if (!ok) { R.frame_skipped++; nvn_front_count(1, 1); break; } }
         quad_draw((unsigned)a[0], (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], (uint32_t)a[3]);
         fsr_mv_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3], NULL);
+        rt_commit(0, NULL, 0, VK_INDEX_TYPE_UINT16, (uint32_t)a[2], (uint32_t)a[4], (uint32_t)a[1], 0, (uint32_t)a[3], NULL);
         ckpt(2, NULL, NULL, NULL);
         primlog_add(0, a[2] * (a[4] ? a[4] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
@@ -6242,6 +6256,7 @@ static void exec(const Cmd *m, int depth) {
         } else g_dsh_kept++;
         quad_draw_indexed((unsigned)a[0], (uint32_t)count, (uint32_t)a[6], (int32_t)a[4], (uint32_t)a[5]);
         fsr_mv_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5], ikept);
+        rt_commit(1, ib.buf, ib.off, it, (uint32_t)count, (uint32_t)a[6], 0, (int32_t)a[4], (uint32_t)a[5], ikept);
         ckpt(2, NULL, NULL, NULL);
         primlog_add(1, (uint64_t)count * (a[6] ? a[6] : 1));
         R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1);
@@ -8045,7 +8060,8 @@ static void frstat_report(void) {
         for (int k = 0; k < g_pt_nkind; k++) {
             PtKind *q = &g_pt_kind[k];
             char name[160];
-            if (q->what == 1) snprintf(name, sizeof name, "compute dispatches");
+            if (q->what == 1 && q->cf) snprintf(name, sizeof name, "compute dispatches, kind 0x%x (0x118 FSR, 0x11a.. ray tracing: nvn_vk_rt.c)", q->cf);
+            else if (q->what == 1) snprintf(name, sizeof name, "compute dispatches");
             else if (q->what == 2) snprintf(name, sizeof name, "present blit to the window %dx%d (and what follows it)", q->w, q->h);
             else snprintf(name, sizeof name, "pass %dx%d, %d colour (format 0x%x)%s%s", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? ", WINDOW TEXTURE" : "");
             printf("nvn_vk_pass:   %6.3f ms per frame (%4.1f %%), %5.1f segments and %6.1f draws per frame: %s\n", g_pt_ns[k] / 1e6 / (double)g_pt_frames, tot > 0 ? 100.0 * g_pt_ns[k] / tot : 0.0, (double)g_pt_cnt[k] / (double)g_pt_frames, (double)g_pt_draws[k] / (double)g_pt_frames, name);

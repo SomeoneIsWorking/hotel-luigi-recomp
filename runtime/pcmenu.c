@@ -47,6 +47,7 @@ extern volatile LONG g_guest_frozen;                       /* hostrt.c */
 extern volatile LONG g_display_close;                      /* display.c: the window is being closed (the game must run to exit) */
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly);       /* nnhid.c */
 int nnhid_menu_key(int vk);
+volatile LONG pcmenu_rt_key;                       /* [hotelluigi] F6 presses not yet taken by nvn_vk_rt.c (rt_present) */
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
@@ -1023,6 +1024,9 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
     if (g_open) return 1;
     if (id == 0) {
         int f1 = nnhid_menu_key(VK_F1), combo = (buttons & 0xc00) == 0xc00;      /* Start + Select (the game uses L3 and R3) */
+        {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [hotelluigi] F6: nvn_vk_rt.c's switch. Read here: the keys are the pad thread's (nnhid.c's scripts and recorder are not for two threads) */
+            if (f6 && !p6) InterlockedIncrement(&pcmenu_rt_key);
+            p6 = f6; }
         if (test < 0) { const char *e = getenv("HL_PCMENU_OPEN"); test = e ? atoi(e) : 0; t0 = GetTickCount64(); }
         if (test > 0 && GetTickCount64() - t0 >= (ULONGLONG)test * 1000) { test = 0; menu_open("HL_PCMENU_OPEN"); return 1; }
         if ((f1 || combo) && !prev && !(g_release & 1)) { prev = 1; menu_open(f1 ? "F1" : "Start + Select"); return 1; }
