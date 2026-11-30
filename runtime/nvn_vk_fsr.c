@@ -603,7 +603,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     }
     F.out = FI_OUT;
     if (gfx_options()->sharpness > 0.0f) {         /* issue 119: after any of the three upscalers; the lobe's scale as FSR 2 has it, 2 stops down at 0 */
-        float u[4] = {exp2f(2.0f * gfx_options()->sharpness - 2.0f), (float)uw, (float)uh, 0.0f};
+        float u[4] = {exp2f(2.0f * gfx_options()->sharpness / 100.0f - 2.0f), (float)uw, (float)uh, 0.0f};      /* sharpness is 0 .. 100 (gfx_options.h): taken raw, 80 and 100 gave an infinite lobe scale and a black scene (issue 111) */
         F.cb_off[3] = fsr_ubo(u, sizeof u);
         fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);      /* DLSS's or FSR 4's write of FI_OUT */
         fsr_dispatch(P_SHARP, (uint32_t)(uw + 7) / 8, (uint32_t)(uh + 7) / 8);
