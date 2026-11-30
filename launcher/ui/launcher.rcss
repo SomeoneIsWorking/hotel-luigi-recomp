@@ -221,7 +221,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .tabs.left { justify-content: flex-start; padding-left: 96dp; }
 /* Q / E (the shoulders) and a click change the section; the arrows stay on the rows */
 .tab { position: relative; height: 50dp; line-height: 42dp; padding: 0 24dp; border: 3dp #3fe048; background-color: #26a02eb3; color: #04300a;
-	font-family: "Russo One"; font-size: 23dp; white-space: nowrap; transform: skewX(-8deg); }
+	font-family: "Russo One"; font-size: 23dp; white-space: nowrap; }
 .tab div { position: relative; }
 .tab:hover { color: #ffffff; }
 .tab.on { background-color: #2fcc38; border-color: #dfffe0; color: #ffffff; }
@@ -237,7 +237,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .line.l2 { top: 678dp; }
 
 /* settings: a row a setting, the value between its arrows; the chosen row fills from its left end */
-.slist { left: 300dp; top: 150dp; width: 680dp; display: flex; flex-direction: column; gap: 10dp; }
+.slist { left: 178dp; top: 150dp; width: 924dp; display: flex; flex-direction: column; gap: 10dp; }
 .srow { position: relative; height: 60dp; display: flex; flex-direction: row; align-items: center; gap: 16dp; padding: 0 20dp 0 28dp; border: 3dp #3fe048; background-color: #26a02eb3; color: #04300a;
 	tab-index: auto; nav: vertical; }
 .srow .fill { transform: scaleX(0.001); transform-origin: left center; transition: transform 0.25s cubic-out; decorator: image(gen:grad?d=v&c0=3ee046&c1=1fb828 fill); }
@@ -247,6 +247,7 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .srow .v .arrow { width: 30dp; text-align: center; font-size: 28dp; }
 .srow .v .value { flex: 1; text-align: center; }
 .srow:focus { color: #ffffff; border-color: #dfffe0; }
+.srow.off { opacity: 0.45; }   /* a row that does nothing now: the window's size when it is not windowed */
 .srow:focus .fill { transform: scaleX(1); }
 /* the converted textures and the shortcut: the row is not a stop of its own, its buttons are (up and down as the rows;
  * left and right between them: App::key) */

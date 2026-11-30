@@ -82,7 +82,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own size",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
-		{"shadow_scale", "Shadow resolution", "Shadow map multiplier (1x native, 2x high, 4x ultra); higher values use more GPU and VRAM",
+		{"shadow_scale", "Shadow resolution", "Shadow map multiplier; higher values use more GPU and VRAM",
 			{{"1", "1x (Native)"}, {"2", "2x (High)"}, {"4", "4x (Ultra)"}}, 1, "1"},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
@@ -90,7 +90,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"hdr_peak", "HDR peak", "Your monitor's peak brightness, for the scene's lights",
 			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
 		{"aspect_ratio", "Picture shape", "Wider shows more at the sides; Auto is the screen's",
-			{{"16:9", "16:9"}, {"auto", "Auto"}, {"21:9", "21:9"}, {"32:9", "32:9"}}, 1},
+			{{"16:9", "16:9"}, {"auto", "Auto"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"upscaler", "Upscaling", "FSR 3.1, DLSS or FSR 4 (DLSS and FSR 4 need your own DLLs beside the launcher)",
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
@@ -170,6 +170,11 @@ std::string read_setting(const std::string& config, const SettingDef& d)
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
 	return ini_get(ini, d.section, d.key, default_value(d));
+}
+// borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
+bool setting_off(const std::string& config, const SettingDef& d)
+{
+	return !std::strcmp(d.key, "size") && ini_get(config + d.file, "", "window", "windowed") != "windowed";
 }
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
@@ -536,6 +541,7 @@ void App::bind_model()
 		h.RegisterMember("value", &SettingRow::value);
 		h.RegisterMember("index", &SettingRow::index);
 		h.RegisterMember("bump", &SettingRow::bump);
+		h.RegisterMember("off", &SettingRow::off);
 	}
 	c.RegisterArray<std::vector<CheckRow>>();
 	c.RegisterArray<std::vector<StepRow>>();
@@ -1364,7 +1370,7 @@ void App::refresh_settings()
 		int i = option_index(d, v);
 		const int b = int(n) == bump_row ? bump_n : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		settings.push_back({d.name, d.note, i >= 0 ? d.options[size_t(i)].second : v, int(n),
-			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b")});
+			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
 	model.DirtyVariable("settings");        // not "tab": the rows' entrance animation reads it, and RmlUi restarts it on every re-run
 
@@ -1412,6 +1418,8 @@ void App::step_setting(int index, int dir)
 	if (index < 0 || index >= int(defs.size()))
 		return;
 	const SettingDef& d = defs[size_t(index)];
+	if (setting_off(paths.config, d))
+		return;
 	write_setting(paths.config, d, d.options[size_t(next_option(d, read_setting(paths.config, d), dir))].first);
 	bump_n = (index == bump_row ? std::abs(bump_n) + 1 : 1) * (dir < 0 ? -1 : 1);   // the row's animation name changes with each count
 	bump_row = index;                      // the other rows go back to none, so a later refresh does not replay theirs

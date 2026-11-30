@@ -219,9 +219,7 @@
       "help": "Wider shows more at the sides. Auto is the screen's.",
       "choices": [
         { "label": "16:9", "set": { "aspect_ratio": "16:9" } },
-        { "label": "Auto", "set": { "aspect_ratio": "auto" } },
-        { "label": "21:9", "set": { "aspect_ratio": "21:9" } },
-        { "label": "32:9", "set": { "aspect_ratio": "32:9" } }
+        { "label": "Auto", "set": { "aspect_ratio": "auto" } }
       ],
       "defaults": { "aspect_ratio": "16:9" }
     },
