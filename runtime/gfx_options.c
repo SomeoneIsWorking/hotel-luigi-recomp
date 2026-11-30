@@ -126,6 +126,10 @@ static const char *const k_default_ini =
 ";   screen: the HUD's corners (health, gauges, score) at the screen's edges. 16:9: kept in a 16:9 area in the middle.\r\n"
 "hud_area = screen\r\n"
 "\r\n"
+"; hud = on | off      (at once)\r\n"
+";   off: no health, money or map on screen in the story. Menus, button prompts and talk stay.\r\n"
+"hud = on\r\n"
+"\r\n"
 "; frame_time_overlay = off | on\r\n"
 ";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in\r\n"
 ";   the window title ('.. fps - 16.67 ms per frame') and as a 'frame-time:' line in the log. Also a row of the F1 menu.\r\n"
@@ -337,6 +341,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "hdr_peak")) { float v = (float)atof(val); o->hdr_peak = v >= 80.0f && v <= 10000.0f ? v : 0.0f; }      /* [witchtime] auto, or a value out of range */
         else if (!_stricmp(key, "cutscene_fps")) { }      /* older files: unused by LM3 */
         else if (!_stricmp(key, "bc7_textures")) o->bc7_textures = !_stricmp(val, "on");      /* #54 */
+        else if (!_stricmp(key, "hud")) o->hide_hud = !_stricmp(val, "off");      /* [lm3] #118 */
         else if (!_stricmp(key, "hud_area")) o->hud_centre = !strcmp(val, "16:9");      /* [witchtime] */
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
         else if (!_stricmp(key, "language")) { if (_stricmp(val, "auto")) snprintf(o->language, sizeof o->language, "%s", val); }      /* [lm3] */
@@ -578,7 +583,7 @@ int gfx_option_set(const char *key, const char *val) {
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch;
-    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre;
+    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;

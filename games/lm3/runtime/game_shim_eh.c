@@ -32,6 +32,36 @@ void h_aspect(Ctx *c) {
     if (a > 0.0f) { c->v[0].d[0] = c->v[0].d[1] = 0; c->v[0].f[0] = a; }
 }
 
+/* graphics.ini hud = off (#118; lm3_imports.c hands it over each pad read): no health, money or map in story play.
+ * The HUD object picks its state in two functions: 0xcf8f0 shows it (a level's start, the pause menu closed), 0xcf9d0
+ * puts it away (the pause menu opened). In story play (the mode at *(main+0x1c69740)+0x18 is 0) both go to the state at
+ * HUD+0x7d08 while the save's mbHUDUnlocked (UserProfileManager, *(main+0x19d0940), +0x3897) is not set: the HUD of the
+ * prologue, before Luigi has the Poltergust. With the option off that state is chosen here, as the game does it (leave
+ * the old state at [state+0x10], enter the new one at [state]); the save's flag is not touched. Menus, prompts and talk
+ * are other objects and stay. ScareScraper and ScreamPark (modes 1, 2) keep their HUD.
+ * game_hud_obj: the HUD last shown, for lm3_imports.c to show it again when the option changes in a level. */
+__declspec(dllexport) volatile int game_hide_hud;
+__declspec(dllexport) volatile uint64_t game_hud_obj;
+void f_71000cf8f0(Ctx *c);
+void f_71000cf9d0(Ctx *c);
+static int hud_hidden(Ctx *c) {
+    uint64_t hud = c->x[0], mgr = *(uint64_t *)(uintptr_t)0x71019d0940ULL, mode = *(uint64_t *)(uintptr_t)0x7101c69740ULL;
+    if (!game_hide_hud || !hud || !mgr || !mode || *(uint32_t *)(uintptr_t)(mode + 0x18)) return 0;
+    uint64_t st = hud + 0x7d08, cur = *(uint64_t *)(uintptr_t)(hud + 0xf0);
+    if (cur == st) return 1;
+    *(uint64_t *)(uintptr_t)(hud + 0xf8) = hud;
+    if (cur && *(uint64_t *)(uintptr_t)cur != *(uint64_t *)(uintptr_t)st) {
+        uint64_t leave = *(uint64_t *)(uintptr_t)(cur + 0x10);
+        if (leave) { c->x[0] = hud; call_indirect(c, leave); }
+    }
+    uint64_t enter = *(uint64_t *)(uintptr_t)st;
+    *(uint64_t *)(uintptr_t)(hud + 0xf0) = st;
+    if (enter) { c->x[0] = *(uint64_t *)(uintptr_t)(hud + 0xf8); call_indirect(c, enter); }
+    return 1;
+}
+void h_hud_state_a(Ctx *c) { game_hud_obj = c->x[0]; if (!hud_hidden(c)) f_71000cf8f0(c); }
+void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
+
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;

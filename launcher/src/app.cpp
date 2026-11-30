@@ -92,6 +92,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"aspect_ratio", "Picture shape", "Wider shows more at the sides; Auto is the screen's",
 			{{"16:9", "16:9"}, {"auto", "Auto"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
+		{"hud", "HUD", "Off hides health, money and the map in the story", {{"on", "On"}, {"off", "Off"}}, 1, "on"},
 		{"upscaler", "Upscaling", "FSR 3.1, DLSS or FSR 4 (DLSS and FSR 4 need your own DLLs beside the launcher)",
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},

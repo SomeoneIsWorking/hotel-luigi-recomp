@@ -23,6 +23,8 @@ pub const EXPORTS: &[&str] = &[
     "game_rs_sy",
     "game_cam_ring",
     "game_cam_seq",
+    "game_hide_hud",
+    "game_hud_obj",
 ];
 
 // ---- the one version this port handles
@@ -69,6 +71,10 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100442a40, "taa_jitter"),
     // RenderCamera::Update (f_710067b130): publish the main 3D scene camera's matrices to game_cam_ring for upscaling and frame generation
     (0x710067b130, "cam_update"),
+    // the HUD's two "which state now" functions (reached through pointers only): graphics.ini hud = off sends story play
+    // to the state the game itself uses before the save's mbHUDUnlocked is set (#118)
+    (0x71000cf8f0, "hud_state_a"),
+    (0x71000cf9d0, "hud_state_b"),
 ];
 
 /// instruction patches of main, checked against the words the binary has (im.patches), and its frame counters
