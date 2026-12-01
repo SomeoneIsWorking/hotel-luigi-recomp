@@ -1063,6 +1063,7 @@ static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView ga
     if (rect) { rc_flush(); rt_DispatchBase(R.cmd, rect[0], rect[1], 0, rect[2], rect[3], 1); }
     else vkCmdDispatch(R.cmd, (uint32_t)(ow + 7) / 8, (uint32_t)(oh + 7) / 8, 1);
     fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+    dsh_forget();      /* RADV keeps one push constant store for compute and draws: the next draw pushes its own again (else, at a resolution scale, its mx_fcs is our k[3], k[4] and the scene reads its light images at the wrong place) */
 }
 
 /* a view of a game image for our passes (level 0, the depth aspect of a depth image) */
