@@ -219,7 +219,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->iout) { h = fnv(h, "io1", 3); h = fnv(h, &o->iout, 4); }      /* [issue 131] integer colour targets: another translation; without them the hash is the one it always was */
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
-    if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk2", 5); if (o->rtsh != 1) { float k = rt_bake(); h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &k, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
+    if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { float k = rt_bake(); h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &k, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
     if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
     if (o->rs) h = fnv(h, "rs5", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */

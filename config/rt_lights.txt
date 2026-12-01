@@ -1,0 +1,26 @@
+# Lights placed by hand for path tracing without the baked light (HL_RAY_TRACING=1 HL_RT_BAKE=0 HL_RT_LIGHTS=<this file>).
+# For rooms that LM3 lights with baked light alone: no lamp of the game's stands where their light comes from.
+# The format is in runtime/nvn_vk_rt.c (rt_rooms_load). World space: z is up; HL_RT_LAMPLOG=1 prints the game's own lamps and the camera.
+# F7 in the game opens the light editor: the numpad moves and tunes these lights where they stand, F7 again saves this file (the old one as .bak).
+#   room <name> <x y z of one of the game's fixed lamps there>
+#   point <x y z> <r g b> <reach>
+#   spot <x y z> <towards x y z> <half angle> <r g b> <reach>
+
+# floor 2, the restaurant's entrance hall (debug level 53): the two windows beside the door, the ceiling's glow, a fill from the camera's side
+room restaurant_entrance 26.00 47.56 14.98
+spot 27.2 47.2 13.7  28.6 42.0 11.8  75  5.0 4.5 3.8  14
+spot 32.0 47.2 13.7  30.6 42.0 11.8  75  5.0 4.5 3.8  14
+point 29.6 42.5 15.0  3.0 2.3 1.5  14
+point 29.6 37.0 14.0  1.2 0.9 0.7  12
+
+# floor 8, the film studio's first set (debug level 110): a studio lamp from the upper left, a cool fill, the warm wall on the right
+room film_studio -18.68 22.00 11.42
+spot -17.0 11.0 7.5  -10.5 19.0 1.5  55  5.0 4.4 3.6  22
+point -11.0 13.0 4.5  1.8 1.8 2.0  12
+point -6.5 17.0 4.0  2.0 1.5 1.0  8
+
+# floor 7, the garden suites' bathroom (debug level 96): moonlight through the window, the plants' glow
+room garden_bathroom 57.73 34.21 41.14
+spot 54.0 30.5 40.5  54.0 22.0 34.6  55  0.6 0.8 1.1  16
+point 53.0 23.0 39.0  0.5 0.7 0.5  11
+point 56.0 21.0 36.8  0.25 0.35 0.25  7

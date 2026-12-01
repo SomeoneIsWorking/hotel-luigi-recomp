@@ -48,6 +48,7 @@ extern volatile LONG g_display_close;                      /* display.c: the win
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly);       /* nnhid.c */
 int nnhid_menu_key(int vk);
 volatile LONG pcmenu_rt_key;                       /* [hotelluigi] F6 presses not yet taken by nvn_vk_rt.c (rt_present) */
+volatile LONG pcmenu_rt_edit;                      /* [hotelluigi] the light editor's keys held (nvn_vk_rt.c rt_edit: RTE_*, in pcmenu_gate's order) */
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
@@ -652,6 +653,10 @@ void pcmenu_debug_list(const char *title, const char *const *rows, int n, int se
 static void draw_debug(int W, int H) {
     float s = scale_of(W, H), px = 17 * s;
     int rh = (int)(26 * s), pad = (int)(12 * s), w = (int)(470 * s), h = rh * (g_dbg.n + 2) + 2 * pad, bt = border_of(s);
+    for (int i = -2; i < g_dbg.n; i++) {                   /* as wide as its widest line */
+        int tw = (int)text_w(i == -2 ? &g_f_head : &g_f_ui, i == -2 ? g_dbg.title : i == -1 ? g_dbg.foot : g_dbg.row[i], i == -1 ? 14 * s : px, 0) + 2 * pad;
+        if (tw > w) w = tw < W - 2 * pad ? tw : W - 2 * pad;
+    }
     if (h > H - 2 * pad) h = H - 2 * pad;
     alloc_panel(w, h);
     if (!g_px) return;
@@ -1027,6 +1032,10 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
         {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [hotelluigi] F6: nvn_vk_rt.c's switch. Read here: the keys are the pad thread's (nnhid.c's scripts and recorder are not for two threads) */
             if (f6 && !p6) InterlockedIncrement(&pcmenu_rt_key);
             p6 = f6; }
+        {   static const int ek[] = {VK_F1 + 6, 0x68, 0x62, 0x64, 0x66, 0x69, 0x63, 0x6B, 0x6D, 0x6A, 0x6F, 0x60, 0x6E, 0x65, 0x67, 0x61, 0x21, 0x22};      /* [hotelluigi] F7, numpad 8 2 4 6 9 3 + - * / 0 . 5 7 1, PgUp, PgDn */
+            LONG held = 0;
+            for (int i = 0; i < (int)(sizeof ek / sizeof ek[0]); i++) if (nnhid_menu_key(ek[i])) held |= 1L << i;
+            pcmenu_rt_edit = held; }
         if (test < 0) { const char *e = getenv("HL_PCMENU_OPEN"); test = e ? atoi(e) : 0; t0 = GetTickCount64(); }
         if (test > 0 && GetTickCount64() - t0 >= (ULONGLONG)test * 1000) { test = 0; menu_open("HL_PCMENU_OPEN"); return 1; }
         if ((f1 || combo) && !prev && !(g_release & 1)) { prev = 1; menu_open(f1 ? "F1" : "Start + Select"); return 1; }
