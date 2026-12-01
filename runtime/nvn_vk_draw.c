@@ -770,9 +770,16 @@ static int ring_range_on(void) {
     if (on < 0) { const char *e = getenv("HL_VK_RING_RANGE"); on = e ? atoi(e) : 1; }
     return on;
 }
+typedef struct { uint64_t addr, size, off; uint32_t gen; float sh; uint8_t n, wmask, patched; } ShUboCache;
+static ShUboCache g_sh_ubo[16];
+static int g_sh_ubo_rr;
+static LONG64 g_rs_sh_ubo;
 static void ring_inval_range(uint64_t addr, uint64_t size) {
     if (!ring_range_on() || !addr || !size) { ring_inval_all(); return; }
     uint64_t end = addr + size;
+    for (int k = 0; k < 16; k++)
+        if (g_sh_ubo[k].gen == R.gen && g_sh_ubo[k].size && g_sh_ubo[k].addr < end && addr < g_sh_ubo[k].addr + g_sh_ubo[k].size)
+            g_sh_ubo[k].size = 0;
     if (addr < R.acache_hi && end > R.acache_lo) {
         for (int k = 0; k < R.acache_n; k++) {
             unsigned idx = R.acache_used[k];
@@ -2797,8 +2804,12 @@ typedef struct {
     uint32_t dims[4]; uint8_t isint, c2_ok;
     VTex *res_vt; VkImageView res_view;
     uint32_t res_batch, res_attach, res_vt_touch, res_tex_gen;
-    uint8_t res_dim, res_ok, res_fs_screen, res_fs_small, res_is64;
+    uint8_t res_dim, res_ok, res_fs_screen, res_fs_small, res_fs_shadow_w, res_is64;
 } TexMemo;
+static uint8_t g_fs_shadow_w;
+static inline uint8_t shadow_w_bit(int w) {
+    return w == 128 ? 1u : w == 256 ? 2u : w == 512 ? 4u : w == 1024 ? 8u : w == 2048 ? 16u : 0u;
+}
 #define TEX_HC_N 4096
 static TexMemo g_tex_hc[TEX_HC_N];
 static int g_texmemo_on = -1;
@@ -2848,7 +2859,7 @@ static void resolve_sampler(int s, VStage *v, int i) {
         !(s == 5 && m->res_vt->rs) &&
         !drawlog_on() && !shlog_on()) {
         g_dtex[g_ndtex].view = m->res_view; g_dtex[g_ndtex].smp = m->vk_smp; g_dtex[g_ndtex].layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        if (s == 1) { g_fs_screen |= m->res_fs_screen; g_fs_small |= m->res_fs_small; }
+        if (s == 1) { g_fs_screen |= m->res_fs_screen; g_fs_small |= m->res_fs_small; g_fs_shadow_w |= m->res_fs_shadow_w; }
         g_ndtex++; g_ptr_n++;
         return;
     }
@@ -2879,7 +2890,8 @@ static void resolve_sampler(int s, VStage *v, int i) {
         if (g_ptm_on > 0) { LONG64 x = tk(); g_ptr[1] += x - rt0; rt0 = x; }
         int fs_scr = ((vt->rs && !vt->shadow) || rs_keep_has(t)) ? 1 : 0;
         int fs_sml = (!fs_scr && t->b.width <= 64 && t->b.height <= 64) ? 1 : 0;
-        if (s == 1) { g_fs_screen |= fs_scr; g_fs_small |= fs_sml; }      /* [witchtime] the dither */
+        uint8_t fs_shw = vt->shadow ? shadow_w_bit(t->b.width) : 0;
+        if (s == 1) { g_fs_screen |= fs_scr; g_fs_small |= fs_sml; g_fs_shadow_w |= fs_shw; }      /* [witchtime] the dither; [lm3] #106 shadow texel-size UBOs */
         EView e;
         /* [lm3] issue 46: several NVNtextures over the same pool memory share one VTex (vt_get2 / nvn_front_tex_same):
          * compare the underlying VTex so sampling a bound depth or colour target through an alias enters feedback layout
@@ -2939,13 +2951,13 @@ static void resolve_sampler(int s, VStage *v, int i) {
                 !(s == 1 && u == 14 && m->res_is64) && !(s == 5 && vt->rs) &&
                 m->t == t && m->res_vt == vt && vt->attach_gen != g_attach_gen && m->res_vt_touch == vt->touch_gen) {
                 static int said;
-                if ((m->res_view != g_dtex[g_ndtex].view || m->vk_smp != g_dtex[g_ndtex].smp || m->res_fs_screen != fs_scr || m->res_fs_small != fs_sml) && !said++)
+                if ((m->res_view != g_dtex[g_ndtex].view || m->vk_smp != g_dtex[g_ndtex].smp || m->res_fs_screen != fs_scr || m->res_fs_small != fs_sml || m->res_fs_shadow_w != fs_shw) && !said++)
                     printf("nvn_vk_texmemo: FAILED: resolved sampler mismatch stage %d unit %u\n", s, u);
             }
             m->res_vt = vt; m->res_view = g_dtex[g_ndtex].view;
             m->res_batch = g_tex_batch_gen; m->res_attach = g_attach_gen;
             m->res_vt_touch = vt->touch_gen; m->res_tex_gen = R.tex_mem_gen;
-            m->res_dim = (uint8_t)dim; m->res_fs_screen = (uint8_t)fs_scr; m->res_fs_small = (uint8_t)fs_sml;
+            m->res_dim = (uint8_t)dim; m->res_fs_screen = (uint8_t)fs_scr; m->res_fs_small = (uint8_t)fs_sml; m->res_fs_shadow_w = fs_shw;
             m->res_is64 = (uint8_t)(t->b.width == 64 && t->b.height == 64);
             m->res_ok = 1;
         }
@@ -4933,6 +4945,62 @@ static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexT
  * Shibuya) waited for the whole previous frame on the GPU. The draw is in the command buffer being recorded once its
  * preparation has ended (nothing between that and the draw call submits): that one is named. */
 static CB *g_dw_cb[32]; static int g_dw_n;
+/* [lm3] issue 106: LM3's shadow PCF shaders snap shadow UVs to floor(uv * shadow_wh + 0.5) * inv_shadow_wh using
+ * CPU-uploaded (w, h, 1/w, 1/h) float quads in CB6 (0x000..0x1ff, 32 lights for sampler2DArrayShadow) and CB3 (for
+ * sampler2DShadow). When shadow_scale > 1, scale matching (w, h, 1/w, 1/h) quads for the scaled shadow map sizes
+ * bound to this draw so PCF samples the true scaled texel grid instead of snapping back to 1x texels. */
+static void shadow_ubo_ref(uint64_t addr, uint64_t size, unsigned n, uint8_t wmask, uint64_t sal, BufRef *b) {
+    float sh = rs_shadow_scale();
+    if (sh <= 1.0f || size < 16 || size > 16384) { buf_ref(addr, size, sal, b); return; }
+    for (int k = 0; k < 16; k++) {
+        ShUboCache *e = &g_sh_ubo[k];
+        if (e->gen == R.gen && e->size == size && e->addr == addr && e->n == n && e->wmask == wmask && e->sh == sh) {
+            if (e->patched) { b->zero = 0; b->buf = R.ring; b->off = e->off; b->size = size; return; }
+            buf_ref(addr, size, sal, b);
+            return;
+        }
+    }
+    const float *f = (const float *)P(addr);
+    uint32_t limit = (uint32_t)((n == 6 ? (size < 0x200 ? size : 0x200) : (size < 4096 ? size : 4096)) >> 2);
+    uint32_t step = n == 6 ? 4u : 1u;
+    int hit = 0;
+    for (uint32_t i = 0; i + 4 <= limit; i += step) {
+        float w = f[i], h = f[i + 1];
+        if (w != h) continue;
+        int wi = (int)w;
+        uint8_t wb = (float)wi == w ? shadow_w_bit(wi) : 0;
+        if (wb && (wb & wmask) && fabsf(w * f[i + 2] - 1.0f) < 1e-4f && fabsf(h * f[i + 3] - 1.0f) < 1e-4f) { hit = 1; break; }
+    }
+    if (!hit) {
+        ShUboCache *e = &g_sh_ubo[g_sh_ubo_rr++ & 15];
+        e->addr = addr; e->size = size; e->off = 0; e->gen = R.gen; e->sh = sh; e->n = (uint8_t)n; e->wmask = wmask; e->patched = 0;
+        buf_ref(addr, size, sal, b);
+        return;
+    }
+    static uint8_t tmp[16384];
+    memcpy(tmp, f, (size_t)size);
+    float *pf = (float *)tmp;
+    float maxd = V.props.limits.maxImageDimension2D ? (float)V.props.limits.maxImageDimension2D : 4096.0f;
+    for (uint32_t i = 0; i + 4 <= limit; i += step) {
+        float w = pf[i], h = pf[i + 1];
+        if (w != h) continue;
+        int wi = (int)w;
+        uint8_t wb = (float)wi == w ? shadow_w_bit(wi) : 0;
+        if (wb && (wb & wmask) && fabsf(w * pf[i + 2] - 1.0f) < 1e-4f && fabsf(h * pf[i + 3] - 1.0f) < 1e-4f) {
+            float sw = w * sh;
+            if (sw > maxd) sw = maxd;
+            float siw = 1.0f / sw;
+            pf[i] = pf[i + 1] = sw;
+            pf[i + 2] = pf[i + 3] = siw;
+            if (step == 1u) i += 3u;
+        }
+    }
+    uint64_t off = ring_raw(tmp, size);
+    ShUboCache *e = &g_sh_ubo[g_sh_ubo_rr++ & 15];
+    e->addr = addr; e->size = size; e->off = off; e->gen = R.gen; e->sh = sh; e->n = (uint8_t)n; e->wmask = wmask; e->patched = 1;
+    g_rs_sh_ubo++;
+    b->zero = 0; b->buf = R.ring; b->off = off; b->size = size;
+}
 static int draw_prepare(unsigned prim) {
     g_dw_n = 0;
     g_dp_fs_stores = 0;
@@ -5029,7 +5097,7 @@ static int draw_prepare(unsigned prim) {
         ((VTex *)R.depth.tex->vk)->feedback = 0;
     }
     g_ndtex = 0;
-    g_movie_y = 0; g_fs_screen = g_fs_small = 0;
+    g_movie_y = 0; g_fs_screen = g_fs_small = 0; g_fs_shadow_w = 0;
     for (int j = 0; j < nsv; j++) for (int i = 0; i < sv[j]->nsmp; i++) resolve_sampler(sx[j], sv[j], i);
     {   int m = g_movie_y && g_rs_bw * 9 != g_rs_bh * 16 && R.ncol > 0 && R.col[0].tex && wintex_is(R.col[0].tex);      /* [witchtime] a movie in a window texture not of 16:9 */
         if (m != g_movie_draw) { g_movie_draw = m; R.dyn_dirty = 1; } }
@@ -5066,7 +5134,10 @@ static int draw_prepare(unsigned prim) {
             b->zero = 0; b->buf = R.ring;
             if (n == 2) { b->off = c2_ref(s); b->size = sizeof R.c2[s]; }
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
-            else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b);
+            else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) {
+                if (s == 1 && g_fs_shadow_w && (n == 6 || n == 3)) shadow_ubo_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, n, g_fs_shadow_w, sal, b);
+                else buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b);
+            }
             else { b->zero = 1; b->buf = R.zero; b->off = 0; b->size = 65536; }
         }
         for (uint32_t sm = v->ssbos & 0xffffu; sm; sm &= sm - 1) {
@@ -7824,6 +7895,7 @@ static void vkd_shutdown(void) {
     if (RS_ON && g_sf_draws) printf("nvn_vk_scale: %lld draws below 1.0 that store into kept images drawn again at the game's size (issue 147; HL_VK_STOREFULL=0 off)\n", (long long)g_sf_draws);      /* [witchtime] */
     if (RS_ON) printf("nvn_vk_scale: resolution scale %.3f (shadow %.2f): %lld images made scaled, %lld fragment stages translated in this run for it (%lld of them read the pixel position, %lld fetch texels by integer position), %lld uploads into and %lld read-backs from a scaled image, %lld copies / blits touching one\n",
                       (double)rs_scale(), (double)rs_shadow_scale(), (long long)g_rs_images, (long long)g_rs_stages, (long long)g_rs_fcs, (long long)g_rs_tf, (long long)g_rs_up, (long long)g_rs_down, (long long)g_rs_blits);
+    if (g_rs_sh_ubo) printf("nvn_vk_scale: shadow texel-size UBOs scaled: %lld\n", (long long)g_rs_sh_ubo);
     if (RS_ON) printf("nvn_vk_scale: the scaled images made took %.0f MB of device memory in all\n", (double)g_rs_bytes / 1048576.0);      /* PR #8 review */
     if (g_rs_pre_queued) printf("nvn_vk_scale: scaled translations made ahead (for another scale or aspect ratio; HL_VK_RS_PREP=0 off): %lld made, %lld in the cache already, %lld not reached (of %lld fragment stages)\n",
                                 (long long)g_rs_pre_made, (long long)g_rs_pre_had, (long long)(g_rs_pre_queued - g_rs_pre_made - g_rs_pre_had), (long long)g_rs_pre_queued);      /* [witchtime] */
