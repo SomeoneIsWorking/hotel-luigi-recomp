@@ -633,7 +633,7 @@ static void slot_wait(Slot *s) {
     oq_land((int)(s - R.slot));                    /* [Recomps#1] counter reports of this command buffer */
     lr_land((int)(s - R.slot));                    /* [Recomps#1] finding 118: texels the game reads on the CPU */
     s->pending = 0;
-    if (s->serial > R.done) { R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on */
+    if (s->serial > R.done) { MemoryBarrier(); R.done = s->serial; nvn_front_done_moved(); }      /* finding 138: a game thread waiting for this fence goes on */
 }
 static void garbage_collect(void);
 static uint32_t g_tset_gen = 1;                   /* texture descriptor sets live as long as the command buffer whose pools they come from */
@@ -6043,12 +6043,13 @@ static void exec(const Cmd *m, int depth) {
         unsigned type = (unsigned)a[0];
         if (type < 32 && !InterlockedExchange(&said[type], 1)) printf("nvn_vk: nvnCommandBuffer%sCounter type %u (first use)\n", m->op == OP_COUNTER_RESET ? "Reset" : "Report", type);
         if (type > 1) { static char msg[80]; snprintf(msg, sizeof msg, "nvnCommandBuffer%sCounter of counter type %u (needs a GPU query)", m->op == OP_COUNTER_RESET ? "Reset" : "Report", type); nvn_vk_missing(msg); break; }
-        if (type == 1 && (m->op == OP_COUNTER_RESET || g_oq_on)) {
+        if (type == 1) {
             if (!R.recording) cmd_begin();
             int in_pass = R.in_pass;
             oq_end();
-            if (m->op == OP_COUNTER_RESET) { oq_event(OQ_EV_RESET, 0); g_oq_on = 1; }
+            if (m->op == OP_COUNTER_RESET) oq_event(OQ_EV_RESET, 0);
             else { oq_event(OQ_EV_REPORT, a[1]); g_oq_reports++; }
+            g_oq_on = 1;
             if (in_pass) oq_begin();                                            /* counting goes on in this pass */
             break;
         }
@@ -6422,7 +6423,8 @@ static void vk_flush(void *arg) { (void)arg; if (V.alive) cmd_submit(NULL, NULL)
 /* [lm3] nvnQueueFinish. Luigi's Mansion 3 calls it once a frame, so the wait for the GPU (1 ms in its lobby) was part of
  * every frame. By the time this job runs, the batches before it are replayed: what they read from the game's memory is
  * in the ring or in kept buffers, and the game may write its buffers again. The wait itself is only owed when the GPU
- * still has something to bring back into the game's memory (a read-back, a counter report, a GPU copy).
+ * still has a read-back or GPU copy to bring back into the game's memory (SAMPLES_PASSED occlusion queries are
+ * triple-buffered and land via oq_poll / slot_poll / vk_sync_wait before the game's fence wait returns).
  * HL_VK_FINISH_WAIT=1: always wait, as before. */
 static void vk_finish(void *arg) {
     static int always = -1;
@@ -6430,8 +6432,9 @@ static void vk_finish(void *arg) {
     if (!V.alive) return;
     if (always < 0) always = getenv("HL_VK_FINISH_WAIT") && atoi(getenv("HL_VK_FINISH_WAIT"));
     int owed = always || g_ngcp || g_cb_live;      /* not g_cb_nkept: a kept compute buffer lands when the game touches its range (cb_kept_land) */
-    for (int i = 0; i < NSLOT && !owed; i++) owed = g_oq_nev[i] || g_lr_nev[i];
-    if (owed) cmd_wait_all(); else cmd_submit(NULL, NULL);
+    for (int i = 0; i < NSLOT && !owed; i++) owed = g_lr_nev[i] != 0;
+    if (owed) cmd_wait_all();
+    else { oq_poll(); cmd_submit(NULL, NULL); }
 }
 static void sync_ran(SyncObj *o) { if (InterlockedIncrement(&o->ran) > o->posted) o->unsafe = 1; nvn_front_done_moved(); }      /* finding 138: after s (nvn_gl.c sync_fast_done reads ran, then s); a game thread waiting for it looks again */
 static void vk_fence(void *arg) { SyncJob *j = arg; if (j->o->dead || !V.alive) return; j->o->s = (void *)(uintptr_t)(cmd_submit(NULL, NULL) + 1); sync_ran(j->o); }
@@ -7973,7 +7976,11 @@ static void vkd_shutdown(void) {
     g_lr_nfree = 0;
     for (int i = 0; g_vrc && i < VRC_N; i++) if (g_vrc[i].state == VR_KEPT) vrc_drop(&g_vrc[i]);      /* (no table before the first stream: a stop while loading) */
     vrc_collect();
+    if (g_oq_queries || g_oq_reports || g_oq_lost)
+        printf("nvn_vk: SAMPLES_PASSED: %lld queries, %lld reports, %lld lost, running total %llu\n",
+               (long long)g_oq_queries, (long long)g_oq_reports, (long long)g_oq_lost, (unsigned long long)g_oq_run);
     if (g_oq_pool) { vkDestroyQueryPool(V.device, g_oq_pool, NULL); g_oq_pool = NULL; }
+    g_oq_on = 0; g_oq_open = -1;
     g_cb_live = g_cb_pending = g_ncdisp = 0;
     for (int i = 0; i < g_warm_nvs; i++) { vkDestroyShaderModule(V.device, g_warm_vs[i]->mod, NULL); free(g_warm_vs[i]); }      /* [witchtime] warm_main's vertex stages */
     g_warm_nvs = 0;
