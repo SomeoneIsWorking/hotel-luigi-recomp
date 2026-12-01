@@ -7373,6 +7373,7 @@ static void prep_first_hold(LONG64 frame) {
     }
     fflush(stdout);
 }
+static char g_rt_shot[300];                        /* [hotelluigi] nvn_vk_rt.c (rt_cmd): a picture to save at the next present */
 static void vk_present(void *arg) { vk_present2(arg, 0); }
 static void vk_present2(void *arg, int progress) {
     PresentJob *j = arg;
@@ -7434,6 +7435,7 @@ static void vk_present2(void *arg, int progress) {
     { int step = nvn_front_take_step_shot(); if (step && vt) { char path[300]; const char *dir = getenv("HL_SHOT_DIR"); snprintf(path, sizeof path, "%s%sstep_%03d.bmp", dir ? dir : "", dir ? "/" : "", step - 1); save_bmp_vk(path, vt); } }
     nvn_front_draw_tag_clear();
     if (j->shot_fight && vt) { char path[300]; const char *dir = getenv("HL_SHOT_DIR"); snprintf(path, sizeof path, "%s%sfight_%05d.bmp", dir ? dir : "", dir ? "/" : "", j->shot_fight); save_bmp_vk(path, vt); printf("shot: fight frame %d saved at presented frame %lld (Vulkan)\n", j->shot_fight, (long long)frame); }      /* session 13, HL_SHOT_FIGHT */
+    if (vt && g_rt_shot[0]) { save_bmp_vk(g_rt_shot, vt); printf("nvn_vk_rt: shot %s\n", g_rt_shot); fflush(stdout); g_rt_shot[0] = 0; }      /* [hotelluigi] nvn_vk_rt.c HL_RT_CMD shot */
     if (vt && (frame == shot || (every > 0 && frame >= shot_from && frame <= shot_to && frame % every == 0))) {
         char path[300];
         const char *dir = getenv("HL_SHOT_DIR");

@@ -33,8 +33,8 @@ typedef struct VStage {
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
-static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind); static float rt_bake(void);      /* nvn_vk_rt.c */
-typedef struct { int stage, code_len, serial, rs, nograin, notaa, rtsh; uint32_t hdr, iout; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed; notaa: LM3 AAPostProcess pass-through (1 = t0, 2 = t1) when upscaling is active */
+static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind, float k); static float rt_bake(void); static int rt_bake_gen(void);      /* nvn_vk_rt.c */
+typedef struct { int stage, code_len, serial, rs, nograin, notaa, rtsh; float rtk; uint32_t hdr, iout; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed; notaa: LM3 AAPostProcess pass-through (1 = t0, 2 = t1) when upscaling is active */
 static CRITICAL_SECTION g_sh_lock;
 static CONDITION_VARIABLE g_sh_cv, g_jq_cv;        /* g_sh_cv: something was finished; g_jq_cv: a job was queued */
 /* ---- Session 12: the freeze watchdog's wait registry (nvn_vk_wd.c writes the report). Every wait of ours that has no
@@ -184,7 +184,7 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     o->notaa = s == 1 && fsr_want() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
     o->iout = s == 1 ? st->iout : 0;
-    o->rtsh = s == 1 ? st->rtsh : 0;           /* [hotelluigi] HL_RAY_TRACING=1: set by rt_draw: 1 a shadowed light's stage, 2 a material with light probes, 0x40 + unit a material with a lightmap at that unit */
+    o->rtsh = s == 1 ? st->rtsh : 0; o->rtk = o->rtsh > 1 ? rt_bake() : 0.0f;           /* rtk: the bake it is made for, kept here as rs is; */ /* [hotelluigi] HL_RAY_TRACING=1: set by rt_draw: 1 a shadowed light's stage, 2 a material with light probes, 0x40 + unit a material with a lightmap at that unit */
     if (st->ctl[3] && st->ctl[4]) { o->cdata = st->code - (s == 5 ? 0 : 0x30) + st->ctl[4]; o->cdata_size = st->ctl[3]; }      /* a compute stage has no program header */
     memcpy(o->local, st->local, sizeof o->local); o->smem = st->smem_bytes; o->lmem = st->lmem_bytes; memcpy(o->tess, st->tess, sizeof o->tess);
     return 1;
@@ -219,7 +219,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->iout) { h = fnv(h, "io1", 3); h = fnv(h, &o->iout, 4); }      /* [issue 131] integer colour targets: another translation; without them the hash is the one it always was */
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
-    if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { float k = rt_bake(); h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &k, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
+    if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &o->rtk, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
     if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
     if (o->rs) h = fnv(h, "rs5", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
@@ -489,7 +489,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
                     if (ng) { memcpy(ng, out.glsl, head); strcpy(ng + head, body); free(out.glsl); out.glsl = ng; }
                 }
             }
-            if (src->rtsh) rt_shadow_text(&out, in.tex_base, src->rtsh);      /* [hotelluigi] nvn_vk_rt.c: the shadow lookups take the ray-traced mask */
+            if (src->rtsh) rt_shadow_text(&out, in.tex_base, src->rtsh, src->rtk);      /* [hotelluigi] nvn_vk_rt.c: the shadow lookups take the ray-traced mask */
             if (getenv("HL_VK_GLSLDUMP")) {          /* [Recomps#1] TEST ONLY: HL_VK_GLSLDUMP (nvn_vk_draw.c), named by the variant hash v->h gets below */
                 uint32_t dep = s == 0 ? out.int_dep : 0, ck[4] = { v->key[0] & dep, v->key[1] & dep, v->key[2] & out.tex_units, v->key[3] & out.tex_units };
                 glsl_dump(src->serial, s, fnv(fnv(v->hb, ck, 16), &v->fo, 4), out.glsl);
@@ -578,9 +578,10 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
     if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != fsr_want()) { st->notaa = fsr_want(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
-    if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }
-    if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [issue 131] the draw's targets changed between integer and not */      /* [witchtime] HDR on or off, or another peak / white */
+    if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
+    if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [issue 131] the draw's targets changed between integer and not */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
+    if (s == 1 && st->rtsh > 1 && st->rt_gen != rt_bake_gen()) { st->rt_gen = rt_bake_gen(); st->vk = v = NULL; }      /* [hotelluigi] nvn_vk_rt.c HL_RT_CMD: the bake changed while the game ran */
     if (v && v->state == 2 && v->fo == fo && key_fits(s, key, v->key, v->dep, v->tex_units)) return v->ok ? v : NULL;
     if (!ssrc_of(&src, p, s)) return NULL;
     if (s != 5 && skip_active()) {                 /* shader_wait = skip: only what is ready */
