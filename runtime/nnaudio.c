@@ -13,13 +13,17 @@
  * AudioOutBuffer is only touched through these functions, so the field order inside its 0x28 bytes is ours
  * (the same as in the public SDK headers): +0 next, +8 data, +0x10 capacity, +0x18 data size, +0x20 data offset.
  *
- * Host side: every appended buffer is copied (6 channels are mixed down to stereo) and handed to waveOut at once.
+ * Host side: every appended buffer is copied and handed to waveOut at once, with the channels the game was granted:
+ * 2, or 6 (FL FR FC LFE RL RR, the order of a 5.1 device) with audio_output = surround. A device with fewer speakers
+ * gets the back end's own mix-down (SDL audio; on Windows 6 channels always go through SDL, plain waveOut PCM has no
+ * channel layout).
  * A buffer is "released" when the device has finished playing its copy, in the order it was appended; the
  * guest's event is signalled then. Without an output device the buffers are released by the clock instead.
  *
  * Environment: HL_WAV=<file>          write the first 30 s of what is played to a WAV file
- *              HL_AUDIO_CHANNELS=6    grant 6 channels when the game asks for them (default: stereo, the game
- *                                       then does its own mix-down, as on a console set to stereo output)
+ *              HL_AUDIO_CHANNELS=6|2  overrides graphics.ini audio_output: 6 grants the 6 channels the game asks for
+ *                                       (5.1 output), 2 grants stereo (the game then does its own mix-down, as on a
+ *                                       console set to stereo output)
  *              HL_AUDIO_LOG=1         print the statistics every second instead of every 10 s
  *              HL_AUDIO_MUTE=1        no host device (clock-driven)
  *              HL_AUDIO_SDL=1         Windows: use SDL audio from the start instead of waveOut
@@ -41,6 +45,7 @@
 #include <mmsystem.h>
 #include "runtime.h"
 #include "hostrt.h"
+#include "gfx_options.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -65,7 +70,7 @@ void os_signal_event(uint64_t key);
 
 typedef struct {
     WAVEHDR hdr;
-    int16_t *pcm;                                     /* host copy, stereo */
+    int16_t *pcm;                                     /* host copy, g_channels */
     size_t capacity;                                  /* bytes allocated for pcm */
     uint64_t guest;                                   /* the guest's AudioOutBuffer */
     LONGLONG due;                                     /* clock-driven mode: when it has been "played" */
@@ -113,6 +118,7 @@ static const char g_device_name[] = "AudioTvOutput";
 /* statistics, protected by g_lock */
 static unsigned long long g_total_appended, g_total_released, g_total_dropped, g_nonsilent_seconds;
 static unsigned g_sec_appended, g_sec_released, g_sec_peak, g_sec_polls, g_sec_empty;
+static unsigned g_ch_peak[6];                         /* loudest sample of each channel in this run: shows which of the 6 the game uses */
 /* Underruns (bounded round 2026-10-09): the device played every buffer it had while the output was started, i.e. the
  * game did not append the next one in time; the listener hears a gap until the next AppendAudioOutBuffer. Counted from
  * the first buffer with sound on (before it the game's mixer may legitimately idle). audio_report prints them. */
@@ -140,8 +146,8 @@ static LONGLONG now_ticks(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); 
 
 static void wav_header(void) {
     unsigned char h[44];
-    uint32_t data = (uint32_t)g_wav_bytes, riff = data + 36, rate = (uint32_t)g_rate, bytes_per_sec = rate * 4;
-    uint16_t fmt = 1, ch = 2, align = 4, bits = 16;
+    uint32_t data = (uint32_t)g_wav_bytes, riff = data + 36, rate = (uint32_t)g_rate, bytes_per_sec = rate * 2 * (uint32_t)g_channels;
+    uint16_t fmt = 1, ch = (uint16_t)g_channels, align = (uint16_t)(2 * g_channels), bits = 16;
     uint32_t fmt_size = 16;
     memcpy(h, "RIFF", 4); memcpy(h + 4, &riff, 4); memcpy(h + 8, "WAVEfmt ", 8); memcpy(h + 16, &fmt_size, 4);
     memcpy(h + 20, &fmt, 2); memcpy(h + 22, &ch, 2); memcpy(h + 24, &rate, 4); memcpy(h + 28, &bytes_per_sec, 4);
@@ -154,35 +160,21 @@ static void wav_header(void) {
 
 static int16_t sat16(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
-/* Copies a guest buffer to host stereo samples; returns the number of frames and the peak amplitude. */
+/* Copies a guest buffer to the host's (same channels, the device volume applied); returns the number of frames and the peak amplitude. */
 static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak_out) {
-    unsigned frames = (unsigned)(bytes / (2u * (unsigned)g_channels)), peak = 0;
-    size_t need = (size_t)frames * 4;
+    unsigned ch = (unsigned)g_channels, frames = (unsigned)(bytes / (2u * ch)), n = frames * ch, peak = 0;
+    size_t need = (size_t)n * 2;
     if (need > s->capacity || !s->pcm) {
         free(s->pcm);
         s->capacity = need < 4096 ? 4096 : need;
         s->pcm = malloc(s->capacity);
     }
     int16_t *out = s->pcm;
-    for (unsigned i = 0; i < frames; i++) {
-        float l, r;
-        if (g_channels == 6) {                        /* FL FR FC LFE RL RR */
-            const int16_t *p = in + (size_t)i * 6;
-            l = p[0] + 0.707f * p[2] + 0.251f * p[3] + 0.707f * p[4];
-            r = p[1] + 0.707f * p[2] + 0.251f * p[3] + 0.707f * p[5];
-        } else if (g_channels == 1) {
-            l = r = in[i];
-        } else {
-            const int16_t *p = in + (size_t)i * (unsigned)g_channels;
-            l = p[0];
-            r = p[1];
-        }
-        int li = (int)(l * g_volume), ri = (int)(r * g_volume);
-        out[i * 2] = sat16(li);
-        out[i * 2 + 1] = sat16(ri);
-        unsigned a = (unsigned)abs(out[i * 2]), b = (unsigned)abs(out[i * 2 + 1]);
+    for (unsigned i = 0; i < n; i++) {
+        out[i] = sat16((int)((float)in[i] * g_volume));
+        unsigned a = (unsigned)abs(out[i]);
         if (a > peak) peak = a;
-        if (b > peak) peak = b;
+        if (a > g_ch_peak[i % ch]) g_ch_peak[i % ch] = a;
     }
     *peak_out = peak;
     return frames;
@@ -192,9 +184,10 @@ static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak
 static unsigned add_tone(int16_t *pcm, unsigned frames, unsigned peak) {
     for (unsigned i = 0; i < frames; i++, g_tone_phase++) {
         int v = (int)(3000.0 * sin(6.283185307179586 * 440.0 * (double)g_tone_phase / g_rate));
-        for (int k = 0; k < 2; k++) {
-            pcm[i * 2 + k] = sat16(pcm[i * 2 + k] + v);
-            unsigned a = (unsigned)abs(pcm[i * 2 + k]);
+        for (int k = 0; k < 2; k++) {                 /* front left and right */
+            int16_t *p = &pcm[i * (unsigned)g_channels + (unsigned)k];
+            *p = sat16(*p + v);
+            unsigned a = (unsigned)abs(*p);
             if (a > peak) peak = a;
         }
     }
@@ -271,6 +264,12 @@ static DWORD WINAPI audio_thread(LPVOID arg) {
     }
 }
 
+/* What the output device has for the game: 6 with audio_output = surround (HL_AUDIO_CHANNELS wins), else 2. */
+int audio_output_channels(void) {
+    const char *env = getenv("HL_AUDIO_CHANNELS");
+    return (env ? atoi(env) == 6 : gfx_options()->surround) ? 6 : 2;
+}
+
 static void audio_InitializeAudioOutParameter(Ctx *c) {   /* (AudioOutParameter *): u32 sampleRate, u16 channelCount, u16 reserved */
     wr32(A0, 0);
     wr16(A0 + 4, 0);
@@ -283,8 +282,8 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
     g_audio_out = A0;
     g_event = A1;
     g_rate = want_rate ? (int)want_rate : 48000;
-    const char *env = getenv("HL_AUDIO_CHANNELS");
-    g_channels = want_channels == 6 && env && atoi(env) == 6 ? 6 : 2;
+    g_channels = want_channels == 6 && audio_output_channels() == 6 ? 6 : 2;
+    memset(g_ch_peak, 0, sizeof g_ch_peak);
     g_head = g_tail = g_rel_head = g_rel_tail = g_relc = g_out = 0;
     g_frames_submitted = 0;
     g_started = 0;
@@ -295,11 +294,11 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
         WAVEFORMATEX f;
         memset(&f, 0, sizeof f);
         f.wFormatTag = WAVE_FORMAT_PCM;
-        f.nChannels = 2;
+        f.nChannels = (WORD)g_channels;
         f.nSamplesPerSec = (DWORD)g_rate;
         f.wBitsPerSample = 16;
-        f.nBlockAlign = 4;
-        f.nAvgBytesPerSec = (DWORD)g_rate * 4;
+        f.nBlockAlign = (WORD)(2 * g_channels);
+        f.nAvgBytesPerSec = (DWORD)g_rate * f.nBlockAlign;
 #ifdef _WIN32
         {   /* [issue 182] the devices and the one Windows prefers: a game silent on one PC shows nothing else in the log */
             DWORD id = (DWORD)-1, flags = 0;
@@ -320,7 +319,7 @@ static void audio_OpenDefaultAudioOut(Ctx *c) {       /* (AudioOut *, nn::os::Sy
         /* [issue 182] Windows waveOutOpen(WAVE_MAPPER) can fail with error 2 (preferred device -1) while the
          * launcher's SDL audio plays fine: fall back to SDL audio, or take it from the start with HL_AUDIO_SDL=1. */
         g_sdl = 0;
-        if (getenv("HL_AUDIO_SDL")) {
+        if (getenv("HL_AUDIO_SDL") || g_channels > 2) {   /* 6 channels: SDL names the 5.1 layout and mixes down for a stereo device */
             r = sdl_waveOutOpen(&g_wave, WAVE_MAPPER, &f, (DWORD_PTR)g_wake, 0, CALLBACK_EVENT);
             g_sdl = r == MMSYSERR_NOERROR;
         } else {
@@ -418,9 +417,10 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
                 if ((g_total_appended & 63) == 0) fflush(hf);
             }
         }
-        if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * 4) {
-            fwrite(s->pcm, 4, frames, g_wav);
-            g_wav_bytes += (unsigned long long)frames * 4;
+        unsigned block = 2u * (unsigned)g_channels;   /* bytes per frame */
+        if (g_wav && g_wav_bytes < (unsigned long long)WAV_SECONDS * (unsigned)g_rate * block) {
+            fwrite(s->pcm, block, frames, g_wav);
+            g_wav_bytes += (unsigned long long)frames * block;
         }
         if (g_wave) {
             if (g_started && g_heard && g_frames_submitted) {
@@ -432,7 +432,7 @@ static void audio_AppendAudioOutBuffer(Ctx *c) {      /* (AudioOut *, AudioOutBu
             g_frames_submitted += frames;
             memset(&s->hdr, 0, sizeof s->hdr);
             s->hdr.lpData = (LPSTR)s->pcm;
-            s->hdr.dwBufferLength = frames * 4;
+            s->hdr.dwBufferLength = frames * block;
             MMRESULT wr = waveOutPrepareHeader(g_wave, &s->hdr, sizeof s->hdr);
             if (wr == MMSYSERR_NOERROR) {
                 if ((wr = waveOutWrite(g_wave, &s->hdr, sizeof s->hdr)) == MMSYSERR_NOERROR) s->prepared = 1;
@@ -480,6 +480,8 @@ void audio_report(FILE *out) {
                  "underruns (device ran dry while started, after the first sound): %llu, %.1f ms in all, longest %.1f ms; host lead %u buffers; %llu s with sound\n",
             g_rate, g_channels, g_total_appended, g_total_released, g_total_dropped, g_queue_max,
             g_underruns, (double)g_underrun_ticks * 1000.0 / f, (double)g_underrun_longest * 1000.0 / f, g_lead, g_nonsilent_seconds);
+    if (g_channels == 6) fprintf(out, "nn::audio: loudest sample per channel: front left %u, front right %u, centre %u, LFE %u, rear left %u, rear right %u\n",
+                                 g_ch_peak[0], g_ch_peak[1], g_ch_peak[2], g_ch_peak[3], g_ch_peak[4], g_ch_peak[5]);
     fprintf(out, "nn::audio: appends that found the device's own play position at the end of everything submitted (the output had no samples left): %llu of %llu\n", g_starved, g_total_appended);
 }
 

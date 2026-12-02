@@ -119,6 +119,7 @@ const std::vector<SettingDef>& setting_defs()
 			 {"it", "Italian"}, {"nl", "Dutch"}, {"ja", "Japanese"}, {"ko", "Korean"},
 			 {"zh-Hans", "Chinese (Simp.)"}, {"zh-Hant", "Chinese (Trad.)"}},
 			4},
+		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};

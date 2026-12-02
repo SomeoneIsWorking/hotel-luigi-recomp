@@ -202,6 +202,12 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[lr].val[g_cur[lr]], "es-419") && row_restart(lr));
         assert(gfx_ini_get("language", buf, sizeof buf) && !strcmp(buf, "es-419"));
     }
+    {   /* #132 audio output row: stereo by default, surround is written to graphics.ini and needs a restart */
+        int ar = row_of("audio_output");
+        assert(ar >= 0 && row_count(ar) == 2 && k_rows[ar].apply == A_RESTART && g_cur[ar] == 0 && !gfx_options()->surround);
+        change(ar, 1, 0);
+        assert(row_restart(ar) && gfx_ini_get("audio_output", buf, sizeof buf) && !strcmp(buf, "surround"));
+    }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
         assert(up >= 0 && row_count(up) == 16 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
