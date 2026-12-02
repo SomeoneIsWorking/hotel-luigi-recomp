@@ -385,6 +385,15 @@
         { "label": "Chinese (Trad.)", "set": { "language": "zh-Hant" } }
       ],
       "defaults": { "language": "auto" }
+    },
+    {
+      "id": "audio_output", "label": "Audio output", "group": "General",
+      "help": "5.1 surround sends the game's own 5.1 mix to a 5.1 or 7.1 output. Stereo lets the game mix down to two channels.",
+      "choices": [
+        { "label": "Stereo", "set": { "audio_output": "stereo" } },
+        { "label": "5.1 surround", "set": { "audio_output": "surround" } }
+      ],
+      "defaults": { "audio_output": "stereo" }
     }
   ]
 }

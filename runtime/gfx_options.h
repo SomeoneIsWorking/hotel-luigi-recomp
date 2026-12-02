@@ -42,6 +42,7 @@ typedef struct {
     float hdr_peak;         /* [witchtime] hdr_peak: the scene's brightest parts in nits with HDR on (80 .. 10000); 0 = auto (nvn_vk_draw.c hdr_var) */
     char language[16];      /* [lm3] language = auto ("") | en-US | en-GB | es | es-419 | fr | fr-CA | de | it | nl | ja | ko | zh-Hans | zh-Hant;
                              * env HL_LANGUAGE wins; read by nnmisc.c desired_language */
+    int surround;           /* [lm3] #132 audio_output = stereo (0) | surround (1: the game's 6 channels go to the device, nnaudio.c); env HL_AUDIO_CHANNELS wins */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */

@@ -15,7 +15,8 @@
 #define RET(v) (c->x[0] = (uint64_t)(v))
 
 static void nothing(Ctx *c) { (void)c; }
-static void ret2(Ctx *c) { RET(2); }
+int audio_output_channels(void);                    /* nnaudio.c */
+static void audio_channels(Ctx *c) { RET(audio_output_channels()); }
 
 /* pthread_once(pthread_once_t *, void (*)(void)): musl's once word, 0 = not run, 1 = running, 2 = done.
  * shortcut: waiters spin on Sleep(0) (as cxx_call_once below); fine for one-time init, upgrade if a profile shows it */
@@ -295,7 +296,7 @@ static const ImportDef b3_imports[] = {
     {"_ZN2nn2oe15UnmuteRecordingEv", nothing},
     {"_ZN2nn3hid29SetNpadHandheldActivationModeENS0_26NpadHandheldActivationModeE", nothing},
     {"_ZN2nn3hid15InitializeMouseEv", nothing},
-    {"_ZN2nn5audio41GetActiveAudioDeviceChannelCountForOutputEv", ret2},          /* the host output is opened as stereo */
+    {"_ZN2nn5audio41GetActiveAudioDeviceChannelCountForOutputEv", audio_channels},   /* 2, or 6 with audio_output = surround */
     {"_ZN2nn3hid13GetMouseStateEPNS0_10MouseStateE", hid_GetMouseState},
     {"_ZN2nn3hid20GetTouchScreenStatesILm1EEEiPNS0_16TouchScreenStateIXT_EEEi", hid_GetTouchScreenStates1},
     {"_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", hid_GetVibrationDeviceInfo},
