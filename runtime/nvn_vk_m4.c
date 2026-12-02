@@ -33,7 +33,7 @@ typedef struct VStage {
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
-typedef struct { int stage, code_len, serial, rs, nograin, notaa; uint32_t hdr; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed; notaa: LM3 AAPostProcess pass-through (1 = t0, 2 = t1) when upscaling is active */
+typedef struct { int stage, code_len, serial, rs, nograin, notaa; uint32_t hdr, iout; const uint8_t *code, *cdata; uint32_t cdata_size, local[3], smem, lmem, tess[4]; } SSrc;      /* tess: the evaluation stage's mode (Stage.tess); rs: a fragment stage translated for a scale other than 1.0, kept here because a worker may build it after the scale changed; notaa: LM3 AAPostProcess pass-through (1 = t0, 2 = t1) when upscaling is active */
 static CRITICAL_SECTION g_sh_lock;
 static CONDITION_VARIABLE g_sh_cv, g_jq_cv;        /* g_sh_cv: something was finished; g_jq_cv: a job was queued */
 /* ---- Session 12: the freeze watchdog's wait registry (nvn_vk_wd.c writes the report). Every wait of ours that has no
@@ -159,6 +159,20 @@ static int stage_fx(Stage *st) {
     return st->fx;
 }
 static uint32_t stage_hdr(Stage *st) { return g_hdr_var && stage_fx(st) == FX_GRAIN ? (uint32_t)g_hdr_var : 0; }      /* [witchtime] SSrc.hdr of a fragment stage: hdr_stage_text */
+/* [issue 131] Stage.iout / SSrc.iout: which colour targets of a draw have an integer format (bits 0..7) and which of those
+ * are signed (bits 8..15); the fragment stage is translated with outputs of that type (MxIn.int_out). */
+static uint32_t g_draw_iout;                       /* of the draw being prepared (draw_prepare) */
+static uint32_t iout_of(const int32_t *cfmt, int n) {
+    uint32_t io = 0;
+    for (int i = 0; i < n && i < 8; i++) switch (cfmt[i]) {
+    case VK_FORMAT_R8_SINT: case VK_FORMAT_R8G8_SINT: case VK_FORMAT_R8G8B8A8_SINT: case VK_FORMAT_R16_SINT: case VK_FORMAT_R16G16_SINT: case VK_FORMAT_R16G16B16A16_SINT:
+    case VK_FORMAT_R32_SINT: case VK_FORMAT_R32G32_SINT: case VK_FORMAT_R32G32B32A32_SINT: io |= 0x101u << i; break;
+    case VK_FORMAT_R8_UINT: case VK_FORMAT_R8G8_UINT: case VK_FORMAT_R8G8B8A8_UINT: case VK_FORMAT_R16_UINT: case VK_FORMAT_R16G16_UINT: case VK_FORMAT_R16G16B16A16_UINT:
+    case VK_FORMAT_R32_UINT: case VK_FORMAT_R32G32_UINT: case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_A2B10G10R10_UINT_PACK32: case VK_FORMAT_A2R10G10B10_UINT_PACK32: io |= 1u << i; break;
+    default: break;
+    }
+    return io;
+}
 static int ssrc_of(SSrc *o, const Prog *p, int s) {
     const Stage *st = &p->st[s];
     memset(o, 0, sizeof *o);
@@ -168,6 +182,7 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     o->nograin = s == 1 && gfx_options()->no_film_grain && fx == FX_GRAIN;
     o->notaa = s == 1 && fsr_want() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
+    o->iout = s == 1 ? st->iout : 0;
     if (st->ctl[3] && st->ctl[4]) { o->cdata = st->code - (s == 5 ? 0 : 0x30) + st->ctl[4]; o->cdata_size = st->ctl[3]; }      /* a compute stage has no program header */
     memcpy(o->local, st->local, sizeof o->local); o->smem = st->smem_bytes; o->lmem = st->lmem_bytes; memcpy(o->tess, st->tess, sizeof o->tess);
     return 1;
@@ -200,6 +215,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage != 5 && ld) h = fnv(h, &ld, 4);              /* [issue 26] HL_VK_LOOPDEBUG is another translation */
     if (o->hdr) { h = fnv(h, "hdr3", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
+    if (o->iout) { h = fnv(h, "io1", 3); h = fnv(h, &o->iout, 4); }      /* [issue 131] integer colour targets: another translation; without them the hash is the one it always was */
     if (o->nograin) h = fnv(h, "ng1", 3);      /* issue 86: another translation; with the grain on the hash is the one it always was */
     if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
@@ -434,6 +450,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         memset(&in, 0, sizeof in); memset(&out, 0, sizeof out);
         in.stage = s; in.code = src->code; in.code_len = src->code_len; in.cdata = src->cdata; in.cdata_size = src->cdata ? src->cdata_size : 0;
         in.int_attrs = v->key[0]; in.sint_attrs = v->key[1]; in.int_tex = v->key[2]; in.sint_tex = v->key[3]; in.force_out = v->fo;
+        in.int_out = src->iout & 0xff; in.sint_out = src->iout >> 8;
         if (s == 2) in.gs_prim = v->key[1];
         in.target = 1; in.binding_base = 40u * (unsigned)s; in.ssbo_base = 40u * (unsigned)s + 20; in.tex_base = 40u * (unsigned)s; in.image_base = 40u * (unsigned)s + 32; in.wmask_binding = 40u * (unsigned)s + 38;
         if (s == 5) {                              /* compute has a layout of its own (design, section 4): the bindings of stage 0 */
@@ -557,7 +574,8 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
     if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != fsr_want()) { st->notaa = fsr_want(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
-    if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
+    if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }
+    if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [issue 131] the draw's targets changed between integer and not */      /* [witchtime] HDR on or off, or another peak / white */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
     if (v && v->state == 2 && v->fo == fo && key_fits(s, key, v->key, v->dep, v->tex_units)) return v->ok ? v : NULL;
     if (!ssrc_of(&src, p, s)) return NULL;
@@ -2338,13 +2356,14 @@ static void scan_draw(Scan *s, unsigned prim) {
     g_scan_seen[slot] = tag;
     uint32_t key0[4] = {s->ints, s->sints, s->tex_int[0], s->tex_sint[0]}, key1[4] = {0, 0, s->tex_int[1], s->tex_sint[1]};
     VStage *vs = p0->st[0].vk, *fs = p1 ? p1->st[1].vk : NULL;
-    int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
+    uint32_t io = iout_of(s->sig.cfmt, s->sig.ncolor);      /* [issue 131] the look-ahead asks for the translation the draw will take */
+    int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && p1->st[1].iout == io && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
     int vs_made = fs_made && vs && vs->state == 2 && key_fits(0, key0, vs->key, vs->dep, vs->tex_units) && vs->fo == (fs && fs->ok ? fs->in_attr & ~(vs->out_attr & ~vs->fo) : 0);
     SSrc a, b;
     int has_a = 0, has_f = 0;
     if (!fs_made || !vs_made) {
         if (!fs_made && p1 && ssrc_of(&b, p1, 1)) {
-            has_f = 1;
+            has_f = 1; b.iout = io;
             uint64_t hf = ssrc_hb(&b);
             VStage *busy = NULL, *f2;
             EnterCriticalSection(&g_sh_lock);
@@ -2386,7 +2405,7 @@ static void scan_draw(Scan *s, unsigned prim) {
         return;
     }
     if (!has_a && !ssrc_of(&a, p0, 0)) return;
-    if (!has_f) has_f = p1 && ssrc_of(&b, p1, 1);
+    if (!has_f) { has_f = p1 && ssrc_of(&b, p1, 1); b.iout = io; }
     Job *j = calloc(1, sizeof *j + (size_t)a.code_len + a.cdata_size + 16 + (has_f ? (size_t)b.code_len + b.cdata_size + 16 : 0));
     uint8_t *d = j->data;
     j->kind = 2; j->k = k; memcpy(j->key0, key0, 16); memcpy(j->key1, key1, 16);
