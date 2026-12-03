@@ -1,4 +1,4 @@
-/* [hotelluigi] HL_RAY_TRACING=1 (EXPERIMENTAL, off by default, no graphics.ini key yet): hardware ray-traced ambient occlusion,
+/* [hotelluigi] ray_tracing = path_tracing | hybrid (or HL_RAY_TRACING=1, EXPERIMENTAL, off by default): hardware ray-traced ambient occlusion,
  * shadows and bounce light.
  * Included at the end of nvn_vk.c. Needs VK_KHR_acceleration_structure, VK_KHR_ray_query and VK_EXT_transform_feedback.
  *
@@ -163,17 +163,20 @@ extern const char *display_title_note;             /* display.c */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
 static int g_rt_mode = -1, g_rt_alt;
 static int rt_mode(void) {
-    if (g_rt_mode < 0) { g_rt_mode = (rt_env("HL_RT_AO", 1.0f) != 0.0f) | (rt_env("HL_RT_SHADOWS", 1.0f) != 0.0f) << 1 | (rt_env("HL_RT_GI", 1.0f) != 0.0f) << 2 | (rt_env("HL_RT_REFL", 1.0f) != 0.0f) << 3; if (rt_env("HL_RT_PT", 1.0f) != 0.0f) g_rt_mode = 28; g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f); }
+    if (g_rt_mode < 0) {
+        g_rt_mode = (rt_env("HL_RT_AO", 1.0f) != 0.0f) | (rt_env("HL_RT_SHADOWS", 1.0f) != 0.0f) << 1 | (rt_env("HL_RT_GI", 1.0f) != 0.0f) << 2 | (rt_env("HL_RT_REFL", 1.0f) != 0.0f) << 3;
+        if (rt_env("HL_RT_PT", gfx_options()->ray_tracing == 2 ? 0.0f : 1.0f) != 0.0f) g_rt_mode = 28;
+        g_rt_alt = (int)rt_env("HL_RT_ALT", 0.0f);
+    }
     return g_rt_alt > 0 && (F.frame / g_rt_alt) % 2 ? 0 : g_rt_mode;
 }
 static void rt_off(const char *why) { printf("nvn_vk_rt: ray tracing is off: %s\n", why); fflush(stdout); H.ok = -1; }
 
-/* nvn_vk_draw.c vkd_device_info, before the features are read: asked for only with HL_RAY_TRACING=1 (nobody else's device changes) */
+/* nvn_vk_draw.c vkd_device_info, before the features are read: asked for only when ray_tracing is on (nobody else's device changes) */
 static void **rt_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail) {
     static const char *const k[4] = {"VK_KHR_deferred_host_operations", "VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_EXT_transform_feedback"};
-    const char *e = getenv("HL_RAY_TRACING");
-    if (!e || !atoi(e)) return tail;
-    for (int i = 0; i < 4; i++) if (!has_name(dext, ndext, k[i])) { printf("nvn_vk_rt: HL_RAY_TRACING=1, but the GPU or its driver has no %s: ray tracing is off\n", k[i]); return tail; }
+    if (!gfx_options()->ray_tracing) return tail;
+    for (int i = 0; i < 4; i++) if (!has_name(dext, ndext, k[i])) { printf("nvn_vk_rt: ray tracing requested, but the GPU or its driver has no %s: ray tracing is off\n", k[i]); return tail; }
     for (int i = 0; i < 4; i++) D.exts[D.next++] = k[i];
     g_rt_as.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR; *tail = &g_rt_as; tail = &g_rt_as.pNext;
     g_rt_rq.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR; *tail = &g_rt_rq; tail = &g_rt_rq.pNext;
@@ -718,7 +721,7 @@ static int rt_setup(void) {                        /* render thread, once */
     H.inst = rt_buf(RT_KEEP * RT_INST * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1);
     H.em_buf = rt_buf(16 + 144 * 48, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, 0);
     H.ok = 1;
-    printf("nvn_vk_rt: HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) is set up\n");
+    printf("nvn_vk_rt: hardware ray tracing (%s, experimental) is set up\n", (rt_mode() & 16) ? "path tracing" : "hybrid");
     return 1;
 }
 
