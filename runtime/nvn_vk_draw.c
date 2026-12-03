@@ -176,6 +176,8 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         printf("nvn_vk: advanced blend equations (VK_EXT_blend_operation_advanced, set per draw): %s\n", D.has_adv ? "yes" : "no");
         const char *e = getenv("HL_VK_DYN_A2C");
         int amd_sc = D.drv.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && strstr(D.drv.driverInfo, "shader compiler") != NULL;
+        if (amd_sc) mx_quadtest_set(6);              /* [issue 131] that compiler gets the fragment SHFL's neighbours wrong the usual way */
+        if (mx_quadtest()) printf("nvn_vk: fragment quad reads (SHFL): variant %d%s (issue 131; HL_VK_QUADTEST=0 = the usual way)\n", mx_quadtest(), getenv("HL_VK_QUADTEST") ? " (HL_VK_QUADTEST)" : ": AMD's driver for RDNA 2 and older");
         D.dyn_a2c = D.has_eds3 && (D.has_gpl || (e && e[0] ? atoi(e) != 0 : !(amd_sc || intel_old)));      /* the libraries hold no alpha to coverage: always dynamic with them */
         printf("nvn_vk: driver: %s, %s (id %d); alpha to coverage: %s\n", D.drv.driverName, D.drv.driverInfo, (int)D.drv.driverID,
                !D.has_eds3 ? "in the pipeline key" : D.dyn_a2c ? (e && e[0] && !atoi(e) && D.has_gpl ? "dynamic state (HL_VK_DYN_A2C=0 needs whole pipelines: HL_VK_GPL=0)" : "dynamic state") : e && e[0] ? "in the pipeline key (HL_VK_DYN_A2C=0)" : amd_sc ? "in the pipeline key: AMD's driver for RDNA 2 and older applies it while the dynamic state says off (issue 50)" : "in the pipeline key: Intel Windows driver below 101.5000 (issue 55)");
