@@ -77,9 +77,9 @@ static const char *const k_default_ini =
 "\r\n"
 "; resolution_scale = 1.0\r\n"
 /* PR #8 (stephenjayakar): the range goes above 1.0 (supersampling); capped at 2.0 there (review 2026-10-16), strong GPUs only */
-/* [witchtime] Bayonetta 3's sizes (1600x900) and the measurements of 2026-10-25 (Witch Time's docs/STATUS.md, "Resolution scale") */
-";   Internal resolution scale, 0.25 to 3.0 (Vulkan only; OpenGL ignores it). 1.0 = the game's own size. For a game that\r\n"
-";   renders at 1600x900: 1.2 = 1920x1080, 1.6 = 2560x1440, 2.4 = 3840x2160 (4K): drawn larger, shown at the window's\r\n"
+/* [hotelluigi] issue 142: LM3's sizes (1920x1080); the measurements of 2026-10-25 are Witch Time's (docs/STATUS.md, "Resolution scale") */
+";   Internal resolution scale, 0.25 to 3.0 (Vulkan only; OpenGL ignores it). 1.0 = the game's own size, 1920x1080:\r\n"
+";   0.5 = 960x540, 1.6 = 3072x1728, 2.0 = 3840x2160 (4K), 3.0 = 5760x3240: drawn at that size, shown at the window's\r\n"
 ";   size (width / height above). Measured on an RX 9070 XT (2026-10-25): 59.6-59.9 fps in a fight at every one of\r\n"
 ";   them; 2.4 takes about 1 GB of video memory more. The first run at a scale other than 1.0 holds the loading screens\r\n"
 ";   for about two minutes once, while the shaders are translated for it.\r\n"
