@@ -125,19 +125,19 @@
     },
     {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
-      "help": "What the game renders at, times its own size. 1.0 is the console's.",
+      "help": "What the game renders at, times its own size. 1.0 is the console's 1920 × 1080, 2.0 is 4K.",
       "choices": [
-        { "label": "0.4 ×", "set": { "resolution_scale": "0.4" } },
-        { "label": "0.5 ×", "set": { "resolution_scale": "0.5" } },
-        { "label": "0.6 ×", "set": { "resolution_scale": "0.6" } },
-        { "label": "0.75 ×", "set": { "resolution_scale": "0.75" } },
-        { "label": "0.8 ×", "set": { "resolution_scale": "0.8" } },
-        { "label": "1.0 ×", "set": { "resolution_scale": "1.0" } },
-        { "label": "1.2 ×", "set": { "resolution_scale": "1.2" } },
-        { "label": "1.6 ×", "set": { "resolution_scale": "1.6" } },
-        { "label": "2.0 ×", "set": { "resolution_scale": "2.0" } },
-        { "label": "2.4 ×", "set": { "resolution_scale": "2.4" } },
-        { "label": "3.0 ×", "set": { "resolution_scale": "3.0" } }
+        { "label": "0.4 × (432p)", "set": { "resolution_scale": "0.4" } },
+        { "label": "0.5 × (540p)", "set": { "resolution_scale": "0.5" } },
+        { "label": "0.6 × (648p)", "set": { "resolution_scale": "0.6" } },
+        { "label": "0.75 × (810p)", "set": { "resolution_scale": "0.75" } },
+        { "label": "0.8 × (864p)", "set": { "resolution_scale": "0.8" } },
+        { "label": "1.0 × (1080p)", "set": { "resolution_scale": "1.0" } },
+        { "label": "1.2 × (1296p)", "set": { "resolution_scale": "1.2" } },
+        { "label": "1.6 × (1728p)", "set": { "resolution_scale": "1.6" } },
+        { "label": "2.0 × (2160p)", "set": { "resolution_scale": "2.0" } },
+        { "label": "2.4 × (2592p)", "set": { "resolution_scale": "2.4" } },
+        { "label": "3.0 × (3240p)", "set": { "resolution_scale": "3.0" } }
       ],
       "defaults": { "resolution_scale": "1.0" }
     },
