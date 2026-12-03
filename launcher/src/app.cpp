@@ -85,6 +85,8 @@ const std::vector<SettingDef>& setting_defs()
 			1, "1.0"},
 		{"shadow_scale", "Shadow resolution", "Shadow map multiplier; higher values use more GPU and VRAM",
 			{{"1", "1x (Native)"}, {"2", "2x (High)"}, {"4", "4x (Ultra)"}}, 1, "1"},
+		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
+			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},

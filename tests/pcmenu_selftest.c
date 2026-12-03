@@ -277,6 +277,25 @@ int main(int argc, char **argv) {
         set_value(shr, 0); assert(gfx_options()->shadow_scale == 1.0f && (g_work & 4));
         pcmenu_take_work();
     }
+    {   /* ray_tracing: Off / Path tracing / Hybrid, labeled Experimental, glyphs in embedded font subsets, requires restart */
+        int rtr = row_of("ray_tracing");
+        assert(rtr >= 0 && row_count(rtr) == 3 && k_rows[rtr].apply == A_RESTART && k_rows[rtr].page == 0);
+        assert(strstr(k_rows[rtr].label, "Experimental") != NULL);
+        for (const char *c = k_rows[rtr].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (int k = 0; k < row_count(rtr); k++)
+            for (const char *c = k_rows[rtr].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+        for (const char *c = k_rows[rtr].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        assert(g_cur[rtr] == 0 && !gfx_options()->ray_tracing && !row_restart(rtr));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "path_tracing") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "path_tracing"));
+        change(rtr, 1, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "hybrid") && row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "hybrid"));
+        set_value(rtr, 0);
+        assert(!strcmp(k_rows[rtr].val[g_cur[rtr]], "off") && !row_restart(rtr));
+        assert(gfx_ini_get("ray_tracing", buf, sizeof buf) && !strcmp(buf, "off"));
+    }
     {   /* Graphics / Controls tabs + Button bindings sub-page: glyphs, row partition, tab rects */
         static const char *const k_tab_lbl[] = {"Graphics", "Controls", "Button bindings"};
         for (int t = 0; t < 3; t++)

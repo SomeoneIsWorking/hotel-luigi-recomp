@@ -701,3 +701,4 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_dlss.c"                                   /* [hotelluigi] issue 190: DLSS / DLAA (nvngx_dlss.dll) in FSR 3.1's place */
 #include "nvn_vk_fsr4.c"                                   /* [hotelluigi] issue 190: FSR 4 (amd_fidelityfx_upscaler_dx12.dll + vk) in FSR 3.1's place */
 #include "nvn_vk_fg.c"                                     /* [hotelluigi] issue 119: frame generation (AMD FSR and DLSS-G) */
+#include "nvn_vk_rt.c"                                     /* [hotelluigi] HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) */
