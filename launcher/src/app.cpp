@@ -80,8 +80,10 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_rate", "Frame rate", "30 is the game as made; its speed stays the same",
 			{{"30", "30 fps"}, {"40", "40 fps"}, {"60", "60 fps"}, {"90", "90 fps"}, {"120", "120 fps"}, {"144", "144 fps"}, {"165", "165 fps"}, {"240", "240 fps"}}, 0},
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 0},
-		{"resolution_scale", "Internal resolution", "What the game renders at, times its own 1920 × 1080 (2.0 is 4K)",
-			{{"0.4", "0.4 × (432p)"}, {"0.5", "0.5 × (540p)"}, {"0.6", "0.6 × (648p)"}, {"0.75", "0.75 × (810p)"}, {"0.8", "0.8 × (864p)"}, {"1.0", "1.0 × (1080p)"}, {"1.2", "1.2 × (1296p)"}, {"1.6", "1.6 × (1728p)"}, {"2.0", "2.0 × (2160p)"}, {"2.4", "2.4 × (2592p)"}, {"3.0", "3.0 × (3240p)"}},
+		{"console_mode", "Console mode", "Docked renders at 1080p; Handheld at 720p, lighter on the GPU",
+			{{"docked", "Docked (1080p)"}, {"handheld", "Handheld (720p)"}}, 1, "docked"},
+		{"resolution_scale", "Internal resolution", "What the game renders at, times its own (1080p docked, 720p handheld)",
+			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
 		{"shadow_scale", "Shadow resolution", "Shadow map multiplier; higher values use more GPU and VRAM",
 			{{"1", "1x (Native)"}, {"2", "2x (High)"}, {"4", "4x (Ultra)"}}, 1, "1"},
@@ -1379,7 +1381,10 @@ void App::refresh_settings()
 		std::string v = read_setting(paths.config, d);
 		int i = option_index(d, v);
 		const int b = int(n) == bump_row ? bump_n : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
-		settings.push_back({d.name, d.note, i >= 0 ? d.options[size_t(i)].second : v, int(n),
+		std::string shown = i >= 0 ? d.options[size_t(i)].second : v;
+		if (i >= 0 && !strcmp(d.key, "resolution_scale"))   // issue 142: the height that is rendered (handheld scenes are 720p)
+			shown += " (" + std::to_string(int(atof(v.c_str()) * (ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld" ? 720 : 1080) + 0.5)) + "p)";
+		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
 	model.DirtyVariable("settings");        // not "tab": the rows' entrance animation reads it, and RmlUi restarts it on every re-run

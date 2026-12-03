@@ -125,6 +125,14 @@ int main(int argc, char **argv) {
     pcmenu_take_work(); change(rs, 1, 0); assert(row_restart(rs) && !(g_work & 4));      /* 1.6 -> 2.0: applies when the panel closes */
     change(rs, 1, 0); change(rs, 1, 0); change(rs, 1, 0); assert(g_cur[rs] == 10);      /* 3.0, the last: right stops there */
     change(rs, 1, 1); assert(g_cur[rs] == 0);              /* A goes round */
+    {   /* issue 142: the value shows the height rendered, 720p scenes in handheld; console_mode is a row that applies at the next start */
+        GfxOptions *go = (GfxOptions *)gfx_options();
+        int was = go->handheld, cm = row_of("console_mode");
+        go->handheld = 0; assert(!strcmp(val_name(rs), "0.4 \xC3\x97 (432p)"));
+        go->handheld = 1; assert(!strcmp(val_name(rs), "0.4 \xC3\x97 (288p)"));
+        go->handheld = was;
+        assert(k_rows[cm].apply == A_RESTART && k_rows[cm].page == 0 && !strcmp(k_rows[cm].val[1], "handheld"));
+    }
     g_sel = rs; g_ver++;
     panel(dir, "pcmenu_1280x720", 1280, 720);
     panel(dir, "pcmenu_3840x2160", 3840, 2160);
