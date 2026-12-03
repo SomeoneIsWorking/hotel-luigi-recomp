@@ -553,6 +553,7 @@ static const char k_rt_split[] =
 static float g_rt_bake = -1.0f; static int g_rt_bake_gen;      /* (HL_RT_CMD bake changes it while the game runs; gen: how often) */
 static float rt_bake(void) { if (g_rt_bake < 0.0f) { g_rt_bake = rt_env("HL_RT_BAKE", 1.0f); if (g_rt_bake < 0.0f) g_rt_bake = 0.0f; } return g_rt_bake; }
 static int rt_bake_gen(void) { return g_rt_bake_gen; }
+static int rt_has(const char *p, size_t n, const char *s) { size_t k = strlen(s); for (; n >= k; p++, n--) if (!memcmp(p, s, k)) return 1; return 0; }      /* memmem, which the UCRT (Windows) lacks */
 /* k: the bake this stage is made for (SSrc.rtk) */
 static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind, float k) {
     char *m = strstr(out->glsl, "void main() {\n");
@@ -606,8 +607,8 @@ static void rt_shadow_text(MxOut *out, unsigned tex_base, int kind, float k) {
                 const char *b = q; int depth = 0;
                 while (b < e && *b != '(') b++;
                 for (; b < e; b++) { if (*b == '(') depth++; else if (*b == ')' && !--depth) { close = b + 1; break; } }
-                if (close && lm2[0] && memmem(q, (size_t)(close - q), lm2, strlen(lm2))) wrap = "rt_mk(";
-                else if (close && !memmem(q, (size_t)(close - q), lm, strlen(lm))) close = NULL;
+                if (close && lm2[0] && rt_has(q, (size_t)(close - q), lm2)) wrap = "rt_mk(";
+                else if (close && !rt_has(q, (size_t)(close - q), lm)) close = NULL;
             }
             if (close) { fsr_put(&s, wrap, 6); fsr_put(&s, q, (size_t)(close - q)); fsr_put(&s, ")", 1); q = close; }
             else { fsr_put(&s, q, 1); q++; }
