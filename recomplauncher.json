@@ -10,7 +10,8 @@
       "formats": [
         { "type": "folder" },
         { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys"] }
-      ]
+      ],
+      "check": { "ids": ["0100DCA0064A6000"] }
     },
     {
       "id": "update",
@@ -19,7 +20,7 @@
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["nsp"] }]
     },
-    { "id": "keys", "label": "Your console's prod.keys", "role": "key", "shared": "switch.prod-keys" },
+    { "id": "keys", "label": "Your console's prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
     {
       "id": "dlss",
       "label": "NVIDIA DLSS library (nvngx_dlss.dll, optional; for DLAA / DLSS upscaling on Windows RTX GPUs)",
