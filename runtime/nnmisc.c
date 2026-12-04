@@ -360,6 +360,9 @@ static void random_bytes(void *p, size_t n) {
 }
 /* [sdk] GenerateUuid: 16 random bytes made an RFC 4122 version-4 UUID (byte 6 = 0x4X, byte 8 =
  * 10xxxxxx), returned by value in x0/x1 (16-byte struct; [game] 0x71016fa08c stores x0 and x1). */
+/* [sdk 0x17ddf0] GenerateCryptographicallyRandomBytes(void *, size_t): the SDK's own code opens the csrng service first
+ * (InitializeCsrng -> nn::sm::Initialize, a kernel call), so it cannot run lifted (issue #150). */
+static void crypto_GenerateRandomBytes(Ctx *c) { random_bytes((void *)(uintptr_t)A0, (size_t)A1); }
 static void util_GenerateUuid(Ctx *c) {
     uint8_t b[16];
     random_bytes(b, sizeof b);
@@ -395,6 +398,10 @@ static const ImportDef replace_imports[] = {
     {"_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb", oe_SetOperationModeChangedNotificationEnabled},
     {"_ZN2nn2oe18GetDesiredLanguageEv", oe_GetDesiredLanguage},
     {"_ZN2nn8settingseqERKNS0_12LanguageCodeERKNS0_8LanguageE", settings_CodeEqualsLanguage},
+    /* both lifted before, and both end in a service call the lifted SDK cannot make (settings proxy / csrng -> nn::sm::Initialize):
+     * the ScareScraper's local play compares languages this way round and trapped there (issue #150) */
+    {"_ZN2nn8settingseqERKNS0_8LanguageERKNS0_12LanguageCodeE", settings_LanguageEqualsCode},
+    {"_ZN2nn6crypto36GenerateCryptographicallyRandomBytesEPvm", crypto_GenerateRandomBytes},
 };
 
 /* Only installed where no other file provides the function. */
