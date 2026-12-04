@@ -33,7 +33,29 @@
     "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
-    "keeps_copy": true
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "dlss_files",
+        "label": "NVIDIA DLSS",
+        "note": "Downloads NVIDIA's DLSS files from NVIDIA's GitHub during the build, so Upscaling can use DLSS on an RTX card. They stay on this PC: never share the game folder with them.",
+        "gpu": "nvidia",
+        "os": ["windows", "linux"],
+        "default": false,
+        "args": ["--accept-licenses", "nvidia"],
+        "license": { "name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt" }
+      },
+      {
+        "id": "fsr4_files",
+        "label": "AMD FSR 4",
+        "note": "Downloads AMD's FSR 4 files from AMD's GitHub during the build, so Upscaling can use FSR 4 on a Radeon RX 9000 or newer. They stay on this PC: never share the game folder with them.",
+        "gpu": "amd",
+        "os": ["windows"],
+        "default": false,
+        "args": ["--accept-licenses", "amd"],
+        "license": { "name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/docs/license.md" }
+      }
+    ]
   },
   "start": {
     "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
@@ -154,7 +176,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaling", "group": "Upscaling",
-      "help": "FSR 3.1, DLSS or FSR 4. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLAA, DLSS and FSR 4 need your own DLLs beside hotel-luigi-game.exe, else FSR 3.1 runs.",
+      "help": "FSR 3.1, DLSS or FSR 4. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLSS (NVIDIA RTX) and FSR 4 (AMD, Windows) need their files: tick them when you prepare the game, else FSR 3.1 runs.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "off" } },
         { "label": "FSR 3 Native AA", "set": { "upscaler": "fsr3" } },
@@ -190,7 +212,7 @@
     },
     {
       "id": "frame_generation", "label": "Frame generation", "group": "Upscaling",
-      "help": "Experimental, Windows. Generates a frame between every two game frames. Needs Upscaling on and your own DLLs beside hotel-luigi-game.exe.",
+      "help": "Experimental, Windows. Generates a frame between every two game frames. Needs Upscaling on and the DLSS or FSR 4 files (the ticks when you prepare the game).",
       "choices": [
         { "label": "Off", "set": { "frame_generation": "off" } },
         { "label": "On", "set": { "frame_generation": "on" } }

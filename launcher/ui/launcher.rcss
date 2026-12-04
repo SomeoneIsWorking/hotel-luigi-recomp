@@ -234,6 +234,8 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .line { left: 0; width: 1280dp; text-align: center; font-size: 19dp; color: #b4ffb8; }
 .red .line { color: #ffc0c6; }
 .line.l0 { top: 608dp; font-size: 16dp; }
+/* the Upscaling tab's licence or download error: ends where l0 does, and a second line (Windows, both buttons) goes up */
+.line.l0.up { top: auto; bottom: 172dp; }
 .line.l1 { top: 644dp; }
 .line.l2 { top: 678dp; }
 
