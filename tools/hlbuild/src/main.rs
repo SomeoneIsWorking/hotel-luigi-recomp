@@ -16,6 +16,7 @@ mod nx;
 mod nvn_procs;
 mod pchtxt;
 mod py;
+mod runtimes;
 mod sdklift;
 mod setup;
 mod smoke;
@@ -204,6 +205,7 @@ fn main() {
             let d = std::fs::read(path).unwrap_or_else(|e| die(format!("{}: {}", path, e)));
             print_all(Ok(lprof::report(&String::from_utf8_lossy(&d), count(1, 6), count(2, 25), &mut lprof::file_syms)));
         }
+        Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));

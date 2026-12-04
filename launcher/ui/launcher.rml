@@ -205,6 +205,14 @@
 					<div class="btn side" data-if="tex_remove" data-event-click="remove_textures()"><div class="fill"></div><span>Remove</span></div>
 				</span>
 			</div>
+			<div class="srow tex" data-if="tab == 2 &amp;&amp; vendor_row">
+				<div class="fill"></div>
+				<div class="k"><div>Upscaler files</div><div class="note">{{ vendor_note }}</div></div>
+				<span class="v">
+					<div class="btn side" data-if="get_dlss" data-event-click="get_dlss()"><div class="fill"></div><span>GET DLSS</span></div>
+					<div class="btn side" data-if="get_fsr4" data-event-click="get_fsr4()"><div class="fill"></div><span>GET FSR 4</span></div>
+				</span>
+			</div>
 			<div class="srow tex" data-if="tab == 4">
 				<div class="fill"></div>
 				<div class="k"><div>Desktop shortcut</div><div class="note">{{ shortcut_note }}</div></div>
@@ -212,6 +220,8 @@
 			</div>
 		</div>
 		<div class="line l0" data-if="tab == 1">{{ tex_note }}</div>
+		<div class="line l0 up" data-if="tab == 2 &amp;&amp; vendor_why != ''">{{ vendor_why }}</div>
+		<div class="line l0 up" data-if="tab == 2 &amp;&amp; vendor_why == '' &amp;&amp; (get_dlss || get_fsr4)"><span data-if="get_dlss">GET DLSS accepts the NVIDIA RTX SDKs license (github.com/NVIDIA/DLSS) and downloads NVIDIA's files. </span><span data-if="get_fsr4">GET FSR 4 accepts the AMD FSR SDK license (github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) and downloads AMD's files. </span>Never share this folder with them.</div>
 		<div class="line l1">{{ tab == 0 ? 'The window, the display and the frame rate.' : tab == 1 ? 'What the game draws and how sharply.' : tab == 2 ? 'FSR 3.1, DLSS, FSR 4, sharpening and frame generation.' : tab == 3 ? 'Prompts, face buttons, dead zone and camera invert.' : 'Game language, audio output and launcher options.' }}</div>
 		<div class="line l2">The game's PC Settings panel (F1, or Start + Select) has these settings too.</div>
 	</div>
