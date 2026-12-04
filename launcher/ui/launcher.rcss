@@ -238,7 +238,10 @@ scrollbarvertical sliderarrowdec, scrollbarvertical sliderarrowinc { width: 0; h
 .line.l2 { top: 678dp; }
 
 /* settings: a row a setting, the value between its arrows; the chosen row fills from its left end */
-.slist { left: 178dp; top: 150dp; width: 924dp; display: flex; flex-direction: column; gap: 10dp; }
+/* the list scrolls when a section has more rows than fit above the words under it (Graphics: the arrows bring the chosen
+ * row into view, RmlUi's nav) */
+.slist { left: 178dp; top: 150dp; width: 924dp; height: 446dp; padding-right: 10dp; display: flex; flex-direction: column; gap: 10dp; overflow-y: auto; }
+.slist .srow { flex-shrink: 0; }
 .srow { position: relative; height: 60dp; display: flex; flex-direction: row; align-items: center; gap: 16dp; padding: 0 20dp 0 28dp; border: 3dp #3fe048; background-color: #26a02eb3; color: #04300a;
 	tab-index: auto; nav: vertical; }
 .srow .fill { transform: scaleX(0.001); transform-origin: left center; transition: transform 0.25s cubic-out; decorator: image(gen:grad?d=v&c0=3ee046&c1=1fb828 fill); }
