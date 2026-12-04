@@ -184,6 +184,7 @@ static unsigned g_ver;
 static int g_env_set[NROW];
 static int g_quit_ask;                                     /* Quit confirm */
 static int g_fam, g_letter;                                /* the button names of the hints */
+static int g_first;                                        /* the first of the page's rows in view (draw_panel_words) */
 static int g_page, g_cap = -1, g_cap_armed;                /* 0 = Graphics tab, 1 = Controls tab, 2 = Button bindings; g_cap = row waiting for a pad button */
 static ULONGLONG g_cap_t;
 static uint8_t g_b[16], g_b_start[16];                     /* Controls layout shown & snapshot when opened */
@@ -294,7 +295,7 @@ static void layer_blend(int x, int y, float b, float g, float r, float a) {   /*
     if (x < l->x0) l->x0 = x; if (y < l->y0) l->y0 = y; if (x + 1 > l->x1) l->x1 = x + 1; if (y + 1 > l->y1) l->y1 = y + 1;
 }
 static unsigned g_drawn_ver = ~0u, g_gen;
-static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4], g_tab_r[2][4];   /* row_x: a row's own span (hover, clicks); tab_r: Graphics / Controls tabs */
+static int g_row_y[NROW], g_row_h, g_row_x0[NROW], g_row_x1[NROW], g_val_x0[NROW], g_val_x1[NROW], g_close_r[4], g_tab_r[2][4], g_sb_r[4];   /* row_x: a row's own span (hover, clicks); tab_r: Graphics / Controls tabs; sb_r: the scrollbar (w 0: none) */
 typedef struct { uint8_t b, g, r; } Rgb;
 static const Rgb C_GLASS = {0x22, 0x9a, 0x1c}, C_GLASS_LO = {0x0c, 0x4a, 0x06}, C_GRID = {0x50, 0xe6, 0x46}, C_BEZEL0 = {0x2a, 0x12, 0x70}, C_BEZEL1 = {0x12, 0x06, 0x3a},
                  C_ROW = {0x2e, 0xa0, 0x26}, C_EDGE = {0x48, 0xe0, 0x3f}, C_INK = {0x0a, 0x30, 0x04}, C_ON0 = {0x46, 0xe0, 0x3e}, C_ON1 = {0x28, 0xb8, 0x1f}, C_EDGE_ON = {0xe0, 0xff, 0xdf},
@@ -535,17 +536,26 @@ static void draw_panel_words(int W, int H, float s) {
         int pw = plate(x0, 22 * s, 42 * s, "Button bindings", s);
         text(&g_f_ui, x0 + pw + 16 * s, (int)(22 * s + 21 * s + 14 * s * 0.36f), "Gameplay controller bindings.", 14 * s, C_PALE, 0);
     }
-    /* the rows; under them the chosen row's state and its help need 112 */
+    /* the rows, one size on every page; under them the chosen row's state and its help need 112. More rows than fit:
+     * a window of them that follows the chosen row, with a scrollbar at the right */
     float top = 78 * s, pitch = 44 * s;
-    if (nshow > 0 && nshow * pitch > foot_y - 112 * s - top) pitch = (foot_y - 112 * s - top) / nshow;
-    float rowh = pitch * 0.86f, rpx = rowh * 0.52f;
-    if (rpx > 17 * s) rpx = 17 * s;
+    int fit = (int)((foot_y - 112 * s - top) / pitch), ksel = 0;
+    if (fit < 1) fit = 1;
+    for (int i = 0; i < g_sel; i++) ksel += row_on(i);
+    if (ksel < g_first) g_first = ksel;
+    if (ksel >= g_first + fit) g_first = ksel - fit + 1;
+    if (g_first > nshow - fit) g_first = nshow - fit;
+    if (g_first < 0) g_first = 0;
+    int nvis = nshow < fit ? nshow : fit;
+    float rowh = pitch * 0.86f, rpx = 17 * s;
     int rx = (int)x0, rw = (int)(x1 - x0), rh = (int)rowh, k = 0;
     g_row_h = rh;
     for (int i = 0; i < NROW; i++) {
         g_row_y[i] = -1;
         if (!row_on(i)) continue;
-        int y = (int)(top + k++ * pitch), sel = i == g_sel, base = y + (int)(rowh * 0.5f + rpx * 0.36f);
+        int kv = k++ - g_first;
+        if (kv < 0 || kv >= fit) continue;
+        int y = (int)(top + kv * pitch), sel = i == g_sel, base = y + (int)(rowh * 0.5f + rpx * 0.36f);
         float vx1 = x1 - 14 * s, vx0 = vx1 - 240 * s, ta = g_lock_why[i] ? 0.5f : 1;
         Rgb tc = sel ? C_WHITE : C_INK;
         g_row_y[i] = y; g_row_x0[i] = rx; g_row_x1[i] = rx + rw; g_val_x0[i] = (int)vx0; g_val_x1[i] = (int)vx1;
@@ -564,6 +574,13 @@ static void draw_panel_words(int W, int H, float s) {
         }
         if (row_restart(i)) disc(vx0 - 14 * s, y + rowh * 0.5f, 5 * s, C_YELLOW, 0);
     }
+    memset(g_sb_r, 0, sizeof g_sb_r);
+    if (nshow > fit) {                             /* the scrollbar: the track spans the rows in view, the thumb is the part shown */
+        int sx = (int)(x1 + 15 * s), sw = (int)(6 * s) > 2 ? (int)(6 * s) : 2, th = (int)((fit - 1) * pitch) + rh;
+        g_sb_r[0] = (int)x1; g_sb_r[1] = (int)top; g_sb_r[2] = W - (int)x1; g_sb_r[3] = th;      /* clicks: the whole margin right of the rows */
+        rect(sx, (int)top, sw, th, C_ROW, 0.6f);
+        rect(sx, (int)top + th * g_first / nshow, sw, th * fit / nshow, C_EDGE, 1);
+    }
     /* the state of the chosen row, under the rows at the right */
     char st_txt[160] = "";
     float sa = 1; int dot = 0;
@@ -576,7 +593,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "Applied and saved");
     if (st_txt[0]) {
         float px = 14 * s, w = text_w(&g_f_ui, st_txt, px, 0);
-        int sb = (int)(top + nshow * pitch + 15 * s);
+        int sb = (int)(top + nvis * pitch + 15 * s);
         if (dot) disc(x1 - w - 14 * s, sb - px * 0.36f, 5 * s, C_YELLOW, 0);
         text_a(&g_f_ui, x1 - w, sb, st_txt, px, C_PALE, 0, sa);
     }
@@ -785,7 +802,9 @@ int pcmenu_gpu_scene(int W, int H, PcmSprite *out, int max, int *over_game) {
             float stag = nshow > 1 ? (0.2f / (nshow - 1) < 0.04f ? 0.2f / (nshow - 1) : 0.04f) : 0;
             for (int i = 0; i < NROW; i++) {
                 if (g_row_y[i] < 0) continue;
-                float y0 = (float)g_row_y[i], y1 = y0 + g_row_h;
+                int nx = i + 1;
+                while (nx < NROW && g_row_y[nx] < 0) nx++;
+                float y0 = (float)g_row_y[i], y1 = nx < NROW ? (float)g_row_y[nx] : y0 + g_row_h;      /* to the next row: the scrollbar beside them has no gaps */
                 if (y0 < rows_top) rows_top = y0; if (y1 > rows_bot) rows_bot = y1;
                 float p = g_close_at ? open : ease_out(((float)(now - g_open_at) / 1000 - 0.06f - k * stag) / 0.24f), sh = (1 - p) * 70 * s;
                 emit(1, dx + sh, p, ex, y0, y1);
@@ -982,6 +1001,12 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
                         g_ver++; break;
                     }
                 }
+            if (md && g_sb_r[2] > 0 && px >= g_sb_r[0] && px < g_sb_r[0] + g_sb_r[2] && py >= g_sb_r[1] && py < g_sb_r[1] + g_sb_r[3]) {
+                int nshow = 0, k = 0;                      /* a click or drag on the scrollbar chooses the row at that height; the rows follow */
+                for (int i = 0; i < NROW; i++) nshow += row_on(i);
+                int want = (py - g_sb_r[1]) * nshow / g_sb_r[3];
+                for (int i = 0; i < NROW; i++) if (row_on(i) && k++ == want) { if (g_sel != i) g_quit_ask = 0; g_sel = i; break; }
+            }
             if (click && px >= g_close_r[0] && px < g_close_r[0] + g_close_r[2] && py >= g_close_r[1] && py < g_close_r[1] + g_close_r[3]) back = 1, prev_back = 0;
         }
         mx0 = mx; my0 = my;

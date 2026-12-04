@@ -318,9 +318,18 @@ int main(int argc, char **argv) {
         page_go(0, 0); g_ver++;
         panel(dir, "pcmenu_tab_graphics_1920x1080", 1920, 1080);
         assert(g_tab_r[0][2] > 0 && g_tab_r[1][2] > 0 && g_tab_r[1][0] > g_tab_r[0][0] + g_tab_r[0][2]);
+        int gfx_h = g_row_h, first = g_sel, top_y = g_row_y[first], last = -1, gap = -1;
+        for (int i = 0; i < NROW; i++) if (row_on(i)) last = i;
+        for (int i = first + 1; gap < 0 && i < NROW; i++) if (g_row_y[i] >= 0) gap = g_row_y[i] - g_row_y[first];
+        assert(g_row_y[first] >= 0 && g_row_y[last] < 0 && gap > g_row_h);      /* more Graphics rows than fit: the rest below */
+        assert(g_sb_r[2] > 0 && g_sb_r[0] >= g_row_x1[first]);                  /* and a scrollbar right of them */
+        g_sel = last; g_ver++;
+        panel(dir, "pcmenu_tab_graphics_end_1920x1080", 1920, 1080);
+        assert(g_row_y[last] >= 0 && g_row_y[first] < 0 && g_row_h == gfx_h);
         page_go(1, 0); g_ver++;
         panel(dir, "pcmenu_tab_controls_1920x1080", 1920, 1080);
         assert(g_page == 1 && g_row_y[row_of("button_prompts")] >= 0 && g_row_y[row_of("resolution_scale")] < 0);
+        assert(g_row_h == gfx_h && g_row_y[row_of("button_prompts")] == top_y && g_sb_r[2] == 0);      /* one row size and place on both tabs */
         page_go(2, 0); g_ver++;
         panel(dir, "pcmenu_tab_bindings_1920x1080", 1920, 1080);
         assert(g_page == 2 && g_tab_r[0][2] == 0 && g_row_y[row_of("bind_strobulb")] >= 0);
