@@ -123,7 +123,19 @@ Paths Paths::find(const char* argv0)
 	p.repo = env && env[0] ? env : dirname(dirname(place));
 	p.bin = p.repo + "/build";
 	p.ui = p.repo + "/launcher/ui";
-	p.fixed = !writable(p.repo);
+#if !defined(_WIN32) && !defined(__APPLE__)
+	// APPIMAGE and APPDIR are set by the AppImage runtime; matching APPDIR to p.repo ensures it is this AppImage,
+	// not a parent launcher's (e.g. Heroic or RecompLauncher running an unpacked folder)
+	const char* ai = std::getenv("APPIMAGE");
+	const char* ad = std::getenv("APPDIR");
+	std::error_code aec;
+	if (ai && ai[0] && ad && ad[0] && std::filesystem::equivalent(ad, p.repo, aec) && !aec)
+	{
+		std::filesystem::path canon = std::filesystem::canonical(ai, aec);
+		p.appimage = !aec && !canon.empty() ? canon.string() : ai;
+	}
+#endif
+	p.fixed = !p.appimage.empty() || !writable(p.repo);
 	const char* data = std::getenv("HL_DATA");
 	p.data = data && data[0] ? std::filesystem::absolute(data).generic_string() : p.fixed ? user_data_dir() : p.repo;
 	if (p.data != p.repo)

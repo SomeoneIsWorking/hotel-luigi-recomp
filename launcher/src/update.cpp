@@ -10,6 +10,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -25,8 +26,10 @@ const char* const ASSET = "-windows-x86_64.zip";
 const char* const ASSET = "-macos-arm64.tar.gz";
 #elif defined(__aarch64__)
 const char* const ASSET = "-linux-aarch64.tar.gz";
+const char* const APPIMAGE_ASSET = "-aarch64.AppImage";
 #else
 const char* const ASSET = "-linux-x86_64.tar.gz";
+const char* const APPIMAGE_ASSET = "-x86_64.AppImage";
 #endif
 
 // one update per run, shared with its thread; never freed, so a thread still downloading at exit finds it
@@ -150,18 +153,73 @@ void run_update(Paths paths, std::string tag, std::string url, std::string sha25
 	set(State::done, "");
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__)
+void run_update_appimage(Paths paths, std::string tag, std::string url, std::string sha256)
+{
+	const std::string& target = paths.appimage;
+	const std::string tmp = target + ".new";
+	std::error_code ec;
+	fs::remove(tmp, ec);
+	int code = -1;
+	set(State::working, "Downloading " + tag + "...");
+	std::string out = run_capture({"curl", "-sSfL", "--connect-timeout", "20", "-o", tmp, url}, paths.bin, &code);
+	if (code)
+	{
+		fs::remove(tmp, ec);
+		return set(State::failed, "Download failed: " + (out.empty() ? "is curl installed?" : out));
+	}
+	set(State::working, "Checking " + tag + "...");
+	std::string got = run_capture({paths.bin + "/hlbuild" HL_EXE, "sha256", tmp}, paths.bin, &code).substr(0, 64);
+	if (code || got != sha256)
+	{
+		fs::remove(tmp, ec);
+		return set(State::failed, "The download is damaged (checksum mismatch); try again");
+	}
+	set(State::working, "Installing " + tag + "...");
+	struct stat st;
+	const mode_t mode = stat(target.c_str(), &st) == 0 ? (st.st_mode & 0777) | 0100 : 0755;
+	if (chmod(tmp.c_str(), mode) != 0 && access(tmp.c_str(), X_OK) != 0)
+	{
+		fs::remove(tmp, ec);
+		return set(State::failed, "Cannot make the new AppImage executable");
+	}
+	// same directory as target: atomic POSIX rename succeeds even while the old AppImage is mounted and open
+	fs::rename(tmp, target, ec);
+	if (ec)
+	{
+		fs::remove(tmp, ec);
+		return set(State::failed, "Cannot replace the AppImage: " + ec.message());
+	}
+	set(State::done, "");
+}
+#endif
+
 } // namespace
 
 void check(const Paths& paths)
 {
 	std::error_code ec;
-	fs::remove_all(to_path(paths.bin + "/update"), ec);    // what the last update replaced (fails harmlessly if busy)
+	const bool is_appimage = !paths.appimage.empty();
+	if (is_appimage)
+		fs::remove(to_path(paths.appimage + ".new"), ec);
+	else
+		fs::remove_all(to_path(paths.bin + "/update"), ec);    // what the last update replaced (fails harmlessly if busy)
 	const long long mine = version_number(HL_VERSION);
 	const char* rl = std::getenv("RECOMPLAUNCHER");
-	if (mine < 0 || !UPDATE_REPO[0] || (rl && !std::strcmp(rl, "1")) || paths.fixed)   // a developer's build, a project with no repository,
-		return;                                  // RecompLauncher updates it, or a folder that cannot be written (an AppImage: a new one replaces it)
+	const fs::path appimage_dir = is_appimage ? fs::path(paths.appimage).parent_path() : fs::path();
+	const bool can_write = is_appimage
+		? writable(appimage_dir.empty() ? "." : appimage_dir.string())
+		: !paths.fixed;
+	if (mine < 0 || !UPDATE_REPO[0] || (rl && !std::strcmp(rl, "1")) || !can_write)   // a developer's build, a project with no repository,
+		return;                                  // RecompLauncher updates it, or a read-only install / read-only AppImage folder
+	const char* const want_asset =
+#if !defined(_WIN32) && !defined(__APPLE__)
+		is_appimage ? APPIMAGE_ASSET : ASSET;
+#else
+		ASSET;
+#endif
 	set(State::checking, "");
-	std::thread([mine] {
+	std::thread([mine, want_asset] {
 		int code = -1;
 		std::string json = run_capture({"curl", "-sSfL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", LATEST}, ".", &code);
 		std::vector<std::string> tags = json_strings(json, "tag_name");
@@ -169,7 +227,7 @@ void check(const Paths& paths)
 			return set(State::none, "");
 		std::string url;
 		for (const std::string& u : json_strings(json, "browser_download_url"))
-			if (ends_with(u, ASSET))
+			if (ends_with(u, want_asset))
 				url = u;
 		if (url.empty())
 			return set(State::none, "");
@@ -198,6 +256,13 @@ void start(const Paths& paths)
 		url = shared().url;
 		sha256 = shared().sha256;
 	}
+#if !defined(_WIN32) && !defined(__APPLE__)
+	if (!paths.appimage.empty())
+	{
+		std::thread(run_update_appimage, paths, tag, url, sha256).detach();
+		return;
+	}
+#endif
 	std::thread(run_update, paths, tag, url, sha256).detach();
 }
 
@@ -222,7 +287,17 @@ void restart(const Paths& paths)
 		CloseHandle(pi.hProcess);
 	}
 #else
-	execl(paths.self.c_str(), paths.self.c_str(), (char*)nullptr);
+	if (!paths.appimage.empty())
+	{
+		// clear the old AppImage's mount variables so the new one mounts cleanly
+		unsetenv("APPIMAGE");
+		unsetenv("APPDIR");
+		unsetenv("ARGV0");
+		unsetenv("OWD");
+		execl(paths.appimage.c_str(), paths.appimage.c_str(), (char*)nullptr);
+	}
+	else
+		execl(paths.self.c_str(), paths.self.c_str(), (char*)nullptr);
 #endif
 }
 

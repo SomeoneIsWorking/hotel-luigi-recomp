@@ -647,9 +647,8 @@ void App::bind_model()
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
 		// started from an AppImage: the AppImage, as its mounted folder moves every time
 		std::string top = paths.repo + "/" LAUNCHER_NAME HL_EXE, said;
-		const char* appimage = std::getenv("APPIMAGE");
 		const char* desktop = SDL_GetUserFolder(SDL_FOLDER_DESKTOP);
-		create_shortcut(desktop ? desktop : "", appimage && appimage[0] && paths.fixed ? appimage : is_program(top) ? top : paths.self,
+		create_shortcut(desktop ? desktop : "", !paths.appimage.empty() ? paths.appimage : is_program(top) ? top : paths.self,
 			paths.ui + "/img/icon.png", &said);
 		shortcut_note = said;
 		model.DirtyVariable("shortcut_note");
