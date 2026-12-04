@@ -1,8 +1,9 @@
 // Updates a release in place from the latest GitHub release: checked at start, installed when the player asks. The
-// archive is downloaded with the system's curl, checked against the SHA-256 digest GitHub lists for it (hlbuild sha256) and unpacked
-// with the system's tar (Windows 10 and 11 ship curl and tar). Its files are then moved over this folder's, keeping
-// config/; the files they replace go to build/update and are deleted at the next start. The build then redoes the
-// steps the new sources feed (tools/hlbuild/src/setup.rs REDO_ON_UPDATE).
+// archive (or AppImage on Linux) is downloaded with the system's curl and checked against the SHA-256 digest GitHub
+// lists for it (hlbuild sha256). An archive is unpacked with the system's tar (Windows 10 and 11 ship curl and tar)
+// and its files moved over this folder's, keeping config/ (replaced files go to build/update and are deleted at the
+// next start); a writable AppImage replaces itself atomically in place and re-execs. The build then redoes the steps
+// the new sources feed (tools/hlbuild/src/setup.rs REDO_ON_UPDATE).
 #pragma once
 #include "config.h"
 #include <string>

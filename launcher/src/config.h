@@ -10,7 +10,8 @@ struct Paths {
 	// everything the game writes (the build, targets/, config/, mods/, and so saves, caches and logs): HL_DATA (or
 	// --data); else <repo>, or the user's data folder when <repo> is read-only (a mounted AppImage)
 	std::string data;
-	bool fixed = false;        // <repo> cannot be written to, so it is never updated in place
+	bool fixed = false;        // <repo> cannot be written to (a mounted AppImage or a read-only install)
+	std::string appimage;      // this AppImage file on disk when started from one (Linux), else empty
 	std::string build, ui, config, mods, run;
 	std::string self;          // this program
 	static Paths find(const char* argv0);
