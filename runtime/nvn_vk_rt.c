@@ -431,7 +431,9 @@ static const char k_em[] =
     "    if (u.k.w > 0.5) { vec2 h = 0.25 / vec2(240.0, 135.0);\n"
     "      c -= 0.5 * (textureLod(ta, q + vec2(-h.x, -h.y), 0.0).rgb + textureLod(ta, q + vec2(h.x, -h.y), 0.0).rgb + textureLod(ta, q + vec2(-h.x, h.y), 0.0).rgb + textureLod(ta, q + h, 0.0).rgb); }\n"
     "    else c -= vec3(cap);\n"
-    "    c = max(c, vec3(0.0));\n    float l = dot(c, vec3(0.3, 0.6, 0.1));\n"
+    /* no glow gives more than the cap again: LM3 paints its glows (King Boo's eyes and crown, the portrait frames) far brighter than
+       the light they are meant to give, for the bloom, and places a lamp of its own for that light: uncapped, they flooded the room */
+    "    c = clamp(c, vec3(0.0), vec3(cap));\n    float l = dot(c, vec3(0.3, 0.6, 0.1));\n"
     "    if (l <= 0.0 || textureLod(dep, q, 0.0).r >= 1.0) continue;\n"
     "    s += c; cnt += 1.0;\n    if (l > best) { best = l; bu = q; }\n  }\n"
     "  if (cnt == 0.0) return;\n"
@@ -493,8 +495,8 @@ static const char k_pt_direct[] =
  * passes over time give a glossy picture; what it hits is coloured as a bounce ray's hit is (last frame's scene where the hit
  * is in the picture, else the lamps' light on its own colour). Times the surface's Fresnel share (4 % head on, all of it at a
  * grazing angle), then over time and ADDED to the game's specular light image: each material applies its own specular mask.
- * shortcut: the light pre-pass keeps no roughness, so every surface gets the same spread; read it from the material's specular
- * map (as its colour is read from unit 3) when rough and polished surfaces must differ.
+ * The spread follows the pixel's own roughness (squared, as the game's light stages use it): a puddle or a polished floor mirrors,
+ * rough concrete gives a wide, faint sheen.
  * k: reach, strength, the most one hit may give, this frame's share over time; sz.z the spread, sz.w as the bounce light's. */
 static const char k_rf_trace[] =
     "  float d = textureLod(dep, uv, 0.0).r;\n  if (d >= 1.0) { imageStore(o0, p, vec4(0.0)); return; }\n"
@@ -504,8 +506,9 @@ static const char k_rf_trace[] =
     "  float ef = clamp(1.0 - dot(en, en), 0.0, 1.0);\n  vec3 n = normalize(vec3(2.0 * en * sqrt(ef), 2.0 * ef - 1.0));\n"
     "  vec3 e = normalize(P), o = P + n * (0.004 * L + 0.003);\n  float ce = max(dot(-e, n), 0.0);\n"
     "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715)))), ph = 6.2831853 * fract(r0 * 7.0 + 0.5);\n"
+    "  float rough = max(float(gv & 0xffu) / 255.0, 0.02);\n"      /* the pre-pass keeps each pixel's roughness in the low byte beside its normal (the game's light stages read it there) */
     "  vec3 rd = reflect(e, n);\n  vec3 tx = normalize(abs(rd.y) < 0.99 ? cross(rd, vec3(0.0, 1.0, 0.0)) : cross(rd, vec3(1.0, 0.0, 0.0))), ty = cross(rd, tx);\n"
-    "  rd = normalize(rd + (tx * cos(ph) + ty * sin(ph)) * (u.sz.z * sqrt(r0)));\n"
+    "  rd = normalize(rd + (tx * cos(ph) + ty * sin(ph)) * (u.sz.z * rough * rough * sqrt(r0)));\n"
     "  if (dot(rd, n) <= 0.0) { imageStore(o0, p, vec4(0.0, 0.0, 0.0, L)); return; }\n"
     "  float f5 = 1.0 - ce, fres = 0.04 + 0.96 * f5 * f5 * f5 * f5 * f5;\n"
     "  vec3 avg = textureLod(gao, vec2(0.5), 20.0).rgb, c = vec3(0.0);\n  float cap = u.k.z * max(avg.r, max(avg.g, avg.b));\n"
@@ -2027,7 +2030,7 @@ static void rt_gi(VStage *fs) {
         Tex *st = NULL; VTex *vsp;
         if ((rt_mode() & 8) && un == 0 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][1], &st, &view, &sp) & 1) && st && !st->dead && st != lt && st->b.format == 0x3f && st->b.width == lt->b.width && st->b.height == lt->b.height &&
             (vsp = vt_get(st)) != NULL && vsp->w == vl->w && vsp->h == vl->h && vsp->fmt == vl->fmt) {
-            k[8] = (float)H.gw; k[9] = (float)H.gh; k[10] = rt_env("HL_RT_REFL_SPREAD", 0.03f); k[12] = rt_env("HL_RT_REFL_DIST", 30.0f); k[13] = rt_env("HL_RT_REFL_STRENGTH", 2.0f);
+            k[8] = (float)H.gw; k[9] = (float)H.gh; k[10] = rt_env("HL_RT_REFL_SPREAD", 1.0f); k[12] = rt_env("HL_RT_REFL_DIST", 30.0f); k[13] = rt_env("HL_RT_REFL_STRENGTH", 2.0f);
             k[15] = reset ? 1.0f : rt_env("HL_RT_REFL_BLEND", 0.15f);
             VkImageView sv = rt_view(st, vsp);
             fsr_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);      /* the blit above read the image the sum goes into */
