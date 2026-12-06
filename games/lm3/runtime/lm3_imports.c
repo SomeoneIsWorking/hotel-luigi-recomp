@@ -150,7 +150,6 @@ static const ImportDef lm3_imports[] = {
     {"_ZN2nn2oe10InitializeEv", nothing},
     {"_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", nothing},      /* the runtime's nn::fs allocates on the host */
     {"_ZN2nn3aoc16ListAddOnContentEPiii", ret0},              /* no add-on content installed */
-    {"_ZN2nn6socket10InitializeEPvmmi", ret0},                /* Result success; the sockets themselves are not modelled yet */
 };
 
 /* graphics.ini frame_rate = 60 .. 120 and aspect_ratio: the two constants of main's read-only data that the 60 FPS and 21:9
