@@ -1253,31 +1253,51 @@ int nnhid_pad_selftest(void) {
  * controller missing it opened the applet again at once, for ever: the flashing screen of issue 38. */
 void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot);      /* pcmenu.c */
 static int applet_count(void) { int have = 0; for (uint32_t id = 0; id < 8; id++) have += player_connected(id); return have; }
-static int applet_back(void) {          /* B, not Escape: that is also Plus and the F1 menu's back key */
+static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that is also Plus and the F1 menu's back key */
     for (uint32_t id = 0; id < 8; id++) {
         NnPadState st;
-        if (key_for(id, 'X', BTN_B)) return 1;
-        if (sdl_on() && devices_live() && nnpad_get((int)id, &st) && st.buttons >> BTN_B & 1) return 1;
+        if (key_for(id, vk, btn)) return 1;
+        if (sdl_on() && devices_live() && nnpad_get((int)id, &st) && st.buttons >> btn & 1) return 1;
     }
     return 0;
 }
+/* #160: with two or more pads the panel is the console's "press L + R on the controller": the pads that do become players
+ * 1.. in the order of the presses (nnpad_pick), so the player decides who is player 1 and not the order in which the
+ * system (or Steam) listed the pads. It closes once playerCountMax (the argument's second byte; 1 with enableSingleMode,
+ * its sixth) or every pad has joined, or on A. With one pad or none it only waits for enough of them, as before. */
 static void hid_ShowControllerSupport(Ctx *c) {
-    int need = (int8_t)rd32(A0), have = applet_count(), shown = 0, back = 0, held = applet_back();
-    if (have < need) printf("nn::hid: ShowControllerSupport: %d controller(s) connected, the game asks for %d: waiting for more\n", have, need);
-    while (have < need) {
-        char row[72]; const char *rows[1] = {row};
-        snprintf(row, sizeof row, "%d of %d connected", have, need);
-        pcmenu_debug_list("Connect controllers", rows, 1, -1, "B: back");   /* every pass: LM3_DEBUG's tick hides the list it does not own */
-        shown = 1;
-        int b = applet_back();
-        if (b && !held) { back = 1; break; }               /* a new press: the one that opened the applet does not count */
-        held = b;
-        Sleep(30);
+    int need = (int8_t)rd32(A0), max = (int8_t)(rd32(A0) >> 8), have = 0, shown = 0, back = 0, pick = 0;
+    int can_pick = sdl_on() && !g_pad_test && !scripted_run(), heldb = applet_btn('X', BTN_B), helda = applet_btn('Z', BTN_A);
+    if (rd32(A0 + 4) >> 8 & 0xff) max = 1;
+    if (max < 1 || max > 8) max = 8;
+    if (max < need) max = need;
+    for (;;) {
+        char row[8][72], names[8][64]; const char *rows[8];
+        int pads = 0, n = 1, in = 0;
         have = applet_count();
+        for (int id = 0; can_pick && id < 8; id++) pads += nnpad_present(id);
+        if (!pick && pads >= 2) { pick = 1; nnpad_pick(1, NULL); }
+        if (!pick && have >= need) break;
+        if (!shown) printf("nn::hid: ShowControllerSupport: %d controller(s) connected, the game asks for %d to %d: %s\n", have, need, max, pick ? "choosing the players" : "waiting for more");
+        if (pick) {
+            in = nnpad_pick(2, names);
+            if (in > max) in = max;
+            n = in < max ? in + 1 : in;
+            for (int i = 0; i < n; i++) snprintf(row[i], sizeof row[i], "Player %d: %s", i + 1, i < in ? names[i] : "press L + R on the controller");
+        } else snprintf(row[0], sizeof row[0], "%d of %d connected", have, need);
+        for (int i = 0; i < n; i++) rows[i] = row[i];
+        pcmenu_debug_list(pick ? "Controllers" : "Connect controllers", rows, n, -1, pick ? "L + R: join    A: done    B: back" : "B: back");   /* every pass: LM3_DEBUG's tick hides the list it does not own */
+        shown = 1;
+        int b = applet_btn('X', BTN_B), a = applet_btn('Z', BTN_A);
+        if (b && !heldb) { back = 1; break; }              /* a new press: the one that opened the applet does not count */
+        if (in && have >= need && (in >= max || in >= pads || (a && !helda))) break;
+        heldb = b; helda = a;
+        Sleep(30);
     }
+    if (pick) nnpad_pick(back ? -1 : 0, NULL);
     if (shown) {
         pcmenu_debug_list("", NULL, -1, 0, NULL);
-        printf("nn::hid: ShowControllerSupport: %s\n", back ? "backed out (cancelled)" : "enough controllers connected");
+        printf("nn::hid: ShowControllerSupport: %s\n", back ? "backed out (cancelled)" : pick ? "players chosen" : "enough controllers connected");
     }
     RET(back ? 0x183aca : 0);
 }
