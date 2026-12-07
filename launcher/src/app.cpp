@@ -492,6 +492,10 @@ bool App::create_window()
 		return false;
 	}
 	gpu_claimed = true;
+	// mailbox when there is one: KWin 6.8 gave a FIFO window 20 frames a second. Mailbox does not wait for the display,
+	// so run() keeps the frames to its refresh
+	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
+		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
 	return true;
 }
 
@@ -737,12 +741,16 @@ void App::bind_model()
 
 int App::run()
 {
+	double drawn_at = 0;
 	while (running)
 	{
 		SDL_Event ev;
-		// while an animation plays RmlUi asks for the next frame at once; the swapchain's vsync paces it
+		// one frame per display refresh: an animation asks RmlUi for the next frame at once, and mailbox does not wait
+		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+		const double frame = 1 / double(mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
+		const int due = std::max(0, int(std::ceil((drawn_at + frame - now_seconds()) * 1000)));
 		const bool animating = ctx->GetNextUpdateDelay() <= 0 || leaving || want_focus;
-		const int wait = animating ? 1 : runner.running() ? 30 : 100;
+		const int wait = animating || dirty ? due : runner.running() ? 30 : 100;
 		if (SDL_WaitEventTimeout(&ev, wait))
 		{
 			dirty = true;
@@ -758,9 +766,12 @@ int App::run()
 			play();
 			dirty = true;
 		}
+		if (now_seconds() < drawn_at + frame)
+			continue;                        // dirty stays set: drawn at the next refresh
 		if (dirty || animating || ctx->GetNextUpdateDelay() <= 0)
 		{
 			dirty = false;
+			drawn_at = now_seconds();
 			draw();
 		}
 	}
