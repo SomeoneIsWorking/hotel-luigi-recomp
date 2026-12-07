@@ -321,7 +321,10 @@ int prepare_build(const char* argv0, const std::vector<std::string>& args)
 		return runner.exit_code;
 	}
 	std::ofstream(stamp, std::ios::binary) << HL_VERSION;
-	std::printf("progress 1 Built from your dump\n");
+	if (runner.runtimes_failed)                  // a good build all the same: say so, or the DLSS / FSR 4 ticks seem to have worked
+		std::printf("progress 1 Built from your dump, but the DLSS / FSR 4 files did not download (the game runs FSR 3.1). Prepare again to retry.\n");
+	else
+		std::printf("progress 1 Built from your dump\n");
 	return 0;
 }
 
