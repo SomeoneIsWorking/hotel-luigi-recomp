@@ -16,7 +16,22 @@ void display_vsync_apply(void) { g_vsync_applied++; }
 int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
 void display_mouse_want(int on) { (void)on; }
-int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
+/* Witch Time issue 338: the keyboard's bindings, as nnpad_sdl.c keeps them (first | second << 8) */
+#define TKB2(a, b) ((a) | ((b) << 8))
+static const int g_tkb_def[25] = {TKB2(VK_RBUTTON, VK_RETURN), TKB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', TKB2(VK_MBUTTON, 'V'),
+    'R', 'F', TKB2('Q', VK_XBUTTON1), VK_SHIFT, VK_ESCAPE, VK_TAB, TKB2(VK_LEFT, '1'), TKB2(VK_UP, '2'), TKB2(VK_RIGHT, '3'), TKB2(VK_DOWN, 'T'),
+    'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+static int g_tkb[25], g_mcam = 1, g_minv, g_any_vk;
+static float g_msens = 1.0f;
+int nnpad_mouse_cfg(float *s, int *i) { *s = g_msens; *i = g_minv; return g_mcam; }
+int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_sens_set(const char *v) { g_msens = (float)atof(v); return 1; }
+int nnpad_mouse_inv_set(const char *v) { g_minv = !strcmp(v, "on"); return 1; }
+int nnpad_kb_vk(int idx) { return g_tkb[idx]; }
+int nnpad_kb_set(int idx, int vk) { g_tkb[idx] = vk; return 1; }
+int nnpad_kb_reset(void) { memcpy(g_tkb, g_tkb_def, sizeof g_tkb); g_mcam = 1; g_msens = 1.0f; g_minv = 0; return 1; }
+int nnhid_menu_any_vk(void) { return g_any_vk; }
+int display_mouse_wheel_take(void) { return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
 int nnpad_prompts_set(const char *val) { g_prompts = val; return 1; }
@@ -68,6 +83,7 @@ static void panel(const char *dir, const char *name, int W, int H) {
 }
 
 int main(int argc, char **argv) {
+    memcpy(g_tkb, g_tkb_def, sizeof g_tkb);
     const char *dir = argc > 1 ? argv[1] : "/tmp";
     char ini[300], buf[64];
     snprintf(ini, sizeof ini, "%s/graphics_test.ini", dir);
@@ -218,7 +234,7 @@ int main(int argc, char **argv) {
     }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
-        assert(up >= 0 && row_count(up) == 16 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
+        assert(up >= 0 && row_count(up) == 21 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
         assert(activate(qt, 1) == 1 && g_quit_ask == 1 && g_quit_called == 0);
         assert(activate(qt, 1) == 1 && g_quit_called == 1);
         g_quit_ask = 0;
@@ -227,7 +243,7 @@ int main(int argc, char **argv) {
         assert(g_bind_on && g_bind_buf[RB_A] == RB_B && g_bind_buf[RB_B] == RB_A && g_cur[bp] == -1);
         set_value(bp, 0);                                          /* reset back to Default */
         assert(!g_bind_on && g_cur[bp] == 0 && g_cur[b0] == RB_A);
-        page_go(1, 1);
+        page_go(1, 2);
         assert(g_page == 1 && g_sel == ctl);
         page_go(0, 0);
         assert(g_page == 0 && k_rows[g_sel].page == 0);
@@ -333,6 +349,47 @@ int main(int argc, char **argv) {
         page_go(2, 0); g_ver++;
         panel(dir, "pcmenu_tab_bindings_1920x1080", 1920, 1080);
         assert(g_page == 2 && g_tab_r[0][2] == 0 && g_row_y[row_of("bind_strobulb")] >= 0);
+        InterlockedExchange(&g_open, 0); Sleep(200);
+        pcmenu_take_work();
+    }
+    {   /* Witch Time issue 338: the Rebind keys page. A key taken from another action changes places with it, and that action keeps its second key */
+        int kbr = row_of("kb_controls"), rst = row_of("kb_reset"), sens = row_of("mouse_sensitivity"), a = row_of("kb_strobulb"), zr = row_of("kb_suction"), camr = row_of("kb_cam_r");
+        for (int i = 0; i < NROW; i++) {
+            if (k_rows[i].page != 3 && i != kbr) continue;
+            for (const char *c = k_rows[i].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (int k = 0; k < row_count(i); k++)
+                for (const char *c = k_rows[i].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (const char *c = k_rows[i].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        }
+        for (int vk = 1; vk < 256; vk++) { char lb[24]; for (const char *c = kb_vk_label(vk, lb, sizeof lb); *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); } }
+        menu_open("keys_test");
+        AcquireSRWLockExclusive(&g_lock);
+        page_go(1, 0);
+        assert(row_on(kbr) && k_rows[kbr].slot == 3 && activate(kbr, 1) && g_page == 3 && g_sel == rst && !row_on(kbr));
+        { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 29); }
+        g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "pcmenu_keys_1920x1080", 1920, 1080);
+        change(sens, 1, 0); assert(fabsf(g_msens - 1.25f) < 0.01f && g_cur[sens] == 4);
+        change(a, 1, 0); change(a, -1, 1); assert(g_tkb[0] == g_tkb_def[0]);      /* left / right step through nothing on a key row */
+        AcquireSRWLockExclusive(&g_lock); g_sel = zr; g_kb_col = 0; activate(zr, 1); ReleaseSRWLockExclusive(&g_lock);
+        assert(g_cap == zr && g_cap_col == 0);
+        g_any_vk = VK_RETURN; Sleep(100); assert(g_cap == zr);      /* held from before (the Enter that opened it) */
+        g_any_vk = 0; Sleep(100); g_any_vk = VK_RBUTTON; Sleep(100); g_any_vk = 0; Sleep(100);
+        assert(g_cap < 0 && g_tkb[RB_ZR] == VK_RBUTTON && g_tkb[RB_A] == TKB2(VK_SHIFT, VK_RETURN) && g_sel == zr);      /* Mouse 2 and Shift changed places; Enter still confirms */
+        AcquireSRWLockExclusive(&g_lock);
+        kb_assign(0, 0, VK_RETURN); assert(g_tkb[0] == TKB2(VK_RETURN, VK_SHIFT));      /* a row's own other key: the two change places */
+        kb_assign(0, 1, 0); assert(g_tkb[0] == VK_RETURN);                              /* Del */
+        kb_assign(0, 1, 'K'); assert(g_tkb[0] == TKB2(VK_RETURN, 'K') && g_tkb[23] == 0);      /* a second key taken from a row with one key: that row is left without */
+        g_sel = camr; g_kb_col = 1; g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "pcmenu_keys_end_1920x1080", 1920, 1080);
+        assert(g_first > 0 && g_row_y[camr] >= 0 && g_row_y[rst] < 0 && g_pill_x[camr][1] > g_pill_x[camr][0] && g_sb_r[2] > 0);
+        AcquireSRWLockExclusive(&g_lock);
+        assert(activate(rst, 1) && g_tkb[0] != g_tkb_def[0] && !strcmp(val_name(rst), "Confirm?"));
+        assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[a] == g_tkb_def[0]);
+        page_go(1, 3); assert(g_sel == kbr);                    /* back from the keys: their way in is chosen */
+        ReleaseSRWLockExclusive(&g_lock);
         InterlockedExchange(&g_open, 0); Sleep(200);
         pcmenu_take_work();
     }
