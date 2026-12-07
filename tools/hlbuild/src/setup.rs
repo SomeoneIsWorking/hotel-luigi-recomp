@@ -20,7 +20,7 @@ use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -737,6 +737,8 @@ fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
 /// dst = a real folder with the files of src, so the build folder holds the game on its own (portable): moved when
 /// `mv`, else hard-linked (same drive: no extra space, the dump stays whole) or copied. A file already in dst with
 /// the same size is kept, so an interrupted run resumes; a symbolic link or junction at dst (older setups) is replaced.
+/// Copied or linked, files in dst that src no longer has are removed, so a corrected dump keeps no leftovers of an
+/// earlier one (the game lists rom:/ for loose files, nnfs.c).
 fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     let f = |e: std::io::Error| Fail(e.to_string());
     if fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
@@ -747,7 +749,7 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     let mut files = Vec::new();
     walk_files(src, "", &mut files);
-    let (mut placed, mut linked) = (0, 0);
+    let (mut placed, mut linked, mut removed) = (0, 0, 0);
     for (rel, from) in &files {
         let to = dst.join(rel);
         let size = fs::metadata(from).map_err(f)?.len();
@@ -766,14 +768,28 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     if mv {
         remove_empty_dirs(src);
+    } else {
+        // Windows names differ in case only on paper
+        let norm = |r: &str| if cfg!(windows) { r.to_ascii_lowercase() } else { r.to_string() };
+        let keep: HashSet<String> = files.iter().map(|(r, _)| norm(r)).collect();
+        let mut there = Vec::new();
+        walk_files(dst, "", &mut there);
+        for (rel, path) in there.iter().filter(|(r, _)| !keep.contains(&norm(r))) {
+            fs::remove_file(path).map_err(|e| Fail(format!("{}: {}", path.display(), e)))?;
+            removed += 1;
+            if let Some(d) = Path::new(rel).parent().and_then(|p| p.components().next()) {
+                remove_empty_dirs(&dst.join(d)); // dst itself stays
+            }
+        }
     }
     Ok(format!(
-        "{} files, {} {} from {}{}",
+        "{} files, {} {} from {}{}{}",
         files.len(),
         placed,
         if mv { "moved" } else { "copied" },
         src.display(),
-        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() }
+        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() },
+        if removed > 0 { format!(", {} stale removed", removed) } else { String::new() }
     ))
 }
 
@@ -1271,6 +1287,30 @@ mod tests {
         assert_eq!(fs::read(dst.join("movie").join("b.webm")).unwrap(), b"b");
         assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"aa");
         assert!(place_folder(&dst, &src, true).is_ok()); // moved before: in place
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn place_folder_removes_stale_files_when_copying_but_keeps_them_on_move() {
+        let t = std::env::temp_dir().join(format!("hlbuild_place_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (src, dst) = (t.join("src"), t.join("dst"));
+        fs::create_dir_all(src.join("movie")).unwrap();
+        fs::write(src.join("a.pkz"), b"p1").unwrap();
+        fs::write(src.join("movie").join("b.webm"), b"v").unwrap();
+        // left in dst by an earlier dump: a bigger a.pkz, an extra archive and a folder the new dump does not have
+        fs::create_dir_all(dst.join("old").join("deep")).unwrap();
+        fs::write(dst.join("a.pkz"), b"bigger").unwrap();
+        fs::write(dst.join("extra.pkz"), b"x").unwrap();
+        fs::write(dst.join("old").join("deep").join("stale.dat"), b"x").unwrap();
+        let msg = place_folder(&dst, &src, false).ok().unwrap();
+        assert!(msg.ends_with(", 2 stale removed"), "{}", msg);
+        assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"p1");
+        assert!(!dst.join("extra.pkz").exists() && !dst.join("old").exists() && dst.join("movie").join("b.webm").is_file());
+        // moving (--move-dump) resumes: what an earlier run moved into dst stays
+        fs::write(dst.join("moved.pkz"), b"kept").unwrap();
+        assert!(place_folder(&dst, &src, true).is_ok());
+        assert!(dst.join("moved.pkz").exists());
         fs::remove_dir_all(&t).unwrap();
     }
 
