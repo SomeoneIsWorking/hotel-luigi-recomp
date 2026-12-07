@@ -253,6 +253,171 @@ static void lm3_hook_flashlight_morph_job(void) {
     *slot = hostfn_address("lm3_skin_morph_job", lm3_skin_morph_job);
 }
 
+/* CPU skinning job (main+0x5ae930, reached only through its vtable slot main+0x16c0ba8): every frame, for each skinned
+ * mesh, the vertices of 1, 2, 3 and 4 bones (counts u16[4] at *(job+80)) get position, normal and tangent from the bone
+ * matrices blended by weight. In the lobby it was 15 % of the game's main thread (prof15, Arc B390, 2026-12-06): the
+ * lifted NEON keeps the vector registers in the Ctx and reloads them around every guest store. This is the same job in
+ * SSE + FMA: the same operations in the same order (every FMLA fused, every FMUL and FADD single), so every value is the
+ * same bit for bit (HL_SKIN_CHECK=1 compares against the lifted function on every job; HL_SKIN_NATIVE=0: the lifted one).
+ * The job:  +0 bone matrices (64 bytes, 4 columns), +8 records (20 bytes: u8 bone[4], float weight[4]), +16 vertices in
+ * (48 bytes: position, normal, tangent; their 4th words are copied), +64 vertices out, +80 the counts; then its done
+ * callback (a C++ member function pointer at +32/+40 on job+16), a flush of the written range when +60 is set, and the
+ * atomic decrement of the job group's counter (*(arg+8))+8. Needs FMA3 (every CPU this port runs on has it): else the
+ * lifted function stays. */
+#define LM3_SKIN_VTABLE_OFF 0x16c0ba8ULL
+#define LM3_SKIN_FN_OFF     0x5ae930ULL
+#include <immintrin.h>
+static int g_skin_check;
+__attribute__((target("fma"))) static inline void skin_store(float *o, __m128 p, __m128 n, __m128 t, const uint32_t *in) {
+    uint32_t *u = (uint32_t *)o;
+    float f[4];
+    _mm_storeu_ps(f, p); o[0] = f[0]; o[1] = f[1]; o[2] = f[2]; u[3] = in[3];
+    _mm_storeu_ps(f, n); o[4] = f[0]; o[5] = f[1]; o[6] = f[2]; u[7] = in[7];
+    _mm_storeu_ps(f, t); o[8] = f[0]; o[9] = f[1]; o[10] = f[2]; u[11] = in[11];
+}
+#define SK_S(i) _mm_set1_ps(fin[i])
+#define SK_COL(m, k) _mm_loadu_ps((m) + 4 * (k))
+#define SK_FMA(a, s, acc) _mm_fmadd_ps((a), (s), (acc))
+/* the four loops into out (the job's own buffer, or a copy for HL_SKIN_CHECK); the order of each line is the lifted one's */
+__attribute__((target("fma"))) static void skin_run(uint64_t job, float *out_base) {
+    const float *bones = (const float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 0);
+    const uint8_t *rec0 = (const uint8_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 8);
+    const float *in0 = (const float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 16);
+    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 80);
+    uint32_t j = 0, end;
+    for (end = cnt[0]; j < end; j++) {                     /* one bone */
+        const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12, *a = bones + (size_t)r[0] * 16;
+        __m128 a0 = SK_COL(a, 0), a1 = SK_COL(a, 1), a2 = SK_COL(a, 2), a3 = SK_COL(a, 3);
+        __m128 p = _mm_mul_ps(a0, SK_S(0));
+        p = SK_FMA(a1, SK_S(1), p);
+        __m128 n = _mm_mul_ps(a0, SK_S(4)); n = SK_FMA(a1, SK_S(5), n);
+        __m128 t = _mm_mul_ps(a0, SK_S(8)); t = SK_FMA(a1, SK_S(9), t);
+        n = SK_FMA(a2, SK_S(6), n); t = SK_FMA(a2, SK_S(10), t);
+        p = _mm_add_ps(p, a3);
+        p = SK_FMA(a2, SK_S(2), p);
+        skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+    }
+    for (end = j + cnt[1]; j < end; j++) {                 /* two */
+        const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12, *A = bones + (size_t)r[0] * 16, *B = bones + (size_t)r[1] * 16;
+        float w[2]; memcpy(w, r + 4, sizeof w);
+        __m128 w0 = _mm_set1_ps(w[0]), w1 = _mm_set1_ps(w[1]);
+        __m128 m1 = _mm_mul_ps(SK_COL(A, 1), w0), m0 = _mm_mul_ps(SK_COL(A, 0), w0), m2 = _mm_mul_ps(SK_COL(A, 2), w0), p = _mm_mul_ps(SK_COL(A, 3), w0);
+        m1 = SK_FMA(SK_COL(B, 1), w1, m1); m0 = SK_FMA(SK_COL(B, 0), w1, m0);
+        p = SK_FMA(m0, SK_S(0), p);
+        m2 = SK_FMA(SK_COL(B, 2), w1, m2);
+        __m128 n = _mm_mul_ps(m0, SK_S(4)); n = SK_FMA(m1, SK_S(5), n);
+        p = SK_FMA(SK_COL(B, 3), w1, p);
+        __m128 t = _mm_mul_ps(m0, SK_S(8)); t = SK_FMA(m1, SK_S(9), t);
+        n = SK_FMA(m2, SK_S(6), n);
+        p = SK_FMA(m1, SK_S(1), p); p = SK_FMA(m2, SK_S(2), p);
+        t = SK_FMA(m2, SK_S(10), t);
+        skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+    }
+    for (end = j + cnt[2]; j < end; j++) {                 /* three */
+        const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12;
+        const float *A = bones + (size_t)r[0] * 16, *B = bones + (size_t)r[1] * 16, *C = bones + (size_t)r[2] * 16;
+        float w[3]; memcpy(w, r + 4, sizeof w);
+        __m128 w0 = _mm_set1_ps(w[0]), w1 = _mm_set1_ps(w[1]), w2 = _mm_set1_ps(w[2]);
+        __m128 m1 = _mm_mul_ps(SK_COL(A, 1), w0); m1 = SK_FMA(SK_COL(B, 1), w1, m1);
+        __m128 m0 = _mm_mul_ps(SK_COL(A, 0), w0), m2 = _mm_mul_ps(SK_COL(A, 2), w0);
+        m0 = SK_FMA(SK_COL(B, 0), w1, m0);
+        __m128 p = _mm_mul_ps(SK_COL(A, 3), w0);
+        m1 = SK_FMA(SK_COL(C, 1), w2, m1); m0 = SK_FMA(SK_COL(C, 0), w2, m0);
+        p = SK_FMA(SK_COL(B, 3), w1, p); m2 = SK_FMA(SK_COL(B, 2), w1, m2);
+        m2 = SK_FMA(SK_COL(C, 2), w2, m2);
+        __m128 n = _mm_mul_ps(m0, SK_S(4));
+        p = SK_FMA(m0, SK_S(0), p);
+        __m128 t = _mm_mul_ps(m0, SK_S(8));
+        p = SK_FMA(SK_COL(C, 3), w2, p); p = SK_FMA(m1, SK_S(1), p);
+        n = SK_FMA(m1, SK_S(5), n); t = SK_FMA(m1, SK_S(9), t);
+        n = SK_FMA(m2, SK_S(6), n); t = SK_FMA(m2, SK_S(10), t);
+        p = SK_FMA(m2, SK_S(2), p);
+        skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+    }
+    for (end = j + cnt[3]; j < end; j++) {                 /* four */
+        const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12;
+        const float *A = bones + (size_t)r[0] * 16, *B = bones + (size_t)r[1] * 16, *C = bones + (size_t)r[2] * 16, *D = bones + (size_t)r[3] * 16;
+        float w[4]; memcpy(w, r + 4, sizeof w);
+        __m128 w0 = _mm_set1_ps(w[0]), w1 = _mm_set1_ps(w[1]), w2 = _mm_set1_ps(w[2]), w3 = _mm_set1_ps(w[3]);
+        __m128 m1 = _mm_mul_ps(SK_COL(A, 1), w0), m0 = _mm_mul_ps(SK_COL(A, 0), w0);
+        m1 = SK_FMA(SK_COL(B, 1), w1, m1);
+        __m128 m2 = _mm_mul_ps(SK_COL(A, 2), w0);
+        m0 = SK_FMA(SK_COL(B, 0), w1, m0);
+        __m128 p = _mm_mul_ps(SK_COL(A, 3), w0);
+        p = SK_FMA(SK_COL(B, 3), w1, p); m2 = SK_FMA(SK_COL(B, 2), w1, m2);
+        m0 = SK_FMA(SK_COL(C, 0), w2, m0); m1 = SK_FMA(SK_COL(C, 1), w2, m1);
+        p = SK_FMA(SK_COL(C, 3), w2, p); m2 = SK_FMA(SK_COL(C, 2), w2, m2);
+        m1 = SK_FMA(SK_COL(D, 1), w3, m1); m0 = SK_FMA(SK_COL(D, 0), w3, m0);
+        p = SK_FMA(m0, SK_S(0), p);
+        m2 = SK_FMA(SK_COL(D, 2), w3, m2);
+        __m128 n = _mm_mul_ps(m0, SK_S(4)); n = SK_FMA(m1, SK_S(5), n);
+        p = SK_FMA(SK_COL(D, 3), w3, p);
+        __m128 t = _mm_mul_ps(m0, SK_S(8)); t = SK_FMA(m1, SK_S(9), t); t = SK_FMA(m2, SK_S(10), t);
+        p = SK_FMA(m1, SK_S(1), p);
+        n = SK_FMA(m2, SK_S(6), n);
+        p = SK_FMA(m2, SK_S(2), p);
+        skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+    }
+}
+static void lm3_skin_job(Ctx *c) {
+    uint64_t arg = c->x[0], grp = *(const uint64_t *)(uintptr_t)(arg + 8), job = *(const uint64_t *)(uintptr_t)(arg + 16);
+    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 80);
+    float *out = (float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 64);
+    uint32_t nv = (uint32_t)cnt[0] + cnt[1] + cnt[2] + cnt[3];
+    if (g_skin_check) {                                    /* TEST ONLY: ours into a copy, then the lifted function in full */
+        static volatile LONG64 jobs, verts, bad;
+        float *mine = (float *)malloc((size_t)nv * 48 + 16);
+        if (mine) skin_run(job, mine);
+        call_guest(c, GUEST_BASE + LM3_SKIN_FN_OFF);
+        if (mine) {
+            LONG64 b = 0;
+            for (uint32_t i = 0; i < nv * 12; i++) if (memcmp(&mine[i], &out[i], 4)) b++;
+            if (b && InterlockedIncrement64(&bad) <= 5) printf("lm3: skinning check: job %llx, %u vertices: %lld words differ from the lifted function\n", (unsigned long long)job, nv, (long long)b);
+            LONG64 n = InterlockedIncrement64(&jobs); InterlockedAdd64(&verts, nv);
+            if (n % 20000 == 0) printf("lm3: skinning check: %lld jobs, %lld vertices compared, %lld jobs with a difference\n", (long long)n, (long long)verts, (long long)bad);
+            free(mine);
+        }
+        return;
+    }
+    skin_run(job, out);
+    {   /* the done callback: a member function pointer {fn, adj} at job+32 on job+16 (virtual when adj is odd) */
+        uint64_t fn = *(const uint64_t *)(uintptr_t)(job + 32), adj = *(const uint64_t *)(uintptr_t)(job + 40);
+        uint64_t self = job + 16 + (uint64_t)((int64_t)adj >> 1);
+        c->x[8] = job + 16; c->x[10] = adj;
+        if (adj & 1) { c->x[8] = *(const uint64_t *)(uintptr_t)self; fn = *(const uint64_t *)(uintptr_t)(c->x[8] + fn); }
+        c->x[9] = fn; c->x[0] = self; c->x[30] = GUEST_BASE + 0x5aede0ULL;
+        call_indirect(c, fn);
+    }
+    if (*(const uint8_t *)(uintptr_t)(job + 60)) {        /* the written range to the GPU's view (as at main+0x5aede8) */
+        uint64_t g = *(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1c68000ULL + 2936), o = *(const uint64_t *)(uintptr_t)(job + 64);
+        uint32_t first = *(const uint32_t *)(uintptr_t)(job + 24);
+        uint64_t start = o + (uint64_t)first * 48;
+        g = *(const uint64_t *)(uintptr_t)(g + 56);
+        if (*(const uint64_t *)(uintptr_t)(g + 24) <= start && *(const uint64_t *)(uintptr_t)(g + 32) > start) {
+            uint32_t n = *(const uint32_t *)(uintptr_t)(job + 28) - first + *(const uint32_t *)(uintptr_t)(job + 56);
+            uint64_t h = *(const uint64_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1ce2000ULL + 664) + 8);
+            c->x[0] = h; c->x[1] = start - *(const uint64_t *)(uintptr_t)(h + 256); c->x[2] = (uint64_t)n * 48;
+            uint64_t f = *(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1cd4000ULL + 1896);
+            c->x[30] = GUEST_BASE + 0x5aee50ULL;
+            call_indirect(c, f);
+        }
+    }
+    InterlockedDecrement((volatile LONG *)(uintptr_t)(grp + 8));      /* the group's jobs left (ldxr / stxr at main+0x5aee54) */
+}
+static void lm3_hook_skin_job(void) {
+    const char *e = getenv("HL_SKIN_NATIVE"), *k = getenv("HL_SKIN_CHECK");
+    if (e && !atoi(e)) { printf("lm3: CPU skinning: the lifted function (HL_SKIN_NATIVE=0)\n"); return; }
+    if (!__builtin_cpu_supports("fma")) { printf("lm3: CPU skinning: the lifted function (this CPU has no FMA3)\n"); return; }
+    uint64_t *slot = (uint64_t *)(uintptr_t)(GUEST_BASE + LM3_SKIN_VTABLE_OFF);
+    if (*slot != GUEST_BASE + LM3_SKIN_FN_OFF) {
+        printf("lm3: CPU skinning: main+0x%llx is 0x%llx, not main+0x%llx: the lifted function\n", (unsigned long long)LM3_SKIN_VTABLE_OFF, (unsigned long long)*slot, (unsigned long long)LM3_SKIN_FN_OFF);
+        return;
+    }
+    g_skin_check = k && atoi(k);
+    *slot = hostfn_address("lm3_skin_job", lm3_skin_job);
+    printf("lm3: CPU skinning: native (SSE + FMA)%s\n", g_skin_check ? "; TEST: every job checked against the lifted function (HL_SKIN_CHECK)" : "");
+}
+
 void lm3_image_options(void) {
     const char *e = getenv("RECOMPS_ASPECT");      /* gfx_options.c: aspect_ratio, when it is not 16:9 */
     float a = e ? (float)atof(e) : 0.0f;
@@ -261,6 +426,7 @@ void lm3_image_options(void) {
     if (gfx_options()->frame_rate > 30 && !getenv("LM3_KEEP_LIMITER")) set_const(0x13c8e64, 350.0f, 0.0f, "frame_rate, the longest wait of the game's own limiter in ms");
     if (a > 0.0f) set_const(0x13c96fc, 16.0f / 9.0f, a, "aspect_ratio, the screen's width / height");
     lm3_hook_flashlight_morph_job();
+    lm3_hook_skin_job();
     lm3_debug_boot();
 }
 
