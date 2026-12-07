@@ -266,6 +266,7 @@ static void lm3_hook_flashlight_morph_job(void) {
  * lifted function stays. */
 #define LM3_SKIN_VTABLE_OFF 0x16c0ba8ULL
 #define LM3_SKIN_FN_OFF     0x5ae930ULL
+#if defined(__x86_64__) || defined(_M_X64)      /* the native job is SSE + FMA: Linux AArch64 and macOS keep the lifted one */
 #include <immintrin.h>
 static int g_skin_check;
 __attribute__((target("fma"))) static inline void skin_store(float *o, __m128 p, __m128 n, __m128 t, const uint32_t *in) {
@@ -417,6 +418,9 @@ static void lm3_hook_skin_job(void) {
     *slot = hostfn_address("lm3_skin_job", lm3_skin_job);
     printf("lm3: CPU skinning: native (SSE + FMA)%s\n", g_skin_check ? "; TEST: every job checked against the lifted function (HL_SKIN_CHECK)" : "");
 }
+#else
+static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted function (the native one is SSE + FMA, x86-64 only)\n"); }
+#endif
 
 void lm3_image_options(void) {
     const char *e = getenv("RECOMPS_ASPECT");      /* gfx_options.c: aspect_ratio, when it is not 16:9 */
