@@ -293,6 +293,15 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the colour bands of dark fog, glows and walls. Not on macOS yet.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR. Lights go above white.",
       "choices": [

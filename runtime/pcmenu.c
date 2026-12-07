@@ -128,6 +128,8 @@ static const Row k_rows[] = {
      {"fsr", "dlss"}, {"FSR", "DLSS"}, 0, 0},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so HUD elements and prompts stay sharp on generated pictures. Off: finished frame only. Try Off if the HUD flickers.", "HL_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"deband", "Debanding", "Smooths the blocky colour bands of dark fog, glows and walls. Edges and texture are kept. Off shows the picture exactly as the game draws it. Applies live. Not on macOS yet.", "HL_DEBAND", "on", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}, 0, 0},
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0, 0},
     {"hdr_format", "HDR format", "HDR10: 10-bit PQ BT.2020. scRGB: 16-bit linear float (where supported by the display driver).", NULL, "hdr10", A_LIVE, 0,
@@ -311,7 +313,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);
