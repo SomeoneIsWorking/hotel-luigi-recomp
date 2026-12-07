@@ -216,6 +216,12 @@ int main(int argc, char **argv) {
         change(ar, 1, 0);
         assert(row_restart(ar) && gfx_ini_get("audio_output", buf, sizeof buf) && !strcmp(buf, "surround"));
     }
+    {   /* volume row: live, 0 .. 200 % in the file, clamped to 0 .. 2 */
+        int vo = row_of("volume");
+        assert(vo >= 0 && row_count(vo) == 9 && k_rows[vo].apply == A_LIVE && gfx_options()->volume == 1.0f);
+        assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
+        assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
+    }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
         assert(up >= 0 && row_count(up) == 16 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);

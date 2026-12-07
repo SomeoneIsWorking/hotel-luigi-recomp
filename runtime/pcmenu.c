@@ -131,6 +131,8 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"audio_output", "Audio output", "Surround: the game's own 5.1 mix for a 5.1 or 7.1 output. Stereo: the game mixes down to two channels itself. Applies at the next start.", "HL_AUDIO_CHANNELS", "stereo", A_RESTART, 0,
      {"stereo", "surround"}, {"Stereo", "5.1 surround"}, 0, 0},
+    {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
+     {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, 0, 0},
     {"language", "Language", "The game's language. Auto follows your system display language. Applies at the next start.", "HL_LANGUAGE", "auto", A_RESTART, 0,
      {"auto", "en-US", "en-GB", "es", "es-419", "fr", "fr-CA", "de", "it", "nl", "ja", "ko", "zh-Hans", "zh-Hant"},
      {"Auto", "English (US)", "English (UK)", "Spanish (Spain)", "Spanish (LatAm)", "French", "French (Canada)", "German", "Italian", "Dutch", "Japanese", "Korean", "Chinese (Simp.)", "Chinese (Trad.)"}, 0, 0},
