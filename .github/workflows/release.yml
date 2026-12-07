@@ -186,7 +186,7 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export HLBUILD_GLSLANG_LIBS="-Wl,--start-group $(echo "$RUNNER_TEMP"/glslang/lib/*.a) -Wl,--end-group -Wl,-Bstatic -lstdc++ -Wl,-Bdynamic -lm -lpthread -Wl,--exclude-libs,ALL"
-          tools/hlbuild/target/release/hlbuild runtime --out prebuilt
+          HL_VERSION="${{ steps.version.outputs.version }}" tools/hlbuild/target/release/hlbuild runtime --out prebuilt
           strip prebuilt/libhl_glslang.so
           readelf -d prebuilt/libhotelluigi.so | grep -E 'NEEDED|RUNPATH'
           ls -la prebuilt
@@ -424,7 +424,7 @@ jobs:
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
           export LIBRARY_PATH="$RUNNER_TEMP/sdl3/lib:$RUNNER_TEMP/ffmpeg/lib"
           export HLBUILD_GLSLANG_LIBS="$(echo "$RUNNER_TEMP"/glslang/lib/*.a) -static -lc++"
-          tools/hlbuild/target/release/hlbuild runtime --out prebuilt --target windows
+          HL_VERSION="${{ steps.version.outputs.version }}" tools/hlbuild/target/release/hlbuild runtime --out prebuilt --target windows
           llvm-strip prebuilt/hl_glslang.dll
           llvm-readobj --coff-imports prebuilt/hotel-luigi-runtime.exe | grep 'Name:' | sort -u
           ls -la prebuilt
