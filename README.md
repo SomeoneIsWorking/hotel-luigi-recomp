@@ -50,6 +50,7 @@ You need either your console's packages and keys:
 game.xci or game.nsp     the base game (1.0.0 is fine; merged base + 1.4.0 packages work too)
 update.nsp               the 1.4.0 update (v327680; omit if your package is already 1.4.0 or merged)
 prod.keys                your console's keys, used to read both
+title.keys               only for a package with a console-personalised ticket (--title-keys, or put it beside prod.keys)
 ```
 
 or a single folder with the decrypted, extracted contents of your copy:

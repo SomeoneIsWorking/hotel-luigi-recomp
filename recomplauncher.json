@@ -9,7 +9,7 @@
       "label": "Your copy of Luigi's Mansion 3 (0100DCA0064A6000): its .xci or .nsp, or an extracted 1.4.0 dump (the folder with exefs and romfs inside).",
       "formats": [
         { "type": "folder" },
-        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys"] }
+        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys", "title-keys"] }
       ],
       "check": { "ids": ["0100DCA0064A6000"] }
     },
@@ -21,6 +21,7 @@
       "formats": [{ "type": "file", "extensions": ["nsp"] }]
     },
     { "id": "keys", "label": "Your console's prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
+    { "id": "title-keys", "label": "Your console's title.keys (only for a package with a personalised ticket)", "role": "key", "optional": true, "formats": [{ "type": "file", "extensions": ["keys"] }] },
     {
       "id": "dlss",
       "label": "NVIDIA DLSS library (nvngx_dlss.dll, optional; for DLAA / DLSS upscaling on Windows RTX GPUs)",
@@ -30,7 +31,7 @@
   ],
   "prepare": {
     "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
-    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}"],
+    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
     "keeps_copy": true,
