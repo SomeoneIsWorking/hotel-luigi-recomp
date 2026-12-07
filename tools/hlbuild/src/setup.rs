@@ -71,7 +71,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--accept-licenses <nvidia,amd,intel>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
 steps: deps verify convert mods tables lift compile link text check (tools/hlbuild/README.md, \"Steps\", describes them)";
 
@@ -84,8 +84,9 @@ fn say(msg: impl AsRef<str>) {
 
 struct Args {
     dump: Option<String>,
-    update: Option<String>, // with a package as --dump: the update's .nsp
-    keys: Option<String>,   // and the player's prod.keys
+    update: Option<String>,     // with a package as --dump: the update's .nsp
+    keys: Option<String>,       // and the player's prod.keys
+    title_keys: Option<String>, // and title.keys, for a personalised ticket (else one beside prod.keys or the package)
     jobs: Option<usize>,
     only: Option<String>,
     from: Option<String>,
@@ -103,6 +104,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dump: None,
         update: None,
         keys: None,
+        title_keys: None,
         jobs: None,
         only: None,
         from: None,
@@ -130,6 +132,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--dump" => a.dump = Some(val()?),
             "--update" => a.update = Some(abspath(&val()?)),
             "--keys" => a.keys = Some(abspath(&val()?)),
+            "--title-keys" => a.title_keys = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)), // empty: not given
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
@@ -700,6 +703,7 @@ fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
         Path::new(package),
         cx.a.update.as_deref().map(Path::new),
         Path::new(keys),
+        cx.a.title_keys.as_deref().map(Path::new),
         Path::new(out),
         &|l| say(l),
     )
@@ -1316,4 +1320,12 @@ mod tests {
         fs::remove_dir_all(&t).unwrap();
     }
 
+    #[test]
+    fn parse_title_keys_flag() {
+        let p = |v: &[&str]| parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().title_keys;
+        assert_eq!(p(&["--title-keys=my title.keys"]), Some(abspath("my title.keys")));
+        assert_eq!(p(&["--title-keys", "title.keys"]), Some(abspath("title.keys")));
+        assert_eq!(p(&["--title-keys="]), None); // RecompLauncher's input left empty
+        assert_eq!(p(&[]), None);
+    }
 }
