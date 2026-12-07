@@ -933,7 +933,7 @@ void nvn_front_tex_prefetch(uint32_t gen) {        /* nvn_vk_draw.c, at a batch'
 #endif
         if (g_tcl_on < 0) g_tcl_on = getenv("HL_VK_TEXCLUSTER") ? atoi(getenv("HL_VK_TEXCLUSTER")) : 1;
         if (g_wwh_on && (g_ww_off || g_tcl_on != 1)) g_wwh_on = 0;
-        if (g_wwh_on && !(g_wwh_ev = CreateEventW(NULL, FALSE, FALSE, NULL))) g_wwh_on = 0;
+        if (g_wwh_on && !(g_wwh_ev = CreateEventA(NULL, FALSE, FALSE, NULL))) g_wwh_on = 0;
         if (g_wwh_on) { HANDLE h = CreateThread(NULL, 0, wwh_main, NULL, 0, NULL); if (h) CloseHandle(h); else g_wwh_on = 0; }
         printf("nvn_gl: write-watch questions about the texture clusters %s (HL_WW_HELPER=0: on the render thread)\n", g_wwh_on ? "on a helper thread, queued at each batch's start" : "on the render thread");
     }
