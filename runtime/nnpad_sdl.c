@@ -1502,7 +1502,12 @@ int nnpad_button_prompts(void) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
     case SDL_GAMEPAD_TYPE_GAMECUBE: return 1;
     default:
-        if (!best) return nnpad_keyboard_player() < 0 ? 1 : 4;      /* no pad: the keyboard is what there is, if it is on */
+        if (!best) {      /* no pad seen yet (one can connect late): RecompLauncher's word for the one plugged in, else the keyboard if it is on */
+            const char *rl = getenv("RECOMPLAUNCHER_PAD");
+            if (rl && !_stricmp(rl, "playstation")) return 2;
+            if (rl && !_stricmp(rl, "xbox")) return 3;
+            return nnpad_keyboard_player() < 0 ? 1 : 4;
+        }
         if (south == SDL_GAMEPAD_BUTTON_LABEL_CROSS) return 2;
         if (south == SDL_GAMEPAD_BUTTON_LABEL_A) return 3;         /* Steam Deck, Steam Virtual Gamepad and generic A-south pads */
         return 1;
