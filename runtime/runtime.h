@@ -46,6 +46,23 @@ void guest_svc(Ctx *c, uint32_t number);
     static inline void wr##bits(uint64_t a, uint##bits##_t v) { memcpy((void *)(uintptr_t)a, &v, sizeof v); }
 DEF_MEM(8) DEF_MEM(16) DEF_MEM(32) DEF_MEM(64)
 
+/* The guest's ordering instructions: LDAR / LDAXR (rda), STLR (wrl), DMB / DSB (host_dmb). An x86-64 host keeps its
+ * loads and stores in order by itself (plain accesses, no fence: the same machine code as before); an AArch64 host
+ * (Linux arm64, Apple silicon) does not, so there they are its own acquire / release accesses and barrier, or the game's
+ * lock-free queues see each other's writes out of order. Sequentially consistent, as the guest's LDAR / STLR are. */
+#if defined(__aarch64__)
+#define DEF_ORD(bits) \
+    static inline uint##bits##_t rda##bits(uint64_t a) { return __atomic_load_n((uint##bits##_t *)(uintptr_t)a, __ATOMIC_SEQ_CST); } \
+    static inline void wrl##bits(uint64_t a, uint##bits##_t v) { __atomic_store_n((uint##bits##_t *)(uintptr_t)a, v, __ATOMIC_SEQ_CST); }
+#define host_dmb() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#else
+#define DEF_ORD(bits) \
+    static inline uint##bits##_t rda##bits(uint64_t a) { return rd##bits(a); } \
+    static inline void wrl##bits(uint64_t a, uint##bits##_t v) { wr##bits(a, v); }
+#define host_dmb() ((void)0)
+#endif
+DEF_ORD(8) DEF_ORD(16) DEF_ORD(32) DEF_ORD(64)
+
 /* STXR: store only if the location still holds the value the matching LDXR read. Returns 0 on success. */
 void stx_diag(Ctx *c, uint64_t a, uint64_t expected, uint64_t seen, uint64_t v, int bits);
 #define DEF_STX(bits) \
@@ -108,6 +125,10 @@ static inline void fcmp##S(T *c, double a, double b) { \
     else set_nzcv##S(c, 2); \
 }
 DEF_FLAGS(Ctx, ) DEF_FLAGS(RcFlags, _f)
+/* a lifted function keeps NZCV in its local RcFlags fl (lifter/mod.rs Fn::fl): back to the context before control
+ * leaves the function (calls, svc, returns, branches out), and read again after a call */
+static inline void fl_out(Ctx *c, const RcFlags *f) { c->N = f->N; c->Z = f->Z; c->C = f->C; c->V = f->V; }
+static inline void fl_in(const Ctx *c, RcFlags *f) { f->N = c->N; f->Z = c->Z; f->C = c->C; f->V = c->V; }
 
 /* mrs / msr FPCR: FZ (bit 24) is the host's flush-to-zero and denormals-are-zero, per thread as on the console. The
  * rounding mode and the other bits are not kept (the game only ever sets FZ). The helpers that work on bit patterns
