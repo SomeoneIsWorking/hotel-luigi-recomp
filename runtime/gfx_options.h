@@ -43,6 +43,7 @@ typedef struct {
     char language[16];      /* [lm3] language = auto ("") | en-US | en-GB | es | es-419 | fr | fr-CA | de | it | nl | ja | ko | zh-Hans | zh-Hant;
                              * env HL_LANGUAGE wins; read by nnmisc.c desired_language */
     int surround;           /* [lm3] #132 audio_output = stereo (0) | surround (1: the game's 6 channels go to the device, nnaudio.c); env HL_AUDIO_CHANNELS wins */
+    float volume;           /* volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
     int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
 } GfxOptions;

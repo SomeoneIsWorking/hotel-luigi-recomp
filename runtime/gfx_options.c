@@ -244,7 +244,12 @@ static const char *const k_default_ini =
 ";   stereo: two channels, the game mixes its sound down itself. surround: the game's own 5.1 mix (front left and\r\n"
 ";   right, centre, subwoofer, rear left and right) goes to your 5.1 or 7.1 output; a stereo device gets it mixed\r\n"
 ";   down. Applies at the next start. The environment variable HL_AUDIO_CHANNELS=6 | 2 overrides this key.\r\n"
-"audio_output = stereo\r\n";
+"audio_output = stereo\r\n"
+"\r\n"
+"; volume = 100      (0 .. 200, percent)\r\n"
+";   100: the game's own level. Below: quieter, 0 is silent. Above: louder, and the loudest passages can distort.\r\n"
+";   Applies while the game runs.\r\n"
+"volume = 100\r\n";
 
 
 #define GFX_LOW_SCALE 0.5f
@@ -303,6 +308,8 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
 static float sharpness_of(const char *v) { float f = (float)atof(v); return f > 100 ? 100 : f > 0 ? f : 0; }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* [witchtime] GfxOptions.frame_gen (test: HL_FRAMEGEN only) */
 static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [hotelluigi] GfxOptions.ray_tracing */
+/* -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
+static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
@@ -310,7 +317,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and HL_TEXTURE_LOD_BIAS still change them) */
-    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
     opt_path(o->path);
     if (!arg && !getenv("HL_GRAPHICS_CONFIG") && !getenv("HL_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -374,6 +381,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
         else if (!_stricmp(key, "language")) { if (_stricmp(val, "auto")) snprintf(o->language, sizeof o->language, "%s", val); }      /* [lm3] */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");      /* [lm3] #132 */
+        else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
         else unknown++;
     }
     if (f) fclose(f);
@@ -397,9 +405,12 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         const char *e = getenv("HL_WINDOW"); int w, h;
         if (e && sscanf(e, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 180 && w <= 16384 && h <= 16384) { o->width = w; o->height = h; }
     }
-    {   /* Play pressed in RecompLauncher's Big Picture mode (a controller, a TV): a windowed game opens borderless instead */
-        const char *m = getenv("RECOMPLAUNCHER_MODE");
-        if (m && !strcmp(m, "bigpicture") && o->window_mode == 0) o->window_mode = 1;
+    /* Play pressed in RecompLauncher's Big Picture mode (a controller, a TV): a windowed game opens borderless instead,
+     * until the player picks a Display mode in the panel (gfx_option_set) */
+    if (g_bigpicture < 0) { const char *m = getenv("RECOMPLAUNCHER_MODE"); g_bigpicture = m && !strcmp(m, "bigpicture"); }
+    if (g_bigpicture && o->window_mode == 0) {
+        o->window_mode = 1;
+        if (!arg) printf("graphics options: window=borderless (RecompLauncher's Big Picture mode; graphics.ini says windowed, and is kept)\n");
     }
     if (!getenv("HL_MODEL_LOD")) _putenv_s("HL_MODEL_LOD", o->model_lod_high ? "highest" : "game");      /* [witchtime] read by the game library */
     else o->model_lod_high = !_stricmp(getenv("HL_MODEL_LOD"), "highest");
@@ -421,6 +432,17 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->shadow_scale = 1.0f; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
         if (!getenv("HL_RAY_TRACING")) o->ray_tracing = 0;
+    }
+    {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, release.yml); the file is the
+         * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than that
+         * after unpacking an archive over an install means Rebuild was not pressed */
+#ifndef HL_VERSION
+#define HL_VERSION "built here from source"
+#endif
+        char built[64] = "";
+        FILE *bf = fopen("../built_version", "rb");
+        if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
+        printf("version: runtime %s; the game's code was last built by launcher %s\n", HL_VERSION, built[0] ? built : "(not recorded)");
     }
     printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock; these keys of the file are not used"
                                                      : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
@@ -591,6 +613,7 @@ int gfx_ini_refresh(const char *path) {
 }
 int gfx_option_set(const char *key, const char *val) {
     const char *path = gfx_options()->path;
+    if (!_stricmp(key, "window")) g_bigpicture = 0;      /* the player's pick counts from now on, Windowed too */
     size_t len, vs, ve, vl = strlen(val), done = 0;
     char *b = ini_read_all(path, &len), tmp[MAX_PATH + 8];
     int crlf = !b || strstr(b, "\r\n") != NULL;
@@ -613,7 +636,7 @@ int gfx_option_set(const char *key, const char *val) {
     opt_load(NULL, &t, NULL);
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
-    g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch;
+    g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.upscaler = t.upscaler;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;

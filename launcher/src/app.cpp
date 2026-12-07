@@ -133,6 +133,8 @@ const std::vector<SettingDef>& setting_defs()
 			 {"zh-Hans", "Chinese (Simp.)"}, {"zh-Hant", "Chinese (Trad.)"}},
 			4},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
+		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
+			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
@@ -492,6 +494,10 @@ bool App::create_window()
 		return false;
 	}
 	gpu_claimed = true;
+	// mailbox when there is one: KWin 6.8 gave a FIFO window 20 frames a second. Mailbox does not wait for the display,
+	// so run() keeps the frames to its refresh
+	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
+		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
 	return true;
 }
 
@@ -737,12 +743,16 @@ void App::bind_model()
 
 int App::run()
 {
+	double drawn_at = 0;
 	while (running)
 	{
 		SDL_Event ev;
-		// while an animation plays RmlUi asks for the next frame at once; the swapchain's vsync paces it
+		// one frame per display refresh: an animation asks RmlUi for the next frame at once, and mailbox does not wait
+		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+		const double frame = 1 / double(mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
+		const int due = std::max(0, int(std::ceil((drawn_at + frame - now_seconds()) * 1000)));
 		const bool animating = ctx->GetNextUpdateDelay() <= 0 || leaving || want_focus;
-		const int wait = animating ? 1 : runner.running() ? 30 : 100;
+		const int wait = animating || dirty ? due : runner.running() ? 30 : 100;
 		if (SDL_WaitEventTimeout(&ev, wait))
 		{
 			dirty = true;
@@ -758,9 +768,12 @@ int App::run()
 			play();
 			dirty = true;
 		}
+		if (now_seconds() < drawn_at + frame)
+			continue;                        // dirty stays set: drawn at the next refresh
 		if (dirty || animating || ctx->GetNextUpdateDelay() <= 0)
 		{
 			dirty = false;
+			drawn_at = now_seconds();
 			draw();
 		}
 	}
