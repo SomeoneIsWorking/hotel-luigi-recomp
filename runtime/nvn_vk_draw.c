@@ -1187,6 +1187,15 @@ static float rs_xstretch(void) {
     if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); float a = e ? (float)atof(e) : 0.0f; v = a > 16.0f / 9.0f && a <= 8.0f ? a * 9.0f / 16.0f : 1.0f; }
     return v;
 }
+/* [lm3] the shape the window texture's picture is shown at (aspect = keep), as a factor on its width: the game draws for
+ * RECOMPS_ASPECT into its 16:9 window texture, wider or NARROWER. 16:10 (a 1920x1200 laptop screen, aspect_ratio = auto)
+ * was shown 16:9: the 16:10 picture 11 % too wide (round things oval) between black bars above and below; now 0.9 x the
+ * width, it fills a 16:10 screen. Wider than 16:9: rs_xstretch. */
+static float rs_pic_xstretch(void) {
+    static float v = -1;
+    if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); float a = e ? (float)atof(e) : 0.0f; v = a >= 0.25f && a <= 8.0f ? a * 9.0f / 16.0f : 1.0f; }
+    return v;
+}
 #define RS_SCREEN_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
 #define RS_ON (RS_SCREEN_ON || rs_shadow_scale() != 1.0f)
 #include "rs_pyramid.h"
@@ -7788,12 +7797,16 @@ swap: ;
             {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
                  * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
                  * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
-                int W = (int)V.extent.width, H = (int)V.extent.height, pw = (int)((float)fl_s4[2] * rs_xstretch() + 0.5f), ph = fl_s4[3];      /* [lm3] aspect_ratio wider than 16:9: the 16:9 picture is drawn for a wider screen */
+                int W = (int)V.extent.width, H = (int)V.extent.height, pw = (int)((float)fl_s4[2] * rs_pic_xstretch() + 0.5f), ph = fl_s4[3];      /* [lm3] aspect_ratio other than 16:9: the 16:9 picture is drawn for a wider or narrower screen */
                 if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
                     long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
                     int x0 = 0, y0 = 0, w = W, h = H;
                     if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
                     else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
+                    {   static int said[4];      /* the picture's place in the window, once per change */
+                        int now[4] = {x0, y0, w, h};
+                        if (memcmp(now, said, sizeof now)) { memcpy(said, now, sizeof said); printf("nvn_vk: the picture (%dx%d, the game's shape %.3f) at %d,%d %dx%d in the %dx%d window (aspect = keep)\n", fl_s4[2], fl_s4[3], (double)pw / ph, x0, y0, w, h, W, H); }
+                    }
                     if (x0 > 0 || y0 > 0) {
                         VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
                         vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
