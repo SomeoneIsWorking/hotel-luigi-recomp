@@ -240,6 +240,7 @@ static struct {
     Tex *col, *post_tex; VTex *col_vt, *post_vt; LONG64 post_frame, up_frame, missed;             /* col / col_vt: the scene colour of the last run; post_tex / post_vt: post-TAA HDR target (LM3 461080) read by DOF & Tonemap; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
+    double clip_to_prev[16], proj[16];             /* this frame's M (previous VP x inverse(VP)) and projection, both without jitter, row major for column vectors: frame generation's camera (nvn_vk_fg.c) */
     LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
@@ -269,8 +270,29 @@ static VkImageView fsr_view(VTex *vt, int lvl0, int nlvl) {
     VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = vt->fmt;
     ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.baseMipLevel = (uint32_t)lvl0; ci.subresourceRange.levelCount = (uint32_t)nlvl; ci.subresourceRange.layerCount = 1;
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (vt->storage & 4) {                         /* a mutable image whose own format has no storage (fsr_img bit 2): its views of that format are not storage views */
+        u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (vt->storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
+        ci.pNext = &u;
+    }
     VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
     n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;      /* vt_destroy destroys it with the image */
+    return n->view;
+}
+/* the 8-bit UNORM format of the same bits as an sRGB one (0: f is not one of those) */
+static VkFormat fsr_unorm_of(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 ? VK_FORMAT_A8B8G8R8_UNORM_PACK32 : 0;
+}
+/* a storage-capable UNORM view of an sRGB image made with fsr_img's bit 2 (the same bits, read and written as they are) */
+static VkImageView fsr_unorm_view(VTex *vt) {
+    VView *n = calloc(1, sizeof *n);
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ci.pNext = &u; ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = fsr_unorm_of(vt->fmt);
+    ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.levelCount = 1; ci.subresourceRange.layerCount = 1;
+    VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
+    n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;
     return n->view;
 }
 static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage) {
@@ -281,6 +303,10 @@ static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage)
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = f; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = (uint32_t)levels; ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (storage & 1 ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);      /* (bit 0 alone decides storage: nvn_vk_fg.c asks for 2) */
+    if (storage & 4) {                             /* bit 2: an sRGB image that also has UNORM storage views (fsr_unorm_view: DLSS frame generation writes 8-bit pictures through them) */
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VKC(vkCreateImage(V.device, &ci, NULL, &vt->img));
     vkGetImageMemoryRequirements(V.device, vt->img, &rq);
     vt->mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
@@ -531,10 +557,13 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         float u[20];
         if (reset) { for (int i = 0; i < 16; i++) mm[i] = i % 5 == 0; }
         else { fsr_inv4(vp, inv); for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double s = 0; for (int k = 0; k < 4; k++) s += F.prev_vp[r * 4 + k] * inv[k * 4 + c]; mm[r * 4 + c] = s; } }
+        memcpy(F.clip_to_prev, mm, sizeof mm);
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) u[c * 4 + r] = (float)mm[r * 4 + c];
         u[16] = (float)w; u[17] = (float)h; u[18] = (float)jx; u[19] = (float)jy;
         F.cb_off[2] = fsr_ubo(u, sizeof u);
     }
+    for (int i = 0; i < 16; i++) F.proj[i] = m[16 + i];
+    F.proj[2] -= jx * F.proj[14]; F.proj[6] -= jy * F.proj[14];      /* the projection's [0][2], [1][2] without the jitter (as vp's rows above; [3][2] = -1) */
     memcpy(F.prev_vp, vp, sizeof vp); memcpy(F.prev_fwd, fwd, sizeof fwd); memcpy(F.prev_pos, pos, sizeof pos); F.have_prev = 1;
 
     {   /* AMD's constants (fsr3upscalerDispatch, setupDeviceDepthToViewSpaceDepthParams) */

@@ -186,7 +186,7 @@ int main(int argc, char **argv) {
         int r[4], W = 1280, H = 720, ov = row_of("frame_time_overlay");
         unsigned gen;
         assert(ov >= 0 && !g_open && !pcmenu_kind());
-        pcmenu_perf(60, 16.67);
+        pcmenu_perf(60, 16.67, 0);
         assert(!pcmenu_kind());                            /* off: nothing */
         assert(gfx_option_set("frame_time_overlay", "on") && gfx_options()->overlay && pcmenu_kind() == 2);
         assert(pcmenu_panel_size(W, H, r, &gen) && r[0] > W / 2 && r[0] + r[2] <= W && r[1] >= 0 && r[3] < 60);
