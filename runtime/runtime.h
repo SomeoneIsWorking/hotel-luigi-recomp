@@ -125,6 +125,10 @@ static inline void fcmp##S(T *c, double a, double b) { \
     else set_nzcv##S(c, 2); \
 }
 DEF_FLAGS(Ctx, ) DEF_FLAGS(RcFlags, _f)
+/* a lifted function keeps NZCV in its local RcFlags fl (lifter/mod.rs Fn::fl): back to the context before control
+ * leaves the function (calls, svc, returns, branches out), and read again after a call */
+static inline void fl_out(Ctx *c, const RcFlags *f) { c->N = f->N; c->Z = f->Z; c->C = f->C; c->V = f->V; }
+static inline void fl_in(const Ctx *c, RcFlags *f) { f->N = c->N; f->Z = c->Z; f->C = c->C; f->V = c->V; }
 
 /* mrs / msr FPCR: FZ (bit 24) is the host's flush-to-zero and denormals-are-zero, per thread as on the console. The
  * rounding mode and the other bits are not kept (the game only ever sets FZ). The helpers that work on bit patterns
