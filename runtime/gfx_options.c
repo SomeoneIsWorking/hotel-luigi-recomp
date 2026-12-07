@@ -303,6 +303,8 @@ static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOption
 static float sharpness_of(const char *v) { float f = (float)atof(v); return f > 100 ? 100 : f > 0 ? f : 0; }
 static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stricmp(v, "dlss") ? 2 : !_stricmp(v, "test") ? 3 : 0; }      /* [witchtime] GfxOptions.frame_gen (test: HL_FRAMEGEN only) */
 static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [hotelluigi] GfxOptions.ray_tracing */
+/* -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
+static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
@@ -397,9 +399,12 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         const char *e = getenv("HL_WINDOW"); int w, h;
         if (e && sscanf(e, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 180 && w <= 16384 && h <= 16384) { o->width = w; o->height = h; }
     }
-    {   /* Play pressed in RecompLauncher's Big Picture mode (a controller, a TV): a windowed game opens borderless instead */
-        const char *m = getenv("RECOMPLAUNCHER_MODE");
-        if (m && !strcmp(m, "bigpicture") && o->window_mode == 0) o->window_mode = 1;
+    /* Play pressed in RecompLauncher's Big Picture mode (a controller, a TV): a windowed game opens borderless instead,
+     * until the player picks a Display mode in the panel (gfx_option_set) */
+    if (g_bigpicture < 0) { const char *m = getenv("RECOMPLAUNCHER_MODE"); g_bigpicture = m && !strcmp(m, "bigpicture"); }
+    if (g_bigpicture && o->window_mode == 0) {
+        o->window_mode = 1;
+        if (!arg) printf("graphics options: window=borderless (RecompLauncher's Big Picture mode; graphics.ini says windowed, and is kept)\n");
     }
     if (!getenv("HL_MODEL_LOD")) _putenv_s("HL_MODEL_LOD", o->model_lod_high ? "highest" : "game");      /* [witchtime] read by the game library */
     else o->model_lod_high = !_stricmp(getenv("HL_MODEL_LOD"), "highest");
@@ -602,6 +607,7 @@ int gfx_ini_refresh(const char *path) {
 }
 int gfx_option_set(const char *key, const char *val) {
     const char *path = gfx_options()->path;
+    if (!_stricmp(key, "window")) g_bigpicture = 0;      /* the player's pick counts from now on, Windowed too */
     size_t len, vs, ve, vl = strlen(val), done = 0;
     char *b = ini_read_all(path, &len), tmp[MAX_PATH + 8];
     int crlf = !b || strstr(b, "\r\n") != NULL;
