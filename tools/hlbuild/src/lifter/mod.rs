@@ -1465,7 +1465,7 @@ impl Fn {
                     return Ok(format!("v_f1v({}, {}, {}, {}, {});", v(rd), v(rn), op, szb, fcount()));
                 }
                 if (u, opc) == (0, 0x12) && !scalar && size < 3 {
-                    return Ok(format!("v_xtn({}, {}, {});", v(rd), v(rn), size));
+                    return Ok(format!("v_xtn({}, {}, {}, {});", v(rd), v(rn), size, q));
                 }
                 if (u, opc) == (1, 0x12) && !scalar && size < 3 {
                     return Ok(format!("v_sqxtun({}, {}, {}, {});", v(rd), v(rn), size, q));
