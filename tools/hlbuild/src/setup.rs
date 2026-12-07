@@ -72,7 +72,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
 ];
 
 const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
-                     [--accept-licenses <nvidia,amd>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
+                     [--accept-licenses <nvidia,amd,intel>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
 steps: deps verify convert mods tables lift compile link text check (tools/hlbuild/README.md, \"Steps\", describes them)";
 
 struct Fail(String);

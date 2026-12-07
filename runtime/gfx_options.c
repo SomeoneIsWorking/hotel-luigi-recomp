@@ -158,7 +158,8 @@ static const char *const k_default_ini =
 "\r\n"
 "; upscaler = off | fsr3 | fsr3_quality | fsr3_balanced | fsr3_performance | fsr3_ultra_performance\r\n"
 ";            | dlaa | dlss_quality | dlss_balanced | dlss_performance | dlss_ultra_performance\r\n"
-";            | fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance      (Vulkan; experimental)\r\n"
+";            | fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance\r\n"
+";            | xess | xess_quality | xess_balanced | xess_performance | xess_ultra_performance      (Vulkan; experimental)\r\n"
 ";   fsr3: AMD FSR 3.1 as anti-aliasing at the internal resolution: jagged edges, shimmer and the screen-door of fading\r\n"
 ";   objects are smoothed over frames.\r\n"
 ";   fsr3_quality .. fsr3_ultra_performance: the scene is drawn smaller (1/1.5, 1/1.7, 1/2, 1/3 of the internal resolution\r\n"
@@ -171,12 +172,16 @@ static const char *const k_default_ini =
 ";   amd_fidelityfx_upscaler_vk.dll beside hotel-luigi-game.exe, which are not shipped here: the launcher downloads them\r\n"
 ";   from AMD's GitHub once you accept AMD's licence (Settings > Upscaling > Get FSR 4; RecompLauncher: the AMD FSR 4\r\n"
 ";   tick), or put your own copies there (FSR SDK 2.4.0 or newer, or a Vulkan game that has FSR 4).\r\n"
+";   xess / xess_*: Intel XeSS Super Resolution (Windows; best on Intel Arc, slower on other GPUs; falls back to FSR 3.1).\r\n"
+";   It needs libxess.dll beside hotel-luigi-game.exe, which is not shipped here: the launcher downloads it from Intel's\r\n"
+";   GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS), or put your own copy there (the XeSS SDK's\r\n"
+";   bin/libxess.dll, 2.0 or newer, or one from a game that has XeSS).\r\n"
 ";   An AppImage keeps these files in its data folder (the one with build/ in it), not beside the AppImage.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 "upscaler = off\r\n"
 "\r\n"
 "; sharpness = 0 .. 100      (Vulkan; with upscaler on; at once)\r\n"
-";   RCAS sharpening after the upscaler (FSR 3, DLSS or FSR 4). 0 = off.\r\n"
+";   RCAS sharpening after the upscaler (FSR 3, DLSS, FSR 4 or XeSS). 0 = off.\r\n"
 "sharpness = 0\r\n"
 "\r\n"
 "; frame_generation = off | on      (Vulkan, Windows; experimental; needs upscaler on)\r\n"
@@ -290,8 +295,9 @@ static int is_steam_deck(void) {
 static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
     static const char *const k[] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
         "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
-        "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance"};
-    for (int i = 1; i < 16; i++) if (!_stricmp(v, k[i])) return i;
+        "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",
+        "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"};
+    for (int i = 1; i < 21; i++) if (!_stricmp(v, k[i])) return i;
     return 0;
 }
 static float sharpness_of(const char *v) { float f = (float)atof(v); return f > 100 ? 100 : f > 0 ? f : 0; }

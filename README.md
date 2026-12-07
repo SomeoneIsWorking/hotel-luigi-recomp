@@ -32,7 +32,7 @@ menu):
 - **High frame rates:** 60 to 120 fps at the game's original speed (`frame_rate`, default `30`), with cutscene timing kept in sync
 - **Native aspect ratios:** `auto` (monitor shape), 21:9, 32:9, or custom aspect ratios (`aspect_ratio`, default `16:9`)
 - **Internal resolution scaling:** 0.25× to 3.0× (`resolution_scale`, default `1.0`), with dynamic resolution scaling disabled
-- **Upscaling & frame generation (experimental):** FSR 3.1 on any GPU (`upscaler`), plus DLSS (NVIDIA RTX, Windows and Linux), FSR 4 and frame generation (Windows), whose vendor files the launcher downloads once you accept their licence (*Settings → Upscaling*: Get DLSS, Get FSR 4), or your own DLLs
+- **Upscaling & frame generation (experimental):** FSR 3.1 on any GPU (`upscaler`), plus DLSS (NVIDIA RTX, Windows and Linux), FSR 4, Intel XeSS Super Resolution and frame generation (Windows), whose vendor files the launcher downloads once you accept their licence (*Settings → Upscaling*: Get DLSS, Get FSR 4, Get XeSS), or your own DLLs
 - **HDR output:** automatic HDR10 / scRGB output following your desktop HDR setting (`hdr`, default `auto`), with configurable white level and peak brightness
 - **Controllers and prompts:** auto-switching Xbox, PlayStation, Switch, and keyboard/mouse prompts (`button_prompts`), Nintendo or Xbox / PlayStation face buttons (`layout`), adjustable stick dead zone (`deadzone`), X/Y camera axis inversion (`invert_camera_x`, `invert_camera_y`), rumble and gyro support, and remappable pads and keys
 - **In-game settings & performance overlay:** press `F1` (or `Start + Select` on controller 1) to adjust settings in-game or toggle the FPS/frame-time overlay (`frame_time_overlay`)
@@ -147,8 +147,8 @@ Useful `hlbuild setup` options:
 - After editing `runtime/` or `games/lm3/runtime/`, run `--from link` (or `hlbuild link`) to rebuild the runtime
   directly—a plain `setup` either reruns from `tables` (for `runtime/` changes) or does not detect `games/lm3/runtime/`
   changes.
-- `--accept-licenses nvidia,amd` downloads the vendors' upscaler files before the build (as `hlbuild runtimes` does): NVIDIA
-  DLSS (Windows and Linux) and AMD FSR 4 (Windows), each from the vendor's GitHub at one pinned commit, checked against
+- `--accept-licenses nvidia,amd,intel` downloads the vendors' upscaler files before the build (as `hlbuild runtimes` does): NVIDIA
+  DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the vendor's GitHub at one pinned commit, checked against
   its SHA-256 and put beside the game. A failed download is a warning and the build goes on.
 - `--move-dump` moves RomFS into `targets/` instead of hard-linking or copying it.
 - `clang` is searched in `--llvm <folder>`, `deps/llvm/bin`, `$LLVM_ROOT/bin`, and then `PATH`.
