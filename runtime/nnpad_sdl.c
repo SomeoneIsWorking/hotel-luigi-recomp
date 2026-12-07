@@ -1057,6 +1057,16 @@ static void check_config(int force) {             /* lock held */
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
+/* #162: SDL's own messages into our log. Without a console, Windows SDL sends them only to OutputDebugString, and input
+ * warnings (a Switch 2 pad's setup over USB not answered: "Couldn't read factory calibration data: -7") are below the
+ * default level, so a pad left without gyro or rumble said nothing about why */
+static int g_sdl_log_lines;
+static void SDLCALL sdl_log(void *u, int category, SDL_LogPriority priority, const char *message) {
+    (void)u; (void)priority;
+    g_sdl_log_lines++;
+    say("SDL (category %d): %s\n", category, message);
+}
+
 int nnpad_init(void) {
     lock();
     if (g_inited) { unlock(); return g_sdl_ok; }
@@ -1064,6 +1074,8 @@ int nnpad_init(void) {
     g_init_ms = GetTickCount64();
     QueryPerformanceFrequency(&g_qpf);
     cfg_load(1);
+    SDL_SetLogOutputFunction(sdl_log, NULL);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_WARN);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
@@ -1737,6 +1749,8 @@ int nnpad_selftest(const NnHidHooks *h) {
     printf("pad self-test (SDL virtual joysticks, no physical pad):\n");
     check(nnpad_init() != 0, "SDL started with gamepad/joystick/events only (no video)");
     check(!SDL_WasInit(SDL_INIT_VIDEO), "SDL video subsystem NOT initialised: no window, no window messages");
+    { int n = g_sdl_log_lines; SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "self-test: an input warning"); SDL_LogInfo(SDL_LOG_CATEGORY_INPUT, "self-test: info, below the level");
+      check(g_sdl_log_lines == n + 1, "#162: SDL input warnings reach our log, input info does not"); }
     check(file_mtime(path) != 0, "controllers.ini written with defaults on first run");
     { size_t n = 0; char *t = read_file(path, &n); check(t && strstr(t, "[keyboard]") && strstr(t, "layout = auto") && strstr(t, "--pad-map"), "default file is documented (sections, layout, tool hints)"); free(t); }
     check(h->style(0) == 0, "no device: style set 0");
