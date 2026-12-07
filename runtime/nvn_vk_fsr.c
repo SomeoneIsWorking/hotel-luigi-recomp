@@ -244,7 +244,7 @@ static struct {
     LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
-    LONG64 runs, resets;
+    LONG64 runs, resets, why[3];                   /* why: the resets by cause, for the log (fsr_run) */
     int ow, oh, luw, luh; float oscale;            /* [issue 245] ow, oh: the output's size held over the game's resolution levels, of the picture's scale oscale; luw, luh: the output's size of the level of the last run (what the output's was before: the tonemap target's) */
 } F;
 
@@ -551,8 +551,12 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
         float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2];
         cut = dot < 0.9f || dx * dx + dy * dy + dz * dz > 25.0f;      /* shortcut: a camera cut is guessed (25 degrees or 5 units in a frame); a game signal would be exact */
+        if (cut && F.ran == F.frame - 1 && (F.why[2] < 8 || F.why[2] % 600 == 0))      /* [moonriver] issue 42: the log says what tripped it: a camera that moves like this in play resets all the time */
+            printf("nvn_vk_fsr: camera cut guessed at run %lld: turned %.1f degrees (limit 25.8), moved %.2f units (limit 5)\n", (long long)F.runs,
+                   (double)(acosf(dot > 1.0f ? 1.0f : dot < -1.0f ? -1.0f : dot) * 57.29578f), (double)sqrtf(dx * dx + dy * dy + dz * dz));
     }
     int reset = F.fresh || !F.have_prev || F.ran != F.frame - 1 || cut;
+    if (reset) F.why[F.fresh || !F.have_prev ? 0 : F.ran != F.frame - 1 ? 1 : 2]++;      /* [moonriver] issue 42: new images, a frame without a run before this one, a camera cut guessed */
     F.ran = F.frame;
     {   /* our motion vectors: M = previous VP x inverse(VP) (both without jitter), uploaded column major */
         float u[20];
@@ -676,7 +680,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases,
                               (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? "TAA" : fx == FX_DOWN ? "bloom downsample" : "tonemap",
                               (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
-    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets, %lld tonemaps without FSR, jitter %.3f, %.3f px\n", (long long)F.runs, (long long)F.resets, (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
+    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets (%lld new images, %lld after a frame without a run, %lld camera cuts guessed), %lld tonemaps without FSR, jitter %.3f, %.3f px\n",
+                                      (long long)F.runs, (long long)F.resets, (long long)F.why[0], (long long)F.why[1], (long long)F.why[2], (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
 }
 
 /* ---- issue 118, step 2: the dither. The depth pre-pass of fading objects (near the camera, LOD cross-fades: ZMap_*, 492 stages)
