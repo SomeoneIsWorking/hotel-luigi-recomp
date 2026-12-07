@@ -554,8 +554,15 @@ static void oq_land(int si) {                     /* slot_wait: the slot's GPU w
     int n = g_oq_used[si];
     static uint64_t r[OQ_MAX];
     if (!g_oq_nev[si]) return;
-    if (n && vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
-        memset(r, 0, sizeof r[0] * (size_t)n);
+    if (n) {
+        /* [Witch Time issue 327] The slot's fence has already signalled. Read without WAIT_BIT first: old Intel Windows drivers
+         * (igvk64.dll < 101.5000) busy-spun 5+ s in a waiting read; wait only on VK_NOT_READY elsewhere, and never zero a lost device. */
+        VkResult qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT);
+        if (qr == VK_NOT_READY && !D.intel_old)
+            qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        if (qr == VK_ERROR_DEVICE_LOST) vk_fatal("vkGetQueryPoolResults", qr);
+        if (qr != VK_SUCCESS) memset(r, 0, sizeof r[0] * (size_t)n);
+    }
     for (int i = 0; i < g_oq_nev[si]; i++) {
         OqEv *e = &g_oq_ev[si][i];
         if (e->q >= 0) g_oq_run += r[e->q];
@@ -2694,7 +2701,7 @@ static int pass_begin(void) {
     uint8_t clayout[8] = {0}, dlayout = 0;
     int w = 0, h = 0, samples = 1, has_depth = 0;
     if (R.in_pass) return 1;
-    if (g_split < 0) { const char *e = getenv("HL_VK_SPLIT"); g_split = e ? atoi(e) : strstr(V.props.deviceName, "Turnip") ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded */
+    if (g_split < 0) { const char *e = getenv("HL_VK_SPLIT"); g_split = e ? atoi(e) : (strstr(V.props.deviceName, "Turnip") || D.intel_old) ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded; old Intel Windows (Witch Time issue 327): split submissions between passes */
     if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
     cmd_begin();
     R.pass_rs = 0; R.pass_dof_out = 0;
