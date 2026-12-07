@@ -303,6 +303,15 @@
       "defaults": { "hdr": "auto" }
     },
     {
+      "id": "hdr_format", "label": "HDR format", "group": "Graphics", "advanced": true,
+      "help": "HDR10 (10-bit PQ) or scRGB (16-bit linear float).",
+      "choices": [
+        { "label": "HDR10", "set": { "hdr_format": "hdr10" } },
+        { "label": "scRGB", "set": { "hdr_format": "scrgb" } }
+      ],
+      "defaults": { "hdr_format": "hdr10" }
+    },
+    {
       "id": "hdr_paper_white", "label": "HDR white", "group": "Graphics", "advanced": true,
       "help": "The game's white with HDR on. Auto is the desktop's.",
       "choices": [
@@ -330,6 +339,15 @@
         { "label": "4000 nits", "set": { "hdr_peak": "4000" } }
       ],
       "defaults": { "hdr_peak": "auto" }
+    },
+    {
+      "id": "hdr_gamma", "label": "HDR gamma", "group": "Graphics", "advanced": true,
+      "help": "Gamma 2.2 (deep blacks) or sRGB (lighter darks).",
+      "choices": [
+        { "label": "Gamma 2.2", "set": { "hdr_gamma": "2.2" } },
+        { "label": "sRGB", "set": { "hdr_gamma": "srgb" } }
+      ],
+      "defaults": { "hdr_gamma": "2.2" }
     },
     {
       "id": "button_prompts", "label": "Button prompts", "group": "Controls", "in": "controllers",
