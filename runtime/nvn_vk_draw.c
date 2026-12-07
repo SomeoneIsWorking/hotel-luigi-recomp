@@ -319,6 +319,57 @@ static void vmem_report(long long frame) {
     } else printf(" | the driver has no VK_EXT_memory_budget");
     printf("\n");
 }
+/* How fast the CPU writes into video memory it maps (device local + host visible: the whole of it with resizable BAR),
+ * in GB/s, from a memcpy of 16 MB into memory type `t` (the best of three); 0: not measured. Over a narrow link that is
+ * slow: an RTX 5070 Ti on PCIe 4.0 x4 (an external GPU beside an Intel Arc G3 Extreme, 2026-12-05) took 16.4 ms a frame
+ * for the vertex streams of the Prologue's lobby in such memory (38 fps), 1.7 ms with the ring in system memory and
+ * copied to video memory by the GPU (HL_VK_RING_DEV; 84 fps). */
+static double g_bar_read_gbs;                      /* the same memory read back (4 MB), for the log */
+static double bar_write_gbs(uint32_t t) {
+    const size_t n = 16u << 20;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    void *p = NULL, *src = malloc(n);
+    double best = 0;
+    ai.allocationSize = n; ai.memoryTypeIndex = t;
+    if (src && vkAllocateMemory(V.device, &ai, NULL, &m) == VK_SUCCESS && vkMapMemory(V.device, m, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS) {
+        LARGE_INTEGER fq, t0, t1; QueryPerformanceFrequency(&fq);
+        memset(src, 0x5a, n);
+        memcpy(p, src, n);                         /* the first touch of the mapping */
+        for (int r = 0; r < 3; r++) {
+            QueryPerformanceCounter(&t0); memcpy(p, src, n); QueryPerformanceCounter(&t1);
+            double s = (double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart, g = s > 0 ? (double)n / s / 1e9 : 0;
+            if (g > best) best = g;
+        }
+        QueryPerformanceCounter(&t0); memcpy(src, p, 4u << 20); QueryPerformanceCounter(&t1);
+        g_bar_read_gbs = t1.QuadPart > t0.QuadPart ? (double)(4u << 20) / ((double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart) / 1e9 : 0;
+    }
+    if (m) vkFreeMemory(V.device, m, NULL);        /* (unmaps it) */
+    free(src);
+    return best;
+}
+/* 1: the CPU writes into the device's mapped video memory (a type of >= 2 GB, resizable BAR) at under 3 GB/s, so what
+ * the CPU fills every frame (the stream ring, the compute buffers) goes in system memory and the GPU copies it over.
+ * Measured once; HL_VK_BARSLOW=0 / 1 says it instead. A desktop slot (PCIe x16) writes several times faster. */
+static int bar_slow(void) {
+    static int slow = -1;
+    if (slow >= 0) return slow;
+    const char *e = getenv("HL_VK_BARSLOW");
+    if (e) { slow = atoi(e) != 0; printf("nvn_vk: HL_VK_BARSLOW=%d%c", slow, 10); return slow; }
+    if (!D.mp.memoryTypeCount) return 0;          /* (not read yet: asked again later) */
+    slow = 0;
+    if (V.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return slow;      /* (an integrated GPU's memory is the system's) */
+    VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
+        if ((D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
+            double w = bar_write_gbs(i);
+            slow = w > 0 && w < 3.0;
+            printf("nvn_vk: the CPU writes into mapped video memory (type %u) at %.2f GB/s, reads %.3f GB/s: %s%c", i, w, g_bar_read_gbs,
+                   slow ? "slow (a narrow link, as an external GPU's): the per-frame buffers stay in system memory and the GPU copies them (HL_VK_BARSLOW=0: in video memory)" : "fast enough", 10);
+            break;
+        }
+    return slow;
+}
 static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     VkBuffer b;
@@ -333,8 +384,13 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
          * it the first host-visible type is taken, which on a discrete GPU is system memory the GPU reads over the bus at
          * every draw. Nothing but 4-byte words per compute dispatch is read back from the ring by the CPU. */
         static int mode = -1;
-        if (mode < 0) { const char *e = getenv("HL_VK_BUFMEM"); mode = e ? atoi(e) : 1; }      /* default 1 since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before */
-        if (mode == 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+        if (mode < 0) { const char *e = getenv("HL_VK_BUFMEM"); mode = e ? atoi(e) : 2; }      /* default on since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before; 2 (default): on unless the CPU writes into that memory slowly (bar_slow) */
+        if (mode == 2 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) && bar_slow()) {
+            static int said;
+            if (!said++) printf("nvn_vk: the stream ring stays in system memory: the CPU writes slowly into mapped video memory (HL_VK_BUFMEM=1: there all the same)\n");
+            mode = 0;
+        }
+        if (mode >= 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             VkFlags dl = want | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
                 if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
@@ -4449,6 +4505,7 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         if (g_cb_dl < 0) {
             const char *e = getenv("HL_VK_CBMEM");
             int want_dl = e ? atoi(e) : (V.props.vendorID == 0x10de && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            if (!e && want_dl == 1 && bar_slow()) want_dl = 2;      /* the CPU writes slowly into mapped video memory: staging copies instead */
             g_cb_dl = 0;
             if (want_dl == 1) {
                 VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
