@@ -809,6 +809,35 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
 #define IMU_RETRY_MS      1000                    /* interval between recovery retries while stalled */
 #define IMU_STABLE_MS     5000                    /* continuous live IMU required to reset retry budget */
 #define IMU_MAX_RETRIES   12
+/* #162: SDL 3.4's Switch 2 driver sends the pad's USB setup (IMU and rumble feature bits) once, at connect, and ignores the
+ * replies. On some replugs the pad skips that part: buttons only, the IMU never streams, SDL logs nothing, and SDL sends
+ * the sensor setting again only once the IMU streams, so the retries above can't help. Switching SDL's Switch 2 driver off
+ * and on runs the whole setup again, as a replug does: the pad comes back as a new device. The hot-plug scan waits while
+ * the driver is off, so the old and the new device swap in one scan and keep the player. Only with one Switch 2 pad: the
+ * hint sets every one up again, and identical pads share a GUID, so their players could swap. */
+#define SW2_REINIT_AFTER  4                       /* failed sensor retries first (a slow start needed 2 in the reporter logs) */
+#define SW2_MAX_REINITS   3                       /* in a row without a steady IMU (a minute apart counts as new) */
+#define SW2_OFF_MS        100                     /* the driver stays off this long: SDL's device scan sees it and lets the pad go */
+static ULONGLONG g_sw2_off_ms, g_sw2_last_ms, g_sw2_back_ms;
+static int g_sw2_reinits;
+static int is_switch2_ids(int vid, int pid) { return vid == 0x057e && (pid == 0x2066 || pid == 0x2067 || pid == 0x2069); }
+static int is_switch2_pad(const Dev *d) { return is_switch2_ids(dev_vid(d), dev_pid(d)); }
+/* everything SDL's Switch 2 driver has: the pads with an IMU, the Joy-Con 2 pair (0x2068) and the GameCube pad (0x2073) */
+static int sw2_driver_ids(int vid, int pid) { return is_switch2_ids(vid, pid) || (vid == 0x057e && (pid == 0x2068 || pid == 0x2073)); }
+static int sw2_count(void) {        /* Switch 2 pads SDL's HIDAPI lists now ('h' at byte 14 marks its GUIDs) */
+    int n = 0, c = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+    for (int k = 0; k < n && ids; k++)
+        c += SDL_GetJoystickGUIDForID(ids[k]).data[14] == 'h' && is_switch2_ids(SDL_GetJoystickVendorForID(ids[k]), SDL_GetJoystickProductForID(ids[k]));
+    SDL_free(ids);
+    return c;
+}
+static int sw2_driver_off(void) {
+    if (!SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2, "0")) return 0;
+    g_sw2_off_ms = GetTickCount64();
+    if (!g_sw2_off_ms) g_sw2_off_ms = 1;
+    return 1;
+}
 /* #108: automatic stationary gyro zero-offset calibration. SDL_hidapi_steamdeck.c outputs raw 16-bit MEMS gyro ADC
  * counts without factory bias subtraction (which Steam Input normally handles), so closing Steam on Steam Deck exposes
  * a steady static bias (~1-5 deg/s) that drifts the camera even while the Deck sits motionless on a desk. Estimate the
@@ -865,7 +894,25 @@ static void gyro_cal_sample(Dev *d, const float g[3], ULONGLONG now) {
 static uint64_t dev_buttons(const Dev *d);
 static void poll_devices(int scan_hotplug) {      /* lock held */
     ULONGLONG now = GetTickCount64();
-    SDL_UpdateJoysticks();
+    int sw2_back = 0;
+    if (g_sw2_off_ms && (now < g_sw2_off_ms || now - g_sw2_off_ms >= SW2_OFF_MS)) {      /* #162: Switch 2 driver back on */
+        g_sw2_off_ms = 0;
+        SDL_UpdateJoysticks();      /* SDL lets the pad go only in an update while the driver is off: a long gap between polls had none */
+        SDL_ResetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2);
+        sw2_back = 1;
+        g_sw2_back_ms = now ? now : 1;
+    }
+    SDL_UpdateJoysticks();          /* sets a Switch 2 pad up again right here, on this (the game's) thread, after the reset */
+    if (sw2_back && !sw2_count()) {     /* SDL tries a pad's setup once and not again until a replug: try again from here */
+        /* not after a slow failure: the pad not answering USB stalled the game that long, each time */
+        if (GetTickCount64() - now < 1000 && g_sw2_reinits < SW2_MAX_REINITS && sw2_driver_off()) {
+            g_sw2_reinits++;
+            g_sw2_last_ms = now;
+            say("nn::pad: SDL's setup of the Switch 2 pad failed, trying again (%d of %d)\n", g_sw2_reinits, SW2_MAX_REINITS);
+        } else {
+            say("nn::pad: SDL's setup of the Switch 2 pad failed: unplug it and plug it back in\n");
+        }
+    }
     SDL_JoystickID rx_id[MAXDEV] = {0};
     {   /* #108: drain sensor-update events before flushing so we (a) detect when Steam switches a Switch pad to simple
          * mode (0x3F) or sends EnableIMU(0) after connect and (b) feed stationary gyro zero-offset calibration. */
@@ -919,7 +966,7 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
     }
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
-    if (scan_hotplug || !any_dev || now - g_last_scan_ms >= 250) {
+    if (!g_sw2_off_ms && (scan_hotplug || sw2_back || !any_dev || now - g_last_scan_ms >= 250)) {     /* #162: not while SDL's Switch 2 driver is off */
         int n = 0;
         g_last_scan_ms = now;
         SDL_JoystickID *ids = SDL_GetJoysticks(&n);
@@ -932,6 +979,10 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         for (int k = 0; k < n && ids; k++) {
             int have = 0;
             for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == ids[k]) have = 1;
+            /* #162, Linux: while SDL's Switch 2 driver was off the kernel's own HID driver had the pad, so a plain evdev copy of
+             * it may still be listed for a moment ('h' at byte 14 marks SDL's HIDAPI GUIDs) */
+            if (!have && g_sw2_back_ms && now - g_sw2_back_ms < 1000 && SDL_GetJoystickGUIDForID(ids[k]).data[14] != 'h' &&
+                sw2_driver_ids(SDL_GetJoystickVendorForID(ids[k]), SDL_GetJoystickProductForID(ids[k]))) have = 1;
             if (!have) dev_add(ids[k]);
         }
         SDL_free(ids);
@@ -996,6 +1047,10 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         if (!d->used || d->ignored || !d->gp || d->virt) continue;
         if (!d->has_accel && !d->has_gyro && !is_switch_pad(d->gtype)) continue;
         if (d->motion_live) {
+            if (g_sw2_reinits && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS && is_switch2_pad(d)) {
+                say("nn::pad: \"%s\": IMU steady after SDL's setup ran again\n", d->name);
+                g_sw2_reinits = 0;
+            }
             if (d->sensor_retries && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS)
                 d->sensor_retries = 0;
             if (is_steam_deck_pad(d)) {                   /* #108: Steam switched the Deck's raw IMU off again: accel reads exactly 0 (update gaps are normal on the Deck) */
@@ -1034,6 +1089,21 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
             d->motion_live = 1;
             d->sensor_live_ms = now;
             continue;
+        }
+        if (d->sensor_retries >= SW2_REINIT_AFTER && is_switch2_pad(d)) {
+            if (g_sw2_off_ms) continue;                   /* already running it again */
+            int nsw2 = 0;
+            for (int j = 0; j < MAXDEV; j++) nsw2 += g_dev[j].used && !g_dev[j].ignored && sw2_driver_ids(dev_vid(&g_dev[j]), dev_pid(&g_dev[j]));
+            if (g_sw2_reinits && now - g_sw2_last_ms >= 60000) g_sw2_reinits = 0;
+            if (nsw2 == 1 && g_sw2_reinits < SW2_MAX_REINITS) {
+                g_sw2_reinits++;
+                g_sw2_last_ms = now;
+                d->sensor_retry_ms = now;
+                say("nn::pad: \"%s\": no live IMU after %d tries (|a|=%.2f m/s^2), running SDL's Switch 2 setup again (%d of %d)\n",
+                    d->name, d->sensor_retries, sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), g_sw2_reinits, SW2_MAX_REINITS);
+                if (!sw2_driver_off()) { say("nn::pad: could not switch SDL's Switch 2 driver off: %s\n", SDL_GetError()); g_sw2_reinits = SW2_MAX_REINITS; }
+                continue;
+            }
         }
         d->sensor_retries++;
         say("nn::pad: \"%s\": %s (|a|=%.2f m/s^2), re-enabling sensors (attempt %d)\n",
