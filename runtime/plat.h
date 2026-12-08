@@ -319,11 +319,11 @@ typedef struct { DWORD dwSize, th32ModuleID, th32ProcessID, GlblcntUsage, Proccn
 #define DuplicateHandle(...) FALSE
 typedef struct { DWORD cb, PageFaultCount; SIZE_T PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
                  QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage; } PROCESS_MEMORY_COUNTERS;
-#define GetProcessMemoryInfo(p, pmc, cb) (memset((pmc), 0, (cb)), FALSE)
+BOOL GetProcessMemoryInfo(HANDLE p, PROCESS_MEMORY_COUNTERS *pmc, DWORD cb);     /* this process only; page faults, resident set */
 #define GetThreadTimes(...) FALSE
-#define GetProcessTimes(...) FALSE
-#define GetSystemTimes(...) FALSE
-#define QueryThreadCycleTime(h, c) (*(c) = 0, FALSE)
+BOOL GetProcessTimes(HANDLE p, FILETIME *create, FILETIME *exit, FILETIME *kernel, FILETIME *user);   /* this process only */
+BOOL GetSystemTimes(FILETIME *idle, FILETIME *kernel, FILETIME *user);         /* kernel includes idle, as on Windows */
+BOOL QueryThreadCycleTime(HANDLE h, ULONG64 *cycles);                           /* Linux: nanoseconds on a CPU, not cycles */
 BOOL GetProcessAffinityMask(HANDLE p, DWORD_PTR *proc, DWORD_PTR *sys);
 BOOLEAN SystemFunction036(PVOID buf, ULONG n);   /* RtlGenRandom */
 #define NTAPI

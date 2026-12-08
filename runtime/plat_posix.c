@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <fnmatch.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #ifdef __APPLE__
 /* [witchtime] macOS (Apple silicon). What differs from Linux, each at its place below: thread ids, timed waits (no
  * CLOCK_MONOTONIC condition variables), fibers (a context switch of our own: ucontext is deprecated there), 16 KB pages
@@ -178,6 +179,57 @@ DWORD SuspendThread(HANDLE h) { (void)h; errno = ENOTSUP; return (DWORD)-1; }
 /* shortcut: priorities are not applied (needs CAP_SYS_NICE or rtkit for anything above normal) */
 BOOL SetThreadPriority(HANDLE h, int prio) { (void)h; (void)prio; return TRUE; }
 int GetThreadPriority(HANDLE h) { (void)h; return THREAD_PRIORITY_NORMAL; }
+
+static void ft_set(FILETIME *ft, ULONGLONG v) { ft->dwLowDateTime = (DWORD)v; ft->dwHighDateTime = (DWORD)(v >> 32); }
+static ULONGLONG tv_100ns(struct timeval t) { return (ULONGLONG)t.tv_sec * 10000000ull + (ULONGLONG)t.tv_usec * 10ull; }
+BOOL GetProcessTimes(HANDLE p, FILETIME *create, FILETIME *exit, FILETIME *kernel, FILETIME *user) {
+    struct rusage ru;
+    if (p != GetCurrentProcess() || getrusage(RUSAGE_SELF, &ru)) return FALSE;
+    ft_set(create, 0); ft_set(exit, 0); ft_set(kernel, tv_100ns(ru.ru_stime)); ft_set(user, tv_100ns(ru.ru_utime));
+    return TRUE;
+}
+BOOL GetProcessMemoryInfo(HANDLE p, PROCESS_MEMORY_COUNTERS *pmc, DWORD cb) {
+    struct rusage ru;
+    memset(pmc, 0, cb);
+    if (p != GetCurrentProcess() || getrusage(RUSAGE_SELF, &ru)) return FALSE;
+    pmc->cb = cb;
+    pmc->PageFaultCount = (DWORD)(ru.ru_minflt + ru.ru_majflt);
+    pmc->PeakWorkingSetSize = (SIZE_T)ru.ru_maxrss * 1024;
+    return TRUE;
+}
+#if defined(__APPLE__)
+BOOL GetSystemTimes(FILETIME *idle, FILETIME *kernel, FILETIME *user) { (void)idle; (void)kernel; (void)user; return FALSE; }
+BOOL QueryThreadCycleTime(HANDLE h, ULONG64 *cycles) { (void)h; *cycles = 0; return FALSE; }
+#else
+BOOL GetSystemTimes(FILETIME *idle, FILETIME *kernel, FILETIME *user) {
+    unsigned long long v[8] = {0};
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f) return FALSE;
+    int got = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
+    fclose(f);
+    if (got < 5) return FALSE;
+    ULONGLONG tick = 10000000ull / (ULONGLONG)sysconf(_SC_CLK_TCK);   /* user nice system idle iowait irq softirq steal */
+    ft_set(idle, (v[3] + v[4]) * tick);
+    ft_set(kernel, (v[2] + v[3] + v[4] + v[5] + v[6] + v[7]) * tick);
+    ft_set(user, (v[0] + v[1]) * tick);
+    return TRUE;
+}
+BOOL QueryThreadCycleTime(HANDLE h, ULONG64 *cycles) {
+    char path[64];
+    PH *p = h;
+    pid_t tid = h == PSEUDO_THREAD ? (pid_t)self_tid() : (p && p->kind == H_THREAD ? p->tid : 0);
+    *cycles = 0;
+    if (!tid) return FALSE;
+    snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", (int)tid);
+    FILE *f = fopen(path, "r");
+    if (!f) return FALSE;
+    unsigned long long ns = 0;
+    int got = fscanf(f, "%llu", &ns);
+    fclose(f);
+    *cycles = ns;
+    return got == 1;
+}
+#endif
 BOOL GetExitCodeThread(HANDLE h, DWORD *code) {
     PH *p = h;
     pthread_mutex_lock(&p->m);
