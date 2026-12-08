@@ -19,6 +19,7 @@ typedef struct {
     void *(*sdk_jmp_record)(Ctx *);                  /* SdkJmpRec * (sdklift.h): the lifted sdk's setjmp and longjmp */
     void (*sdk_jmp_restore)(Ctx *, void *);
     void (*sdk_longjmp)(Ctx *);
+    void (*os_idle_poll)(void);                      /* os_threads.c, for game_shim_eh.c's job-system waits (#182) */
 } GameHost;
 
 typedef struct {
@@ -45,6 +46,7 @@ void sdk_trap_call(Ctx *c, const char *name) { host.sdk_trap_call(c, name); }
 void *sdk_jmp_record(Ctx *c) { return host.sdk_jmp_record(c); }
 void sdk_jmp_restore(Ctx *c, void *r) { host.sdk_jmp_restore(c, r); }
 void sdk_longjmp(Ctx *c) { host.sdk_longjmp(c); }
+void os_idle_poll(void) { host.os_idle_poll(); }
 #endif
 #ifdef HL_GAME_NOSTDLIB
 /* [witchtime] game.dll as hlbuild links it on the player's PC: without the C runtime's start-up code (-nostdlib), so its
