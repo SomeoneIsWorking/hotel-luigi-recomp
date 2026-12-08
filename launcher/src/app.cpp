@@ -1999,7 +1999,14 @@ void App::play()
 		close_log();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
+	// #162: the game opens the pads itself, and a Switch 2 pad's USB interface (libusb on WinUSB) opens in one program
+	// at a time: held here, the game got a raw, silent joystick. The pads come back (SDL_EVENT_GAMEPAD_ADDED) after it
+	for (SDL_Gamepad* p : pads)
+		SDL_CloseGamepad(p);
+	pads.clear();
+	SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 	returned_code = run_child(paths, window, program);
+	SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 	program = 0, after_switch = false;
 	if (returned_code == PROGRAM_SWITCH_EXIT && (program = program_switch_target(paths)) >= 0)
 	{                                            // ExecuteProgram: the program it asked for, at once (tick() plays it)

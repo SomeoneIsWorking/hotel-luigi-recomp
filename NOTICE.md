@@ -61,6 +61,7 @@ No code is copied from these; they are named in comments as the source of number
 |---|---|---|
 | llvm-mingw (LLVM / clang 23.1.2, lld, mingw-w64 headers and runtime), the default toolchain | 20260922 | LLVM: Apache-2.0 with LLVM exception; mingw-w64: ZPL 2.1, public domain and others (`COPYING.MinGW-w64-runtime.txt`) |
 | SDL3 | 3.4.18 | zlib |
+| libusb (`libusb-1.0.dll`, loaded by SDL3 in the Windows release for Switch 2 controllers and GameCube adapters) | 1.0.30 | LGPL-2.1 |
 | Vulkan-Headers | vulkan-sdk-1.4.341.0 | Apache-2.0 / MIT |
 | glslang (built into `hl_glslang.dll`) | 16.6.0 | BSD-3-Clause, Apache-2.0 and others (see its LICENSE.txt) |
 | LLVM / clang (optional MSVC build, `--toolchain msvc`) | 9.0.0 | Apache-2.0 with LLVM exception |
