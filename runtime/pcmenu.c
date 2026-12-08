@@ -55,6 +55,7 @@ volatile LONG pcmenu_rt_edit;                      /* [hotelluigi] the light edi
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
+float rs_display_scale(void);                              /* nvn_vk_draw.c: resolution_scale = display */
 unsigned nvn_vk_gpu_vendor(void);                          /* nvn_vk.c: the PCI vendor of the GPU in use, 0 off Vulkan */
 void display_vsync_apply(void);                            /* display.c */
 void display_frame_rate_apply(void);
@@ -112,9 +113,9 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, 0, 0},
     {"console_mode", "Console mode", "Docked: the game renders at 1920 \xC3\x97 1080, as on a TV. Handheld: at 1280 \xC3\x97 720, lighter on the GPU (the Steam Deck starts with it). Applies at the next start.", NULL, "docked", A_RESTART, 0,
      {"docked", "handheld"}, {"Docked (1080p)", "Handheld (720p)"}, 0, 0},
-    {"resolution_scale", "Resolution", "The picture's resolution, times the game's own: 1080p docked, 720p handheld (Console mode). With Upscaling on this is what the upscaler outputs, and the preset draws the scene smaller. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
-     {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
-     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
+    {"resolution_scale", "Resolution", "The picture's resolution, times the game's own: 1080p docked, 720p handheld (Console mode); Match display: the size it is shown at. With Upscaling on this is what the upscaler outputs, and the preset draws the scene smaller. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
+     {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0", "display"},
+     {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97", "Match display"}, 0, 0},
     {"shadow_scale", "Shadow resolution", "Shadow map resolution multiplier (1\xC3\x97 native, 2\xC3\x97 high, 4\xC3\x97 ultra). Higher values sharpen shadows at extra GPU and VRAM cost. Applies when this panel closes.", "HL_SHADOW_SCALE", "1", A_SCALE, 0,
      {"1", "2", "4"}, {"1\xC3\x97 (Native)", "2\xC3\x97 (High)", "4\xC3\x97 (Ultra)"}, 0, 0},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "HL_RAY_TRACING", "off", A_RESTART, 0,
@@ -534,12 +535,13 @@ static const char *val_name(int i) {
     if (k_rows[i].apply == A_QUIT) return g_quit_ask ? "Confirm?" : "Quit";
     if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "resolution_scale")) {      /* issue 142: the picture's height (handheld: 720p scenes) */
         static char b[32];
-        snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(atof(k_rows[i].val[g_cur[i]]) * (gfx_options()->handheld ? 720 : 1080) + 0.5));
+        float sc = !strcmp(k_rows[i].val[g_cur[i]], "display") ? rs_display_scale() : (float)atof(k_rows[i].val[g_cur[i]]);
+        snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(sc * (gfx_options()->handheld ? 720 : 1080) + 0.5));
         return b;
     }
     if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "upscaler_preset") && gfx_options()->upscaler_provider) {      /* the height the scene is drawn at, upscaled to the Resolution row's */
         static char b[48];
-        snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(gfx_options()->scale * (gfx_options()->handheld ? 720 : 1080) / hl_preset_ratio(g_cur[i]) + 0.5));
+        snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)((gfx_options()->scale_display ? rs_display_scale() : gfx_options()->scale) * (gfx_options()->handheld ? 720 : 1080) / hl_preset_ratio(g_cur[i]) + 0.5));
         return b;
     }
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
