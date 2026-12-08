@@ -153,21 +153,40 @@ static const ImportDef lm3_imports[] = {
 };
 
 /* graphics.ini frame_rate = 60 .. 120 and aspect_ratio: the two constants of main's read-only data that the 60 FPS and 21:9
- * mods patch, set from the options instead (boot.c, once the window is made (aspect_ratio = auto) and before the game starts).
+ * mods patch, set from the options instead (boot.c, once the window is made (aspect_ratio = auto) and before the game starts;
+ * frame_rate again whenever the PC menu changes it, lm3_frame_rate_apply).
  * At 60 and above the game's own frame limiter is also switched off (the longest it may wait, 350 ms, becomes 0): the
  * runtime's clock releases the game every frame (display.c), and with both waiting they took turns (53 fps in the lobby
  * at 60). The frame time itself stays the mod's value: other code reads it (halved, it made the save thumbnail four
  * times darker, 2026-11-12), so it is not the place to switch the limiter off.
  * The rest of each mod: the present interval (display.c display_set_interval) and the game's screen-shape function
  * (game_shim_eh.c h_aspect). A constant that is not the expected one (another build of main) is left alone. */
-static void set_const(uint64_t off, float was, float now, const char *what) {
+static void put_const(uint64_t off, float now, const char *what) {
     float *p = (float *)(uintptr_t)(GUEST_BASE + off);
-    if (*p != was) { printf("lm3: %s: main+0x%llx is %g, not %g: left alone\n", what, (unsigned long long)off, *p, was); return; }
+    if (*p == now) return;
+    float was = *p;
     void *page = (void *)((uintptr_t)p & ~(uintptr_t)0xfff);      /* read-only by now (hostrt.c), unless HL_NO_PROTECT */
     plat_protect(page, 0x1000, PLAT_RW);
     *p = now;
     if (!getenv("HL_NO_PROTECT")) plat_protect(page, 0x1000, PLAT_RO);
     printf("lm3: %s: main+0x%llx %g -> %g\n", what, (unsigned long long)off, was, now);
+}
+static int const_is(uint64_t off, float was, const char *what) {
+    float v = *(const float *)(uintptr_t)(GUEST_BASE + off);
+    if (v != was) printf("lm3: %s: main+0x%llx is %g, not %g: left alone\n", what, (unsigned long long)off, v, was);
+    return v == was;
+}
+static void set_const(uint64_t off, float was, float now, const char *what) { if (const_is(off, was, what)) put_const(off, now, what); }
+/* frame_rate's two constants, at the start and whenever the PC menu changes it (the game reads both every frame,
+ * f_71007a3e70); 30 puts the game's own values back */
+static int g_rate_consts = -1;                     /* main's constants are the ones expected (checked once, at the start) */
+void lm3_frame_rate_apply(void) {
+    int rate = gfx_options()->frame_rate;
+    const char *ft = getenv("LM3_FRAME_MS");        /* test: the game's own frame time target, whatever frame_rate says */
+    if (g_rate_consts < 0) g_rate_consts = const_is(0x13c94dc, 100.0f / 3.0f, "frame_rate, the frame time in ms") && const_is(0x13c8e64, 350.0f, "frame_rate, the longest wait of the game's own limiter in ms");
+    if (!g_rate_consts) return;
+    put_const(0x13c94dc, ft ? (float)atof(ft) : rate > 30 ? 1000.0f / (float)rate : 100.0f / 3.0f, "frame_rate, the frame time in ms");
+    put_const(0x13c8e64, rate > 30 && !getenv("LM3_KEEP_LIMITER") ? 0.0f : 350.0f, "frame_rate, the longest wait of the game's own limiter in ms");
 }
 /* Retail Luigi's Mansion 3 (v1.4.0) asset bug workaround (GitHub issue #67):
  * Luigi's Prologue handheld flashlight submesh (1091 verts, 1548 tris, all bound 100% to bone 25) is stored in
@@ -358,9 +377,7 @@ static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted func
 void lm3_image_options(void) {
     const char *e = getenv("RECOMPS_ASPECT");      /* gfx_options.c: aspect_ratio, when it is not 16:9 */
     float a = e ? (float)atof(e) : 0.0f;
-    const char *ft = getenv("LM3_FRAME_MS");        /* test: the game's own frame time target, whatever frame_rate says */
-    if (ft || gfx_options()->frame_rate > 30) set_const(0x13c94dc, 100.0f / 3.0f, ft ? (float)atof(ft) : 1000.0f / (float)gfx_options()->frame_rate, "frame_rate, the frame time in ms");
-    if (gfx_options()->frame_rate > 30 && !getenv("LM3_KEEP_LIMITER")) set_const(0x13c8e64, 350.0f, 0.0f, "frame_rate, the longest wait of the game's own limiter in ms");
+    lm3_frame_rate_apply();
     if (a > 0.0f) set_const(0x13c96fc, 16.0f / 9.0f, a, "aspect_ratio, the screen's width / height");
     lm3_hook_flashlight_morph_job();
     lm3_hook_skin_job();

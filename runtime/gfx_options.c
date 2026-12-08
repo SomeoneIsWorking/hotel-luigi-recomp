@@ -144,7 +144,7 @@ static const char *const k_default_ini =
 "\r\n"
 "; frame_rate = 30 .. 960\r\n"
 ";   30: the game as made. 40 .. 960: the game's frame time and pacing follow this rate while game speed stays real time\r\n"
-";   (down to 15 fps if hardware falls behind). Applies at the next start.\r\n"
+";   (down to 15 fps if hardware falls behind). The F1 menu changes it while the game runs.\r\n"
 "frame_rate = 30\r\n"
 "\r\n"
 "; model_lod = game | highest\r\n"
@@ -315,6 +315,7 @@ static int framegen_of(const char *v) { return !_stricmp(v, "fsr") ? 1 : !_stric
 static int ray_tracing_of(const char *v) { return !_stricmp(v, "path_tracing") || !_stricmp(v, "pt") || !_stricmp(v, "on") || !strcmp(v, "1") ? 1 : !_stricmp(v, "hybrid") || !strcmp(v, "2") ? 2 : 0; }      /* [hotelluigi] GfxOptions.ray_tracing */
 /* -1 not asked yet; 1: started in RecompLauncher's Big Picture mode, until a Display mode is picked in the panel */
 static int g_bigpicture = -1;
+static int gfx_pace_rate_of(int frame_rate);
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
@@ -374,7 +375,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "frame_generator")) { int k = framegen_of(val); if (k == 1 || k == 2) o->frame_gen_kind = k; }
         else if (!_stricmp(key, "aspect")) o->aspect_stretch = !_stricmp(val, "stretch");      /* [Recomps#1] */
         else if (!_stricmp(key, "shader_prepare")) o->shader_prepare = !_stricmp(val, "background") ? 1 : !_stricmp(val, "off") ? 2 : 0;
-        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v < 30 ? 30 : v > 960 ? 960 : v; }      /* [lm3] 30 .. 960 (lm3_imports.c lm3_image_options, display.c display_set_interval) */
+        else if (!_stricmp(key, "frame_rate")) { int v = atoi(val); o->frame_rate = v < 30 ? 30 : v > 960 ? 960 : v; }      /* [lm3] 30 .. 960 (lm3_imports.c lm3_frame_rate_apply, display.c display_frame_rate_apply; live) */
         else if (!_stricmp(key, "hdr")) o->hdr = !_stricmp(val, "off") ? 1 : !_stricmp(val, "on") ? 2 : 0;      /* [Recomps#1] finding 147 */
         else if (!_stricmp(key, "hdr_format")) o->hdr_scrgb = !_stricmp(val, "scrgb");
         else if (!_stricmp(key, "hdr_paper_white")) { float v = (float)atof(val); o->hdr_paper_white = v >= 80.0f && v <= 1000.0f ? v : 0.0f; }      /* auto, or a value out of range */
@@ -426,15 +427,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     if (o->hud_centre && !getenv("RECOMPS_HUD_CENTRE")) _putenv_s("RECOMPS_HUD_CENTRE", "1");
     if (getenv("RECOMPS_ASPECT")) printf("graphics options: aspect_ratio %s (the game's screen width / height; experimental, Witch Time's docs/STATUS.md \"Aspect ratios\")\n", getenv("RECOMPS_ASPECT"));
     /* [Recomps#1] frame_rate other than 30 or 60: pace at frame_rate while game speed stays real time. */
-    if (o->frame_rate > 30 && o->frame_rate != 60 && !getenv("RECOMPS_UNCAP")) {
-        char n[16]; snprintf(n, sizeof n, "%d", o->frame_rate);
-        const char *pe = getenv("HL_PACE_120");
-        int paced = !(pe && !atoi(pe));
-        _putenv_s("RECOMPS_UNCAP", "1");
-        if (!getenv("RECOMPS_UNCAP_FPS")) _putenv_s("RECOMPS_UNCAP_FPS", paced ? "0" : n);
-        printf("graphics options: frame_rate=%d: %s %d fps\n", o->frame_rate,
-               paced ? "the game released and its pictures presented on a steady tick of" : "not paced at", o->frame_rate);
-    }
+    if (o->frame_rate > 30 && o->frame_rate != 60)
+        printf("graphics options: frame_rate=%d: the game released and its pictures presented on a steady tick of %d fps (gfx_pace_rate)\n", o->frame_rate, gfx_pace_rate_of(o->frame_rate));
     if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
         o->scale = GFX_LOW_SCALE; o->shadow_scale = 1.0f; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
         if (!getenv("HL_RAY_TRACING")) o->ray_tracing = 0;
@@ -477,19 +471,12 @@ const GfxOptions *gfx_options(void) {
  * were not shown for two refreshes, against 1 % at 60). Now display.c paces at frame_rate as it does at 60: the game is
  * released on a tick (the display's vblank when the refresh is k x frame_rate, else our own clock) and its picture is
  * held for the next tick. HL_PACE_120=0: the lifted limiter and pictures as soon as ready, as before. */
-int gfx_pace_rate(void) {
-    static int r = -1;
-    if (r < 0) {
-        const GfxOptions *o = gfx_options();
-        const char *pr = getenv("HL_PACE_RATE");
-        if (pr && atoi(pr) >= 15 && atoi(pr) <= 960) r = atoi(pr);
-        else {
-            const char *e = getenv("HL_PACE_120"), *u = getenv("RECOMPS_UNCAP_FPS");
-            r = o->frame_rate > 30 && o->frame_rate != 60 && !(e && !atoi(e)) && (!u || !atoi(u)) ? o->frame_rate : 60;
-        }
-    }
-    return r;
+static int gfx_pace_rate_of(int frame_rate) {
+    const char *pr = getenv("HL_PACE_RATE"), *e = getenv("HL_PACE_120");
+    if (pr && atoi(pr) >= 15 && atoi(pr) <= 960) return atoi(pr);
+    return frame_rate > 30 && frame_rate != 60 && !(e && !atoi(e)) ? frame_rate : 60;
 }
+int gfx_pace_rate(void) { return gfx_pace_rate_of(gfx_options()->frame_rate); }      /* frame_rate as it is now: the PC menu changes it */
 
 /* [witchtime] The PC settings menu (pcmenu.c) changes graphics.ini while the game runs. gfx_ini_get reads one key as the reader
  * above sees it (the last line with the key wins); gfx_option_set rewrites the value of every line with that key and keeps
@@ -649,6 +636,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
+    g_opt.frame_rate = t.frame_rate;      /* display.c display_frame_rate_apply, lm3_imports.c lm3_frame_rate_apply */
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay;      /* [witchtime] nvn_vk_draw.c reads them at every present */
     printf("graphics options: %s = %s written to %s\n", key, val, path);
