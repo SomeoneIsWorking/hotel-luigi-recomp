@@ -92,7 +92,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 0},
 		{"console_mode", "Console mode", "Docked renders at 1080p; Handheld at 720p, lighter on the GPU",
 			{{"docked", "Docked (1080p)"}, {"handheld", "Handheld (720p)"}}, 1, "docked"},
-		{"resolution_scale", "Internal resolution", "What the game renders at, times its own (1080p docked, 720p handheld)",
+		{"resolution_scale", "Resolution", "The picture's, times the game's own (1080p docked, 720p handheld); with Upscaling on, what it outputs",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
 		{"shadow_scale", "Shadow resolution", "Shadow map multiplier; higher values use more GPU and VRAM",
@@ -113,7 +113,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"hud", "HUD", "Off hides health, money and the map in the story", {{"on", "On"}, {"off", "Off"}}, 1, "on"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3.1"}, {"dlss", "DLSS"}, {"fsr4", "FSR 4"}, {"xess", "XeSS"}}, 2},
-		{"upscaler_preset", "Upscaling: preset", "Native AA smooths edges (DLSS: DLAA); the others draw smaller and upscale (needs Upscaling on)",
+		{"upscaler_preset", "Upscaling: preset", "Native AA smooths edges (DLSS: DLAA); the others draw at the height shown and upscale to Resolution",
 			{{"native", "Native AA"}, {"quality", "Quality"}, {"balanced", "Balanced"}, {"performance", "Performance"}, {"ultra_performance", "Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler (needs Upscaling on)",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
@@ -1481,8 +1481,11 @@ void App::refresh_settings()
 		int i = option_index(d, v);
 		const int b = int(n) == bump_row ? bump_n : 0;   // the value nudges the way it went; two names a direction, so a second change the same way starts it again
 		std::string shown = i >= 0 ? d.options[size_t(i)].second : v;
-		if (i >= 0 && !strcmp(d.key, "resolution_scale"))   // issue 142: the height that is rendered (handheld scenes are 720p)
+		if (i >= 0 && !strcmp(d.key, "resolution_scale"))   // issue 142: the picture's height (handheld scenes are 720p)
 			shown += " (" + std::to_string(int(atof(v.c_str()) * (ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld" ? 720 : 1080) + 0.5)) + "p)";
+		if (i >= 0 && !strcmp(d.key, "upscaler_preset") && ini_get(paths.config + "/graphics.ini", "", "upscaler", "off") != "off")   // the height drawn at, upscaled to the Resolution row's
+			shown += " (" + std::to_string(int(atof(ini_get(paths.config + "/graphics.ini", "", "resolution_scale", "1.0").c_str()) *
+				(ini_get(paths.config + "/graphics.ini", "", "console_mode", "docked") == "handheld" ? 720 : 1080) / hl_preset_ratio(i) + 0.5)) + "p)";
 		settings.push_back({d.name, d.note, shown, int(n),
 			b == 0 ? Rml::String("none") : Rml::String("0.25s cubic-out bump-") + (b < 0 ? "l" : "r") + (std::abs(b) % 2 ? "-a" : "-b"), setting_off(paths.config, d)});
 	}
