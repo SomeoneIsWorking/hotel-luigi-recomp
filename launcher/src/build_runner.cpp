@@ -38,6 +38,7 @@ bool BuildRunner::start(const std::string& repo_dir, const std::vector<std::stri
 	done.clear();
 	took.clear();
 	lines.clear();
+	runtimes_failed = false;
 	partial.clear();
 	compiled = to_compile = 0;
 	exit_code = 0;
@@ -126,6 +127,8 @@ void BuildRunner::line(const std::string& l)
 		}
 		return;
 	}
+	if (l.rfind("runtimes: not downloaded", 0) == 0)    // kept apart from lines, which drops its oldest
+		runtimes_failed = true;
 	lines.push_back(l);
 	if (lines.size() > 200)
 		lines.erase(lines.begin(), lines.begin() + 100);

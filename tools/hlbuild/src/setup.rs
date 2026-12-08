@@ -1161,6 +1161,7 @@ pub fn main(args: &[String]) -> i32 {
     // RecompLauncher's licence ticks (recomplauncher.json): optional, so a failed download is a warning and the build goes on
     let vendors = &cx.a.accept_licenses;
     if !vendors.is_empty() && crate::runtimes::fetch(&crate::layout::data_root(Path::new(&repo)), vendors, &mut |l| say(l)).is_err() {
+        // the launcher's --prepare matches this line's start (launcher/src/build_runner.cpp BuildRunner::line)
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
     if cx.a.dump.is_some() {

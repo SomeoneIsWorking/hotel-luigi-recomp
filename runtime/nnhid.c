@@ -718,7 +718,12 @@ static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
  * nnhid_menu_read is player 1 for the menu while the game is held (it polls nothing then): the test scripts, the keyboard
  * player's keys and the first controller, without the side effects of a game poll (input sequence, recording, statistics). */
 int pcmenu_gate(uint32_t id, uint64_t buttons);
-static void pad_gate(uint64_t out, uint32_t id) { if (pcmenu_gate(id, rd64(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18); }
+static void pad_gate(uint64_t out, uint32_t id) {
+    uint64_t b = rd64(out + 8);
+    NnPadState ps;      /* physical Plus + Minus always opens it, wherever Button bindings moved Pause and Virtual Boo (nnpad_get is before rb_remap_buttons) */
+    if (id == 0 && sdl_on() && devices_live() && nnpad_get(0, &ps) && (ps.buttons & 0xc00) == 0xc00) b |= 0xc00;
+    if (pcmenu_gate(id, b)) memset((void *)(uintptr_t)(out + 8), 0, 0x18);
+}
 uint32_t nnhid_menu_pad(void) {                                /* the pad's buttons alone, as they are: what a rebinding takes */
     NnPadState ps;
     return sdl_on() && devices_live() && nnpad_get(0, &ps) ? (uint32_t)ps.buttons & 0xffff : 0;

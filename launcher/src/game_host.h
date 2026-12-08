@@ -1,7 +1,8 @@
 // Starting the game. With build/libhotelluigi.so the game runs in this process and takes over the launcher's window
 // (runtime/display.c); when it ends, the launcher starts again in a new window. Without it, build/hotel-luigi-runtime runs as a
 // child while the launcher's window is hidden. On Windows it always runs as a child (hotel-luigi-runtime.exe makes its own
-// window). Either way its output goes to build/run/hotel-luigi-runtime.log.
+// window). Either way its output goes to build/run/hotel-luigi-runtime.log, and the four runs before stay in
+// hotel-luigi-runtime.1.log (the last) to .4.log.
 #pragma once
 #include "config.h"
 #include <SDL3/SDL.h>

@@ -80,7 +80,7 @@
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save files.", "open": "saves" },
     { "id": "mods", "label": "Mods", "help": "Code mods (.pchtxt) and data mods. Changing a code mod rebuilds part of the game.", "open": "mods" },
-    { "id": "logs", "label": "Logs", "help": "The game's log, for bug reports.", "open": "logs" }
+    { "id": "logs", "label": "Logs", "help": "The game's logs from its last five runs, for a bug report.", "open": "logs" }
   ],
   "config": [
     { "id": "main", "format": "ini", "file": [{ "path": "{install}/config/graphics.ini" }] },
