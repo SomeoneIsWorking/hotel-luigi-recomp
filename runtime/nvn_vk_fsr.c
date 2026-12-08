@@ -108,7 +108,10 @@ static const char k_fsr_f25[] = {
 static const char k_fsr_f26[] = {
 #embed "third_party/fsr3/ffx_fsr3upscaler_accumulate_pass.glsl"
 , 0};
-static const struct { const char *name, *text; } k_fsr_files[] = {
+typedef struct { const char *name, *text; } FsrFile;
+/* an embedded GLSL set: its files, the defines put after #version, and the set its includes fall back to */
+typedef struct FsrSrc { const FsrFile *f; size_t n; const char *defs; const struct FsrSrc *base; } FsrSrc;
+static const FsrFile k_fsr_files[] = {
     {"ffx_common_types.h", k_fsr_f0}, {"ffx_core.h", k_fsr_f1}, {"ffx_core_glsl.h", k_fsr_f2}, {"ffx_core_gpu_common.h", k_fsr_f3},
     {"ffx_core_gpu_common_half.h", k_fsr_f4}, {"ffx_core_portability.h", k_fsr_f5}, {"ffx_spd.h", k_fsr_f6},
     {"ffx_fsr3upscaler_callbacks_glsl.h", k_fsr_f7}, {"ffx_fsr3upscaler_resources.h", k_fsr_f8}, {"ffx_fsr3upscaler_common.h", k_fsr_f9},
@@ -162,8 +165,10 @@ static const char k_fsr_sharp[] =
     "  c /= max(1.0 - max(c.r, max(c.g, c.b)), 1.0 / 65536.0);\n"
     "  imageStore(dst, p, vec4(c, texelFetch(src, p, 0).a));\n}\n";
 
-static const char *fsr_file(const char *name) {
-    for (size_t i = 0; i < sizeof k_fsr_files / sizeof k_fsr_files[0]; i++) if (!strcmp(k_fsr_files[i].name, name)) return k_fsr_files[i].text;
+static const FsrSrc k_fsr_src = {k_fsr_files, sizeof k_fsr_files / sizeof k_fsr_files[0], k_fsr_defs, NULL};
+static const char *fsr_file(const FsrSrc *src, const char *name) {
+    for (; src; src = src->base)
+        for (size_t i = 0; i < src->n; i++) if (!strcmp(src->f[i].name, name)) return src->f[i].text;
     return NULL;
 }
 typedef struct { char *p; size_t n, cap; } FsrStr;
@@ -172,8 +177,8 @@ static void fsr_put(FsrStr *s, const char *t, size_t n) {
     memcpy(s->p + s->n, t, n); s->n += n; s->p[s->n] = 0;
 }
 /* a file with its includes in place; a file not embedded is left out (ffx_core_cpu.h / _hlsl.h sit in branches that are off) */
-static void fsr_emit(FsrStr *s, const char *name, int top) {
-    const char *t = fsr_file(name);
+static void fsr_emit(FsrStr *s, const FsrSrc *src, const char *name, int top) {
+    const char *t = fsr_file(src, name);
     if (!t) return;
     while (*t) {
         const char *e = strchr(t, '\n');
@@ -182,10 +187,10 @@ static void fsr_emit(FsrStr *s, const char *name, int top) {
         while (a < t + n && (*a == ' ' || *a == '\t')) a++;
         if (!strncmp(a, "#include", 8)) {
             const char *q = memchr(a, '"', (size_t)(t + n - a)), *q2 = q ? memchr(q + 1, '"', (size_t)(t + n - q - 1)) : NULL;
-            if (q2) { const char *b = q2; while (b > q + 1 && b[-1] != '/') b--; char inc[96]; snprintf(inc, sizeof inc, "%.*s", (int)(q2 - b), b); fsr_emit(s, inc, 0); }
+            if (q2) { const char *b = q2; while (b > q + 1 && b[-1] != '/') b--; char inc[96]; snprintf(inc, sizeof inc, "%.*s", (int)(q2 - b), b); fsr_emit(s, src, inc, 0); }
         } else if (strncmp(a, "#extension GL_GOOGLE_include_directive", 38)) {
             fsr_put(s, t, n);
-            if (top && !strncmp(a, "#version", 8)) { fsr_put(s, k_fsr_defs, sizeof k_fsr_defs - 1); top = 0; }
+            if (top && !strncmp(a, "#version", 8)) { fsr_put(s, src->defs, strlen(src->defs)); top = 0; }
         }
         t += n;
     }
@@ -329,6 +334,23 @@ static const char *fsr_unable(void) {               /* what the device lacks for
     if (!fmt_supported(VK_FORMAT_R32_UINT, VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT)) return "no image atomics on R32_UINT";
     return NULL;
 }
+/* a push-descriptor compute pipeline of these bindings from GLSL; NULL when made, else why not */
+static const char *fsr_pipeline(const VkDescriptorSetLayoutBinding *lb, int n, const char *glsl, const char *what, VkDescriptorSetLayout *dl, VkPipelineLayout *pl, VkPipeline *pipe) {
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = (uint32_t)n; li.pBindings = lb;
+    VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, dl));
+    VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount = 1; pli.pSetLayouts = dl;
+    VKC(vkCreatePipelineLayout(V.device, &pli, NULL, pl));
+    uint64_t h;
+    VkShaderModule mod = glsl ? module_from_glsl(5, glsl, what, &h) : NULL;
+    if (!mod) return "a pass did not compile (the line before names it)";
+    VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = *pl;
+    VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, pipe);
+    vkDestroyShaderModule(V.device, mod, NULL);
+    return r == VK_SUCCESS ? NULL : "vkCreateComputePipelines failed";
+}
 static int fsr_setup(void) {                       /* render thread, once: samplers, the uniform ring, the 9 pipelines */
     const char *why = fsr_unable();
     if (why) { fsr_off(why); return 0; }
@@ -352,24 +374,12 @@ static int fsr_setup(void) {                       /* render thread, once: sampl
          * were never pushed: in a push layout those are undefined until pushed (vkCmdPushDescriptorSetKHR), which RADV and the
          * validation layer let pass, and the suspect in an RTX 4090's lost device after about 1100 FSR frames (not proven). */
         if (p != P_MV) for (int i = 0; i < 2; i++) { VkDescriptorSetLayoutBinding b = {1000u + (uint32_t)i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}; lb[n++] = b; }
-        VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR; li.bindingCount = (uint32_t)n; li.pBindings = lb;
-        VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &F.dl[p]));
-        VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pli.setLayoutCount = 1; pli.pSetLayouts = &F.dl[p];
-        VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &F.pl[p]));
         FsrStr src = {0};
-        if (k_fpass[p].file) fsr_emit(&src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
-        uint64_t h;
+        if (k_fpass[p].file) fsr_emit(&src, &k_fsr_src, k_fpass[p].file, 1); else if (p == P_SHARP) fsr_put(&src, k_fsr_sharp, sizeof k_fsr_sharp - 1); else fsr_put(&src, k_fsr_mv, sizeof k_fsr_mv - 1);
         char what[96]; snprintf(what, sizeof what, "FSR pass %s", k_fpass[p].file ? k_fpass[p].file : p == P_SHARP ? "sharpening" : "camera motion vectors");
-        VkShaderModule mod = src.p ? module_from_glsl(5, src.p, what, &h) : NULL;
+        why = fsr_pipeline(lb, n, src.p, what, &F.dl[p], &F.pl[p], &F.pipe[p]);
         free(src.p);
-        if (!mod) { fsr_off("a pass did not compile (the line before names it)"); return 0; }
-        VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
-        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = mod; ci.stage.pName = "main"; ci.layout = F.pl[p];
-        VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &F.pipe[p]);
-        vkDestroyShaderModule(V.device, mod, NULL);
-        if (r != VK_SUCCESS) { fsr_off("vkCreateComputePipelines failed"); return 0; }
+        if (why) { fsr_off(why); return 0; }
     }
     LARGE_INTEGER fq; QueryPerformanceFrequency(&fq);
     printf("nvn_vk_fsr: FSR 3.1.4 ready (9 compute pipelines, %.0f ms)\n", (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
@@ -411,11 +421,14 @@ static void fsr_resize(int w, int h, int uw, int uh, VkFormat col) {      /* the
     printf("nvn_vk_fsr: resources for %dx%d, output %dx%d (%s): %d of %d images made, %.1f ms\n", w, h, uw, uh, F.blit ? "RGBA16F, blitted" : "in the scene's format", made, (int)FI_N, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
 }
 
+static void fsr_clear_vt(VTex *vt, const VkClearColorValue *c) {      /* every level; the image in GENERAL */
+    VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
+    vkCmdClearColorImage(R.cmd, vt->img, VK_IMAGE_LAYOUT_GENERAL, c, 1, &r);
+}
 static void fsr_clear(int i, float v0, float v1, uint32_t u0) {
     VkClearColorValue c; memset(&c, 0, sizeof c);
     if (k_fi[i].f == VK_FORMAT_R32_UINT) c.uint32[0] = u0; else { c.float32[0] = v0; c.float32[1] = v1; }
-    VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, 1};
-    vkCmdClearColorImage(R.cmd, F.img[i].vt->img, VK_IMAGE_LAYOUT_GENERAL, &c, 1, &r);
+    fsr_clear_vt(F.img[i].vt, &c);
 }
 static void fsr_barrier(VkPipelineStageFlags src, VkAccessFlags sa, VkPipelineStageFlags dst, VkAccessFlags da) {
     VkMemoryBarrier b = {VK_STRUCTURE_TYPE_MEMORY_BARRIER};
@@ -439,6 +452,17 @@ static int fsr_res(int r) {                        /* the image a binding names 
     case R_LUMA_C: return odd ? FI_LUMA2 : FI_LUMA1; case R_LUMA_P: return odd ? FI_LUMA1 : FI_LUMA2;
     default: return r;
     }
+}
+/* one compute pass with its descriptors pushed, then a barrier before whatever reads what it wrote; tag: the checkpoint dump's name of the pass */
+static void fsr_push(VkPipeline pipe, VkPipelineLayout pl, const VkWriteDescriptorSet *w, int n, uint64_t tag, uint32_t gx, uint32_t gy, uint32_t gz) {
+    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, (uint32_t)n, w);
+    ckpt(3, NULL, NULL, NULL);                     /* HL_VK_CHECKPOINTS: the dump names the pass (hb[0]) */
+    if (g_ck_on && g_ckn) g_ck[(g_ckn - 1) % CK_N].hb[0] = tag;
+    vkCmdDispatch(R.cmd, gx ? gx : 1, gy ? gy : 1, gz ? gz : 1);
+    ckpt(2, NULL, NULL, NULL);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* the next frame's clears too */
 }
 static void fsr_dispatch(int p, uint32_t gx, uint32_t gy) {
     VkWriteDescriptorSet w[15];
@@ -467,14 +491,7 @@ static void fsr_dispatch(int p, uint32_t gx, uint32_t gy) {
         ii[n].sampler = F.smp[i];
         w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w[n].dstBinding = 1000u + (uint32_t)i; w[n].descriptorCount = 1; w[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER; w[n].pImageInfo = &ii[n];
     }
-    vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
-    vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, F.pl[p], 0, (uint32_t)n, w);
-    ckpt(3, NULL, NULL, NULL);                     /* HL_VK_CHECKPOINTS: the dump names FSR's pass (hb[0]) */
-    if (g_ck_on && g_ckn) g_ck[(g_ckn - 1) % CK_N].hb[0] = (uint64_t)p;
-    vkCmdDispatch(R.cmd, gx ? gx : 1, gy ? gy : 1, 1);
-    ckpt(2, NULL, NULL, NULL);
-    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);      /* the next frame's clears too */
+    fsr_push(F.pipe[p], F.pl[p], w, n, (uint64_t)p, gx, gy, 1);
 }
 static void fsr_inv4(const double *m, double *o) {      /* 4x4 inverse, row major (cofactors); a singular matrix gives the identity */
     double t[16];
