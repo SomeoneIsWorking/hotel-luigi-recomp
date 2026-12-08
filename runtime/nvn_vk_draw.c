@@ -1364,10 +1364,19 @@ static float g_rs_r = -1.0f;                        /* render scale: rs_scale() 
 static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
 __declspec(dllimport) extern volatile float game_rs_sx, game_rs_sy;      /* game_shim_eh.c h_taa_jitter: live scene render scale */
+/* resolution_scale = display: the picture's height on screen (the window's, or less when the picture keeps a wider shape)
+ * over the game's own (1080p docked, 720p handheld) */
+float rs_display_scale(void) {
+    const char *a = getenv("RECOMPS_ASPECT");
+    float shape = a && atof(a) > 0 ? (float)atof(a) : 16.0f / 9.0f, h = (float)V.win_h;
+    if (!gfx_options()->aspect_stretch && (float)V.win_w / shape < h) h = (float)V.win_w / shape;
+    float v = h > 0 ? h / (gfx_options()->handheld ? 720.0f : 1080.0f) : 1.0f;
+    return v < 0.25f ? 0.25f : v > RS_MAX ? RS_MAX : v;
+}
 static float rs_scale(void) {
     if (g_rs < 0) {
         const char *e = getenv("HL_VK_SCALE");
-        float v = e && atof(e) > 0 ? (float)atof(e) : gfx_options()->scale;
+        float v = e && atof(e) > 0 ? (float)atof(e) : gfx_options()->scale_display ? rs_display_scale() : gfx_options()->scale;
         if (v < 0.25f) v = 0.25f;
         /* PR #8 (stephenjayakar): above 1.0 = supersampling (the present reduces the picture in 2:1 steps, rs_reduce). The PR
          * allowed up to 4.0; capped at 2.0 here (review 2026-10-16): 2.0 is the 4K case that was measured, the screen-class
@@ -7986,7 +7995,7 @@ void nvn_vk_fg_flush_job(void *arg) { (void)arg; if (V.alive && !g_pend[0].on) p
 #include "nvn_vk_flash.c"                         /* session 13: the white-flash detector (fl_pass, fl_capture, fl_shutdown) */
 /* nvn_vk_m4.c m4_barrier, render thread, g_sh_lock NOT held: the held loading screen once more, with the bar at `frac` */
 static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.frac = frac; g_ovl.thick = 8; vk_present2(g_ovl.bar_arg, 1); g_ovl.thick = 0; }
-/* Session 14, THE FIRST-RUN PREPARATION (the owner's order: "all at the first launch, then never again, with a percentage").
+/* Session 14, THE FIRST-RUN PREPARATION (the owner's order: "[quote removed]").
  * graphics.ini shader_prepare = first_run (default) | background | off; HL_VK_PREPARE=<the same words> wins.
  * At the game's FIRST present of a start without the preparation's marker (first start on this GPU + driver + version of
  * ours, or new game data: prep_main removed the marker), the render thread keeps that present and shows a screen of its
@@ -8383,6 +8392,10 @@ swap: ;
     tp[5] = tk();
     g_tm[4] += tp[5] - t_present;
     nvn_front_frame_end(R.frame_draws, R.frame_skipped, R.frame_clears);
+    if (gfx_options()->scale_display && !getenv("HL_VK_SCALE") && g_rs >= 0 && rs_display_scale() != g_rs) {      /* the window changed size: the picture follows it */
+        printf("nvn_vk: resolution_scale = display: %.3f -> %.3f (picture %ux%u)\n", g_rs, rs_display_scale(), (unsigned)V.win_w, (unsigned)V.win_h);
+        rs_apply();
+    }
     tp[6] = tk();
     { static LONG64 disp_prev; g_in_fight = R.dispatches != disp_prev; disp_prev = R.dispatches; if (g_in_fight) { g_fight_last = frame; if (g_prep_state == 1) g_prep_fight_frames++; } }      /* a frame with compute dispatches (skinning): fighters are on screen */
     {   /* session 9: per-frame record for the "nvn_vk_gpu_fight:" line */

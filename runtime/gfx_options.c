@@ -75,7 +75,7 @@ static const char *const k_default_ini =
 ";   (lighter; a Steam Deck starts with it). resolution_scale multiplies either. Applies at the next start.\r\n"
 "console_mode = docked\r\n"
 "\r\n"
-"; resolution_scale = 1.0\r\n"
+"; resolution_scale = 1.0 | display\r\n"
 /* PR #8 (stephenjayakar): the range goes above 1.0 (supersampling); capped at 2.0 there (review 2026-10-16), strong GPUs only */
 /* [hotelluigi] issue 142: LM3's sizes (1920x1080); the measurements of 2026-10-25 are Witch Time's (docs/STATUS.md, "Resolution scale") */
 ";   Internal resolution scale, 0.25 to 3.0 (Vulkan only). 1.0 = the game's own size: 1920x1080 docked (handheld 1280x720):\r\n"
@@ -83,6 +83,8 @@ static const char *const k_default_ini =
 ";   size (width / height above). Measured on an RX 9070 XT (2026-10-25): 59.6-59.9 fps in a fight at every one of\r\n"
 ";   them; 2.4 takes about 1 GB of video memory more. The first run at a scale other than 1.0 holds the loading screens\r\n"
 ";   for about two minutes once, while the shaders are translated for it.\r\n"
+";   display: the size the picture is shown at (the window's, the monitor's when borderless or fullscreen), followed when\r\n"
+";   the window changes size. With an upscaler on, the upscaler outputs at this size.\r\n"
 "resolution_scale = 1.0\r\n"
 "\r\n"
 "; shadow_scale = 1 | 2 | 4      (Vulkan)\r\n"
@@ -357,7 +359,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "vsync")) o->present = !_stricmp(val, "on") ? 1 : !_stricmp(val, "off") ? 2 : !_stricmp(val, "mailbox") ? 3 : !_stricmp(val, "display") ? 4 : !_stricmp(val, "auto") ? 5 : 0;
         else if (!_stricmp(key, "gpu")) { if (_stricmp(val, "auto")) snprintf(o->gpu, sizeof o->gpu, "%s", val); }
         else if (!_stricmp(key, "console_mode")) o->handheld = !_stricmp(val, "handheld");
-        else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); if (v > 0) o->scale = v; }
+        else if (!_stricmp(key, "resolution_scale")) { float v = (float)atof(val); o->scale_display = !_stricmp(val, "display"); if (v > 0) o->scale = v; }
         else if (!_stricmp(key, "shadow_scale")) { float v = (float)atof(val); if (v >= 1.0f && v <= 4.0f) o->shadow_scale = v; }
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [hotelluigi] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
@@ -636,7 +638,7 @@ int gfx_option_set(const char *key, const char *val) {
     /* the keys that apply while the game runs (each is acted on by pcmenu.c); a key added later that applies live: one line here */
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.volume = t.volume;
-    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
+    g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.scale_display = t.scale_display; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.upscaler_provider = t.upscaler_provider; g_opt.upscaler_preset = t.upscaler_preset;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_rate = t.frame_rate;      /* display.c display_frame_rate_apply, lm3_imports.c lm3_frame_rate_apply */
