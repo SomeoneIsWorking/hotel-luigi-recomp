@@ -11,7 +11,8 @@ static int g_vsync_applied, g_win_applied, g_quit_called;
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly) { *b = 0; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 int nvn_front_post_pcmenu(void) { return 1; }
-int nvn_vk_hdr_on(void) { return 0; }
+static int g_hdr_on;
+int nvn_vk_hdr_on(void) { return g_hdr_on; }
 void display_vsync_apply(void) { g_vsync_applied++; }
 int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
@@ -123,6 +124,13 @@ int main(int argc, char **argv) {
     assert(strstr(s, "resolution_scale = 1.0\r\naspect = stretch\r\n") && strstr(s, "mystery = 7\r\n"));
     free(s);
     assert(gfx_option_set("resolution_scale", "2.4") && gfx_options()->scale == 2.4f);
+    assert(gfx_option_set("hdr", "on") && gfx_options()->hdr == 2);      /* the HDR keys apply live (Storybook #5) */
+    assert(gfx_option_set("hdr_format", "scrgb") && gfx_options()->hdr_scrgb == 1);
+    assert(gfx_option_set("hdr_paper_white", "250") && gfx_options()->hdr_paper_white == 250.0f);
+    assert(gfx_option_set("hdr_peak", "1500") && gfx_options()->hdr_peak == 1500.0f);
+    assert(gfx_option_set("hdr_gamma", "srgb") && gfx_options()->hdr_srgb == 1);
+    assert(gfx_option_set("hdr_format", "hdr10") && gfx_options()->hdr_scrgb == 0);
+    assert(gfx_option_set("hdr_gamma", "2.2") && gfx_options()->hdr_srgb == 0);
     spit(ini, "window = windowed\nwidth = 1280\nheight = 720\nvsync = auto\nresolution_scale = 1.6\nanisotropic_filtering = 8\n");      /* LF file */
     assert(gfx_option_set("width", "1920") && gfx_option_set("height", "1080") && gfx_options()->width == 1920 && gfx_options()->height == 1080);
     s = slurp(ini);
@@ -135,6 +143,21 @@ int main(int argc, char **argv) {
     /* the menu's rows from that file; changes through the menu */
     menu_open("test");                              /* (its thread runs on with the stubs' idle input) */
     int vsr = row_of("vsync");
+    {   /* the HDR rows after HDR show only while the picture goes out as HDR */
+        int hdrr = row_of("hdr"), hfmt = row_of("hdr_format"), hpw = row_of("hdr_paper_white"), hpk = row_of("hdr_peak"), hgam = row_of("hdr_gamma");
+        assert(hdrr >= 0 && hfmt >= 0 && hpw >= 0 && hpk >= 0 && hgam >= 0);
+        assert(row_on(hdrr) && !row_on(hfmt) && !row_on(hpw) && !row_on(hpk) && !row_on(hgam));
+        g_hdr_on = 1;
+        assert(row_on(hdrr) && row_on(hfmt) && row_on(hpw) && row_on(hpk) && row_on(hgam));
+        g_hdr_on = 0;
+        ((GfxOptions *)gfx_options())->hdr_scrgb = 1;      /* scRGB asked for, SDR given: the format row stays to undo it */
+        assert(row_on(hfmt) && !row_on(hpw) && !row_on(hgam));
+        int was_hdr = gfx_options()->hdr;
+        ((GfxOptions *)gfx_options())->hdr = 1; assert(!row_on(hfmt));      /* HDR Off: no format to undo */
+        ((GfxOptions *)gfx_options())->hdr = was_hdr;
+        Sleep(100); AcquireSRWLockExclusive(&g_lock); g_sel = hfmt; ((GfxOptions *)gfx_options())->hdr_scrgb = 0; ReleaseSRWLockExclusive(&g_lock);
+        Sleep(100); assert(g_sel == hdrr);                 /* HDR10 picked in SDR: the format row hides and the menu's thread moves off it */
+    }
     assert(!strcmp(k_rows[rs].val[g_cur[rs]], "1.6"));
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     change(vsr, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */

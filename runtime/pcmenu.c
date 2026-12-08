@@ -128,12 +128,18 @@ static const Row k_rows[] = {
      {"fsr", "dlss"}, {"FSR", "DLSS"}, 0, 0},
     {"frame_generation_hud", "Frame generation: HUD", "On: the generator also gets each frame without the HUD, so HUD elements and prompts stay sharp on generated pictures. Off: finished frame only. Try Off if the HUD flickers.", "HL_FG_HUD", "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"deband", "Debanding", "Smooths the blocky colour bands of dark fog, glows and walls. Edges and texture are kept. Off shows the picture exactly as the game draws it. Applies live. Not on macOS yet.", "HL_DEBAND", "on", A_LIVE, 0,
+     {"on", "off"}, {"On", "Off"}, 0, 0},
     {"hdr", "HDR", "Auto: HDR output while the desktop's HDR is on for this monitor. The scene's lights go above white, up to HDR peak; menus and the HUD stay at white.", NULL, "auto", A_LIVE, 0,
      {"auto", "off", "on"}, {"Auto", "Off", "On"}, 0, 0},
+    {"hdr_format", "HDR format", "HDR10: 10-bit PQ BT.2020. scRGB: 16-bit linear float (where supported by the display driver).", NULL, "hdr10", A_LIVE, 0,
+     {"hdr10", "scrgb"}, {"HDR10", "scRGB"}, 0, 0},
     {"hdr_paper_white", "HDR white", "How bright the game's white is with HDR on. Auto: the desktop's brightness of SDR programs.", NULL, "auto", A_LIVE, 0,
      {"auto", "100", "150", "200", "250", "300", "400"}, {"Auto", "100 nits", "150 nits", "200 nits", "250 nits", "300 nits", "400 nits"}, 0, 0},
     {"hdr_peak", "HDR peak", "How bright the scene's brightest parts get with HDR on: your monitor's peak brightness. Auto: what the desktop says (Linux), 1000 on Windows.", NULL, "auto", A_LIVE, 0,
      {"auto", "400", "600", "800", "1000", "1500", "2000", "4000"}, {"Auto", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits", "2000 nits", "4000 nits"}, 0, 0},
+    {"hdr_gamma", "HDR gamma", "How the game's colours are read with HDR on. Gamma 2.2: deep blacks, like an SDR monitor. sRGB: lighter dark tones.", NULL, "2.2", A_LIVE, 0,
+     {"2.2", "srgb"}, {"Gamma 2.2", "sRGB"}, 0, 0},
     {"aspect_ratio", "Picture shape", "The shape of the game's own picture. Wider than 16:9 shows more at the sides; Auto is the screen's shape at the start. Applies at the next start.", NULL, "16:9", A_RESTART, 0,
      {"16:9", "auto"}, {"16:9", "Auto"}, 0, 0},
     {"aspect", "Picture fit", "Keep shape: the picture keeps its shape, with black bars on a window of another shape. Stretch: it fills the window.", NULL, "keep", A_LIVE, 0,
@@ -227,7 +233,12 @@ static int g_b_on, g_b_start_on;
 __attribute__((constructor)) static void pcmenu_env(void) {
     for (int i = 0; i < NROW; i++) g_env_set[i] = k_rows[i].env && getenv(k_rows[i].env) != NULL;
 }
-static int row_on(int i) { return g_shown[i] && g_page == k_rows[i].page && (strncmp(k_rows[i].key, "hdr_", 4) || nvn_vk_hdr_on()); }      /* HDR's two brightness rows: while the picture goes out as HDR */
+static int hdr_rows(void) {      /* what the HDR rows follow: 1 the picture goes out as HDR, 2 HDR (not Off) asks for scRGB (a driver without it gives SDR, and the HDR format row undoes it) */
+    return nvn_vk_hdr_on() | (gfx_options()->hdr != 1 && gfx_options()->hdr_scrgb) << 1;
+}
+static int row_on(int i) {      /* the HDR rows after HDR: while the picture goes out as HDR; HDR format also while it asks for scRGB */
+    return g_shown[i] && g_page == k_rows[i].page && (strncmp(k_rows[i].key, "hdr_", 4) || (hdr_rows() & 1) || (!strcmp(k_rows[i].key, "hdr_format") && hdr_rows()));
+}
 static int row_count(int i) { if (k_rows[i].apply == A_BIND) return 16; int n = 0; while (n < ROW_VALUES && k_rows[i].val[n]) n++; return n; }
 static int find_val(int i, const char *v) {
     for (int k = 0; k < row_count(i); k++) {
@@ -302,7 +313,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);
@@ -1106,7 +1117,7 @@ static void mouse_at(int *x, int *y, int *down) {          /* window pixels; -1 
 }
 static DWORD WINAPI menu_thread(LPVOID arg) {
     (void)arg;
-    int prev_dir = 0, prev_ok = 1, prev_back = 1, prev_click = 1, prev_tab = 1, prev_del = 1, rep_at = 0, mx0 = -2, my0 = -2;
+    int prev_dir = 0, prev_ok = 1, prev_back = 1, prev_click = 1, prev_tab = 1, prev_del = 1, rep_at = 0, mx0 = -2, my0 = -2, prev_hdr = hdr_rows();
     ULONGLONG t_dir = 0;
     float sens; int inv;
     display_mouse_want(0);                                 /* the cursor back for the menu (the mouse camera lets it go) */
@@ -1197,6 +1208,12 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
             if (click && px >= g_close_r[0] && px < g_close_r[0] + g_close_r[2] && py >= g_close_r[1] && py < g_close_r[1] + g_close_r[3]) back = 1, prev_back = 0;
         }
         mx0 = mx; my0 = my;
+        int cur_hdr = hdr_rows();
+        if (cur_hdr != prev_hdr) {                         /* HDR came on or went off (the render thread made the swapchain again), or HDR10 was picked in SDR: the HDR rows show or hide */
+            prev_hdr = cur_hdr;
+            while (!row_on(g_sel) && g_sel > 0) g_sel--;
+            g_ver++;
+        }
         if (g_sel != was_sel || g_page != was_page || g_kb_col != was_col || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         int do_back = back && !prev_back && !g_close_at;
         if (do_back) {

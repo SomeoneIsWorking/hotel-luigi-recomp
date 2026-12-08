@@ -293,6 +293,15 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the colour bands of dark fog, glows and walls. Not on macOS yet.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR. Lights go above white.",
       "choices": [
@@ -301,6 +310,15 @@
         { "label": "On", "set": { "hdr": "on" } }
       ],
       "defaults": { "hdr": "auto" }
+    },
+    {
+      "id": "hdr_format", "label": "HDR format", "group": "Graphics", "advanced": true,
+      "help": "HDR10 (10-bit PQ) or scRGB (16-bit linear float).",
+      "choices": [
+        { "label": "HDR10", "set": { "hdr_format": "hdr10" } },
+        { "label": "scRGB", "set": { "hdr_format": "scrgb" } }
+      ],
+      "defaults": { "hdr_format": "hdr10" }
     },
     {
       "id": "hdr_paper_white", "label": "HDR white", "group": "Graphics", "advanced": true,
@@ -330,6 +348,15 @@
         { "label": "4000 nits", "set": { "hdr_peak": "4000" } }
       ],
       "defaults": { "hdr_peak": "auto" }
+    },
+    {
+      "id": "hdr_gamma", "label": "HDR gamma", "group": "Graphics", "advanced": true,
+      "help": "Gamma 2.2 (deep blacks) or sRGB (lighter darks).",
+      "choices": [
+        { "label": "Gamma 2.2", "set": { "hdr_gamma": "2.2" } },
+        { "label": "sRGB", "set": { "hdr_gamma": "srgb" } }
+      ],
+      "defaults": { "hdr_gamma": "2.2" }
     },
     {
       "id": "button_prompts", "label": "Button prompts", "group": "Controls", "in": "controllers",
