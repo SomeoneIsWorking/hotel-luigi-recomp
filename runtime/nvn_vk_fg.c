@@ -10,6 +10,7 @@
  *   fsr:  amd_fidelityfx_loader_vk.dll + amd_fidelityfx_framegeneration_vk.dll (AMD FSR SDK 2.4.0), through AMD's MIT
  *         headers (third_party/ffx_api). Only AMD's frame generation context is used, with our own images: NOT its
  *         frame-generation swapchain (four queues and a present thread of its own, against display.c's pacing).
+ *         Off Windows: AMD's passes compiled from the SDK's GLSL (nvn_vk_fgn.c, plan 0006), no DLL.
  *   dlss: nvngx_dlss.dll + nvngx_dlssg.dll, through the driver's NGX runtime as nvn_vk_dlss.c does (feature 11). NVIDIA
  *         publishes no interface for this feature outside Streamline: the parameter names are those the open project
  *         dlssg-to-fsr3 (GPL-3.0, Nukem9) reads in NVIDIA's place, plus the camera matrices NVIDIA's own DLL asks for
@@ -59,15 +60,6 @@ static void fg_copy(VTex *from, VTex *to) {        /* the whole image; both are 
     cmd_begin();
     vkCmdCopyImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
 }
-static void fg_blit(VTex *from, VTex *to) {        /* the same size, the formats converted (linear values into sRGB); both left in their transfer layouts */
-    VkImageBlit b; memset(&b, 0, sizeof b);
-    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
-    b.srcOffsets[1].x = from->w; b.srcOffsets[1].y = from->h; b.srcOffsets[1].z = 1; b.dstOffsets[1] = b.srcOffsets[1];
-    pass_end();
-    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    cmd_begin();
-    vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
-}
 /* nvn_vk_draw.c, before every draw (render thread): the window texture without the HUD, see the top */
 static void fg_draw(VStage *fs) {
     static int log = -1;
@@ -92,6 +84,15 @@ static void fg_camera(float *zn, float *zf, float *fov) {
 }
 
 #ifdef _WIN32
+static void fg_blit(VTex *from, VTex *to) {        /* the same size, the formats converted (linear values into sRGB); both left in their transfer layouts */
+    VkImageBlit b; memset(&b, 0, sizeof b);
+    b.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; b.srcSubresource.layerCount = 1; b.dstSubresource = b.srcSubresource;
+    b.srcOffsets[1].x = from->w; b.srcOffsets[1].y = from->h; b.srcOffsets[1].z = 1; b.dstOffsets[1] = b.srcOffsets[1];
+    pass_end();
+    vt_layout(from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL); vt_layout(to, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    cmd_begin();
+    vkCmdBlitImage(R.cmd, from->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, to->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+}
 #include "third_party/ffx_api/framegeneration/include/ffx_framegeneration.h"
 /* ---- fsr: AMD's frame generation context (the loader and fsr4_res are nvn_vk_fsr4.c's) */
 static struct {
@@ -331,10 +332,8 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
 }
 static void fgd_shutdown(void) { if (GD.ok == 1) { if (GD.h) DL.release(GD.h); if (GD.par) DL.destroy(GD.par); } memset(&GD, 0, sizeof GD); }      /* before dlss_shutdown ends NGX */
 #else
-static void fga_prepare(VTex *vd, int w, int h, int reset) { (void)vd; (void)w; (void)h; (void)reset; }
-static int fga_run(VTex *vt, VTex *out, int reset) { (void)vt; (void)out; (void)reset; fg_say(8, "AMD ships its frame generation DLLs for Windows only"); return 0; }
+static void fga_prepare(VTex *vd, int w, int h, int reset); static int fga_run(VTex *vt, VTex *out, int reset); static void fga_shutdown(void);      /* nvn_vk_fgn.c: AMD's passes from their GLSL (plan 0006) */
 static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) { (void)t; (void)vt; (void)out; (void)reset; fg_say(9, "this build has DLSS frame generation on Windows only"); return 0; }
-static void fga_shutdown(void) {}
 static void fgd_shutdown(void) {}
 #endif
 
@@ -413,7 +412,9 @@ static VTex *fg_make(Tex *t, VTex *vt, LONG64 now) {
             G.hud.vt->storage &= 1; G.bb.vt->storage &= 1;
         }
         G.out.vt->storage &= 1;                     /* (VTex.storage as fsr4_res reads it: made with storage usage) */
+#ifdef _WIN32
         if (uf && fmt_supported(uf, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) { fsr_img(&G.lin, uf, vt->w, vt->h, 1, 3); G.lin.vt->layout = VK_IMAGE_LAYOUT_GENERAL; G.lin.vt->storage &= 1; }
+#endif
         G.w = vt->w; G.h = vt->h; G.fmt = vt->fmt; G.last = 0;
         printf("nvn_vk_fg: frame generation (%s): pictures of %dx%d, Vulkan format %d, present mode %s\n", mode == FG_FSR ? "fsr" : mode == FG_DLSS ? "dlss" : "test", vt->w, vt->h, (int)vt->fmt, V.mode >= 0 && V.mode < 4 ? k_mode[V.mode] : "?");
     }

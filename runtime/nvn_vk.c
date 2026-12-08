@@ -702,4 +702,7 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_fsr4.c"                                   /* [hotelluigi] issue 190: FSR 4 (amd_fidelityfx_upscaler_dx12.dll + vk) in FSR 3.1's place */
 #include "nvn_vk_xess.c"                                   /* [hotelluigi] Intel XeSS Super Resolution (libxess.dll) in FSR 3.1's place */
 #include "nvn_vk_fg.c"                                     /* [hotelluigi] issue 119: frame generation (AMD FSR and DLSS-G) */
+#ifndef _WIN32
+#include "nvn_vk_fgn.c"                                    /* [hotelluigi] plan 0006: AMD FSR frame generation from its GLSL */
+#endif
 #include "nvn_vk_rt.c"                                     /* [hotelluigi] HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) */
