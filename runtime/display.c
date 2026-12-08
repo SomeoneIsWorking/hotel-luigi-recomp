@@ -85,7 +85,7 @@ static int g_pace_want = -1;                           /* 0 clock, 1 display loc
 static int g_hold_on = -1;                             /* present at the tick */
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
 static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: 60, or frame_rate above 60 (gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 */
-static int g_pace_base = 60;                           /* gfx_pace_rate(); g_pace_hz is it, or the cap of frame generation below it */
+static volatile int g_pace_base = 60;                  /* gfx_pace_rate(); g_pace_hz is it, or the cap of frame generation below it; the PC menu's frame_rate changes it */
 static volatile LONG g_pace_cap;                       /* frame generation (nvn_vk_fg.c display_fg_cap): at most this many ticks a second, 0 = none */
 static volatile LONG64 g_lock_drops, g_lock_relocks;   /* [Recomps#1] finding 122: lock lost after a vblank gap / taken again */
 static volatile LONG64 g_drift_drops, g_drift_relocks; /* [Recomps#1] finding 125 (vsync = auto): lock dropped because the game's speed under it left 60 +-1.1 % / taken again */
@@ -851,7 +851,13 @@ static DWORD WINAPI vsync_thread(LPVOID arg) {
         int drift_said = 0;
         pace_options();
         display_perf_thread();
+        int base_seen = g_pace_base;
         for (;;) {
+            if (g_pace_base != base_seen) {                                    /* frame_rate changed (display_frame_rate_apply): lock again against it */
+                printf("display: frame_rate changed: pacing at %d Hz, the display lock taken again%c", g_pace_base, 10);
+                base_seen = g_pace_base; lock_tried = 0; drift_k = 0; InterlockedExchange(&g_lock_k, 0); t0.QuadPart = 0;
+                { LONG cap = g_pace_cap; g_pace_hz = cap > 0 && cap < g_pace_base ? (int)cap : g_pace_base; }
+            }
             {   /* frame generation's cap (display_fg_cap) came or went: the clock goes on from now at the new rate */
                 LONG cap = g_pace_cap;
                 int want = cap > 0 && cap < g_pace_base ? (int)cap : g_pace_base;
@@ -1027,7 +1033,12 @@ void display_init(void) {
 /* Called after every presented frame (nvn_gl.c has already put it in the window): holds the caller to 60 Hz. */
 static volatile LONG g_interval = 1;         /* nvnWindowSetPresentInterval: display refreshes per presented frame (0 = do not wait) */
 /* [lm3] frame_rate above 30: the game asks for every second refresh (its one nvnWindowSetPresentInterval call, main 0xb7add8); it gets every one */
-void display_set_interval(int n) { if (n > 1 && gfx_options()->frame_rate > 30) n = 1; InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n); }
+static volatile LONG g_interval_asked = 1;   /* what the game asked for (its one call, at the start) */
+static void interval_set(void) { LONG n = g_interval_asked; if (n > 1 && gfx_options()->frame_rate > 30) n = 1; InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n); }
+void display_set_interval(int n) { InterlockedExchange(&g_interval_asked, n); interval_set(); }
+/* frame_rate changed in the PC menu (pcmenu.c): the game's interval and the pacing rate follow; the vsync thread starts
+ * its clock again at the new rate and takes the display lock again against it */
+void display_frame_rate_apply(void) { interval_set(); g_pace_base = gfx_pace_rate(); }
 int display_interval(void) { return (int)g_interval; }
 /* [Recomps#1] the interval the pacing uses: above 60 fps the lifted frame-rate patch asks for 0 (do not wait) at every
  * present; when display.c paces at frame_rate (g_pace_hz > 60) that is one of its ticks */

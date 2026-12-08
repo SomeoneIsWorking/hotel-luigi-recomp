@@ -156,12 +156,10 @@ __declspec(dllexport) GameMvPair game_mv_pairs[1 << 16];
  * also the game's "last step", so its own value goes back before it runs again. 30 fps (the game as made): unchanged. */
 void f_710079f320(Ctx *c);
 void h_frame_timer(Ctx *c) {
-    static int on = -1;
     static float own;
     static double owed;
     float *t = (float *)(uintptr_t)0x7101c73e78ULL;
-    if (on < 0) on = *(const float *)(uintptr_t)0x71013c94dcULL != 100.0f / 3.0f;      /* the frame time lm3_imports.c sets for 60 and above */
-    if (!on) { f_710079f320(c); return; }
+    if (*(const float *)(uintptr_t)0x71013c94dcULL == 100.0f / 3.0f) { own = 0.0f; owed = 0.0; f_710079f320(c); return; }      /* the frame time lm3_imports.c sets above 30, read each frame: the PC menu changes it */
     if (own > 0.0f) t[5] = own;
     f_710079f320(c);
     own = t[5];

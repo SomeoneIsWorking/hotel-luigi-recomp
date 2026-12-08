@@ -11,9 +11,9 @@
  * Controls: up / down choose a row, left / right (or A / Enter, B / Escape closes) change it; the mouse: point at a row,
  * click on the value (on '‹' for the one before). A change is written to graphics.ini at once (gfx_option_set: comments and
  * other keys kept) and applied while the game runs where the runtime can: cutscene_fps (the game library's switch), vsync
- * (present mode and pacing), the window (Linux), model detail, film grain, aspect,
+ * (present mode and pacing), frame_rate (display.c display_frame_rate_apply, lm3_frame_rate_apply), the window (Linux), model detail, film grain, aspect,
  * resolution_scale (when the panel closes, so that going past 3.0 does not make its images; from the game's Options rows at
- * once: nvn_vk_draw.c rs_apply). The rest (frame_rate) is marked "applies at the next start". A key set by an environment
+ * once: nvn_vk_draw.c rs_apply). The rest (console mode, ray tracing, picture shape, audio output, language) is marked "[quote removed]". A key set by an environment
  * variable is shown and locked.
  * Rows with `optional` appear only when graphics.ini has their key (for keys of later builds; a frame-rate cap: one more row,
  * and its live field in gfx_option_set). Anisotropic filtering and the mip bias are fixed (16, -1; gfx_options.c) and have no rows since 2026-11-10.
@@ -57,6 +57,8 @@ int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not 
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
 unsigned nvn_vk_gpu_vendor(void);                          /* nvn_vk.c: the PCI vendor of the GPU in use, 0 off Vulkan */
 void display_vsync_apply(void);                            /* display.c */
+void display_frame_rate_apply(void);
+void lm3_frame_rate_apply(void);                           /* [lm3] games/lm3/runtime/lm3_imports.c: the game's frame time constants */
 int display_window_apply(void);
 void display_quit(void);
 void display_mouse_want(int on);
@@ -85,7 +87,7 @@ int nnpad_bind_set(const unsigned char *b);
 
 /* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens the page in slot.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 2 (Button bindings) rows. A_KB_RESET .. A_KB: page 3 (Rebind keys), [keyboard] of controllers.ini. */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
+enum { A_LIVE, A_VSYNC, A_RATE, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
        A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB };
 #define ROW_VALUES 21
 typedef struct {
@@ -104,7 +106,7 @@ static const Row k_rows[] = {
      {"1280x720", "1600x900", "1920x1080", "2560x1440", "3840x2160"}, {"1280 \xC3\x97 720", "1600 \xC3\x97 900", "1920 \xC3\x97 1080", "2560 \xC3\x97 1440", "3840 \xC3\x97 2160"}, 0, 0},
     {"vsync", "Vertical sync", "Auto: locked to a 60 / 120 / 240 Hz display, else the program's own clock. Off: no waiting, tearing allowed. On: the swapchain's FIFO.", "HL_VK_PRESENT", "auto", A_VSYNC, 0,
      {"auto", "display", "clock", "off", "on", "mailbox"}, {"Auto", "Display", "Clock", "Off", "On", "Mailbox"}, 0, 0},
-    {"frame_rate", "Frame rate", "30: the game as made. Higher rates (30 to 960 in graphics.ini) pace the game at that rate while keeping real time. Applies at the next start.", NULL, "30", A_RESTART, 0,
+    {"frame_rate", "Frame rate", "30: the game as made. Higher rates (30 to 960 in graphics.ini) pace the game at that rate while keeping real time.", NULL, "30", A_RATE, 0,
      {"30", "40", "60", "90", "120", "144", "165", "240"}, {"30 fps", "40 fps", "60 fps", "90 fps", "120 fps", "144 fps", "165 fps", "240 fps"}, 0, 0},
     {"frame_time_overlay", "Performance overlay", "The frame rate and the frame time of the last second, at the top right of the picture.", NULL, "off", A_LIVE, 0,
      {"off", "on"}, {"Off", "On"}, 0, 0},
@@ -1062,6 +1064,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     g_cur[i] = k;
     switch (r->apply) {
     case A_VSYNC: display_vsync_apply(); add_work(2); break;
+    case A_RATE: display_frame_rate_apply(); lm3_frame_rate_apply(); break;
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
         /* fallthrough */
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
