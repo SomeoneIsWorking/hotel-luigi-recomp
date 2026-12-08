@@ -17,6 +17,12 @@ static inline int hl_upscaler_family(const char *value) {
     return HL_UPS_FSR3;
 }
 
+/* upscaler_preset native (0) .. ultra_performance (4): the output's size across over the size the scene is drawn at */
+static inline float hl_preset_ratio(int preset) {
+    static const float k[5] = {1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+    return preset >= 0 && preset < 5 ? k[preset] : 1.0f;
+}
+
 static inline int hl_upscaler_family_runs(int family, unsigned vendor) {
     switch (family) {
 #if defined(_WIN32) || defined(__linux__)

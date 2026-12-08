@@ -262,11 +262,10 @@ static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset)
 static void rt_present(void); static void rt_shutdown(void);      /* nvn_vk_rt.c (HL_RAY_TRACING=1) */
 static void fg_scene(VTex *vd, int w, int h, int reset); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
-    static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
     if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [hotelluigi] issue 190: DLSS (6 .. 10), FSR 4 (11 .. 15) and XeSS (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
-    return k[mode];
+    return hl_preset_ratio(mode - 1);
 }
 static int fsr_hdr(const VTex *vt) { return vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT; }
 static void fsr_off(const char *why) { if (F.ok >= 0) printf("nvn_vk_fsr: FSR is off: %s\n", why); F.ok = -1; game_fsr_w = game_fsr_h = 0; }

@@ -112,7 +112,7 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, 0, 0},
     {"console_mode", "Console mode", "Docked: the game renders at 1920 \xC3\x97 1080, as on a TV. Handheld: at 1280 \xC3\x97 720, lighter on the GPU (the Steam Deck starts with it). Applies at the next start.", NULL, "docked", A_RESTART, 0,
      {"docked", "handheld"}, {"Docked (1080p)", "Handheld (720p)"}, 0, 0},
-    {"resolution_scale", "Internal resolution", "The size the game renders at, times its own: 1080p docked, 720p handheld (Console mode). Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
+    {"resolution_scale", "Resolution", "The picture's resolution, times the game's own: 1080p docked, 720p handheld (Console mode). With Upscaling on this is what the upscaler outputs, and the preset draws the scene smaller. Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
     {"shadow_scale", "Shadow resolution", "Shadow map resolution multiplier (1\xC3\x97 native, 2\xC3\x97 high, 4\xC3\x97 ultra). Higher values sharpen shadows at extra GPU and VRAM cost. Applies when this panel closes.", "HL_SHADOW_SCALE", "1", A_SCALE, 0,
@@ -121,7 +121,7 @@ static const Row k_rows[] = {
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, 0, 0},
     {"upscaler", "Upscaling", "Experimental: FSR 3.1, and what this GPU runs of DLSS (NVIDIA), FSR 4 (AMD, Windows) and XeSS (Windows); the list holds only those. DLSS, FSR 4 and XeSS need their vendor's files beside hotel-luigi-game (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "HL_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "dlss", "fsr4", "xess"}, {"Off", "FSR 3.1", "DLSS", "FSR 4", "XeSS"}, 0, 0},
-    {"upscaler_preset", "Upscaling: preset", "Native AA (DLSS: DLAA) smooths edges at the internal resolution; Quality to Ultra Performance draw the scene smaller (1/1.5, 1/1.7, 1/2, 1/3 across) and upscale it to the internal resolution: faster, a little softer. Needs Upscaling on. Applies when this panel closes.", "HL_UPSCALER_PRESET", "native", A_SCALE, 0,
+    {"upscaler_preset", "Upscaling: preset", "Native AA (DLSS: DLAA) smooths edges at the Resolution row's size; Quality to Ultra Performance draw the scene smaller (1/1.5, 1/1.7, 1/2, 1/3 across) and upscale it to the Resolution row's size, shown in brackets: faster, a little softer. Needs Upscaling on. Applies when this panel closes.", "HL_UPSCALER_PRESET", "native", A_SCALE, 0,
      {"native", "quality", "balanced", "performance", "ultra_performance"}, {"Native AA", "Quality", "Balanced", "Performance", "Ultra Performance"}, 0, 0},
     {"sharpness", "Sharpness", "Sharpens the picture after the upscaler (FSR 3, DLSS, FSR 4 or XeSS alike). Needs Upscaling on. High values can show bright outlines and more noise.", "HL_SHARPNESS", "0", A_LIVE, 0,
      {"0", "20", "40", "60", "80", "100"}, {"Off", "20 %", "40 %", "60 %", "80 %", "100 %"}, 0, 0},
@@ -532,9 +532,14 @@ static const char *val_name(int i) {
     if (k_rows[i].apply == A_KB_RESET) return g_quit_ask ? "Confirm?" : "Reset";
     if (k_rows[i].apply == A_BIND) return i == g_cap ? "Press a button..." : pad_name(g_cur[i] >= 0 && g_cur[i] < 16 ? g_cur[i] : 0);
     if (k_rows[i].apply == A_QUIT) return g_quit_ask ? "Confirm?" : "Quit";
-    if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "resolution_scale")) {      /* issue 142: the height the running game renders at (handheld: 720p scenes) */
+    if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "resolution_scale")) {      /* issue 142: the picture's height (handheld: 720p scenes) */
         static char b[32];
         snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(atof(k_rows[i].val[g_cur[i]]) * (gfx_options()->handheld ? 720 : 1080) + 0.5));
+        return b;
+    }
+    if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "upscaler_preset") && gfx_options()->upscaler_provider) {      /* the height the scene is drawn at, upscaled to the Resolution row's */
+        static char b[48];
+        snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(gfx_options()->scale * (gfx_options()->handheld ? 720 : 1080) / hl_preset_ratio(g_cur[i]) + 0.5));
         return b;
     }
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];

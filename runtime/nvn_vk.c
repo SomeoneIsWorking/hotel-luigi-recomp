@@ -700,8 +700,8 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 unsigned nvn_vk_gpu_vendor(void) { return V.props.vendorID; }   /* pcmenu.c: the upscalers this GPU runs (upscaler_support.h) */
 #include "nvn_vk_draw.c"                                   /* everything that draws (session 2): not a build unit of its own */
 #include "nvn_vk_pcmenu.c"                                 /* [witchtime] the PC settings menu on the screen */
-#include "nvn_vk_fsr.c"                                    /* [witchtime] issue 118: FSR 3.1 as anti-aliasing */
 #include "upscaler_support.h"                              /* which upscalers and frame generators this GPU runs */
+#include "nvn_vk_fsr.c"                                    /* [witchtime] issue 118: FSR 3.1 as anti-aliasing */
 #include "nvn_vk_dlss.c"                                   /* [hotelluigi] issue 190: DLSS / DLAA (nvngx_dlss.dll) in FSR 3.1's place */
 #include "nvn_vk_fsr4.c"                                   /* [hotelluigi] issue 190: FSR 4 (amd_fidelityfx_upscaler_dx12.dll + vk) in FSR 3.1's place */
 #include "nvn_vk_xess.c"                                   /* [hotelluigi] Intel XeSS Super Resolution (libxess.dll) in FSR 3.1's place */
