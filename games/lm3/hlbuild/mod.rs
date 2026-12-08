@@ -75,6 +75,11 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     // to the state the game itself uses before the save's mbHUDUnlocked is set (#118)
     (0x71000cf8f0, "hud_state_a"),
     (0x71000cf9d0, "hud_state_b"),
+    // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
+    // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
+    (0x71007a91e0, "job_try"),
+    // not a function: the target of the bl patched in at 0x71007a9d4c (JobGroup wait's last spin), see patches()
+    (0x71007a9d50, "group_wait"),
 ];
 
 /// instruction patches of main, checked against the words the binary has (im.patches), and its frame counters
@@ -86,6 +91,13 @@ pub fn patches(im: &mut Image) -> Result<(), String> {
         // dynamic resolution scaling: skip the per-frame scale update in f_710045d420 so the scale float at
         // 0x71017cec88 stays at its initial 1.0 (b.hi 0x710045df58 -> b 0x710045df58)
         (0x710045daac, 0x54002568, 0x1400012b, "dynamic resolution branch"),
+        // JobGroup wait f_71007a9b90: once every job of the group is taken it spins with no yield until the last one
+        // finishes (add x8, x19, #8; ldar w8, [x8]; cbnz w8, 0x71007a9d4c), a whole host core while other workers run
+        // them. The add becomes a bl whose target is only a key for HOST_OVERRIDES (h_group_wait waits for the same
+        // word with os_threads.c's idle backoff) and the load and branch become nops (Linux high CPU temps)
+        (0x71007a9d4c, 0x91002268, 0x94000001, "job group wait spin: bl h_group_wait"),
+        (0x71007a9d50, 0x88dffd08, 0xd503201f, "job group wait spin: nop"),
+        (0x71007a9d54, 0x35ffffc8, 0xd503201f, "job group wait spin: nop"),
     ];
     for &(addr, want, repl, desc) in PATCHES {
         let got = (addr >= im.base && addr + 4 <= im.text_end()).then(|| im.raw_word(addr));
@@ -122,14 +134,18 @@ mod tests {
     fn fake_image(game: bool, word_at_drs: u32) -> Image {
         let base = 0x7100000000i64;
         let off = (0x710045daac - base) as usize;
-        let mut img = vec![0u8; 0x1000 + off + 4];
+        let spin = (0x71007a9d54 - base) as usize;
+        let mut img = vec![0u8; 0x1000 + spin + 4];
         img[0x1000 + off..0x1000 + off + 4].copy_from_slice(&word_at_drs.to_le_bytes());
+        for (i, w) in [0x91002268u32, 0x88dffd08, 0x35ffffc8].iter().enumerate() {
+            img[0x1000 + spin - 8 + 4 * i..0x1000 + spin - 4 + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
         Image {
             img,
             base,
             file_off: 0x1000,
-            text_size: (off + 4) as i64,
-            orig_text_size: (off + 4) as i64,
+            text_size: (spin + 4) as i64,
+            orig_text_size: (spin + 4) as i64,
             rela: 0,
             relasz: 0,
             jmprel: 0,
@@ -152,6 +168,9 @@ mod tests {
         let mut im = fake_image(true, 0x54002568);
         patches(&mut im).unwrap();
         assert_eq!(im.patches.get(&0x710045daac), Some(&0x1400012b));
+        assert_eq!(im.patches.get(&0x71007a9d4c), Some(&0x94000001));
+        let (bl, _) = crate::lifter::lift_word(0x94000001, 0x71007a9d4c, 0x71007a9b90, 0x71007a9f80);
+        assert!(bl.contains("f_71007a9d50(c);"), "{}", bl);       // FullEnv turns this target into h_group_wait
 
         let mut bad = fake_image(true, 0xd503201f);
         assert!(patches(&mut bad).is_err());
