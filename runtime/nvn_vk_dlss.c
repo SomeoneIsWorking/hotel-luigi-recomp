@@ -109,7 +109,7 @@ static int dlss_find(void) {                       /* the player's DLSS file: be
 /* nvn_vk_draw.c vkd_device_info: the device extensions NGX needs, only on an NVIDIA GPU with the player's DLL in place
  * (nobody else's device changes) */
 static void dlss_device_exts(const VkExtensionProperties *dext, uint32_t ndext) {
-    if (V.props.vendorID != 0x10de || !dlss_find()) return;
+    if (!hl_upscaler_family_runs(HL_UPS_DLSS, V.props.vendorID) || !dlss_find()) return;
     if (!has_name(dext, ndext, "VK_NVX_binary_import") || !has_name(dext, ndext, "VK_NVX_image_view_handle")) { printf("nvn_vk_dlss: " DLSS_FILE " found, but the driver has no VK_NVX_binary_import / VK_NVX_image_view_handle\n"); return; }
     D.exts[D.next++] = "VK_NVX_binary_import"; D.exts[D.next++] = "VK_NVX_image_view_handle";
     DL.ext = 1;
@@ -145,7 +145,7 @@ static void ngx_log(const char *msg, int level, int feature) {      /* NVSDK_NGX
     printf("ngx: [%d/%d] %.*s\n", feature, level, (int)(n && msg[n - 1] == '\n' ? n - 1 : n), msg ? msg : "");
 }
 static int dlss_setup(void) {                      /* render thread, once */
-    if (V.props.vendorID != 0x10de) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
+    if (!hl_upscaler_family_runs(HL_UPS_DLSS, V.props.vendorID)) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
 #ifdef _WIN32
     if (!dlss_find()) { dlss_off("no nvngx_dlss.dll beside hotel-luigi-game.exe (Get DLSS in the launcher's Upscaling settings, or copy it there from a game that has DLSS, then start again)", 0); return 0; }
 #else

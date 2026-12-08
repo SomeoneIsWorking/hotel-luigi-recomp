@@ -1,5 +1,7 @@
 #include "app.h"
 #include "game_host.h"
+#include "gpu_vendors.h"
+#include "../../runtime/upscaler_support.h"
 #include "platform.h"
 #include "ui_render.h"
 #include "update.h"
@@ -70,11 +72,11 @@ struct SettingDef {
 	const char *file = "/graphics.ini", *section = "";
 };
 #if defined(_WIN32)
-#define UPSCALER_NOTE "FSR 3.1, DLSS, FSR 4 or XeSS (DLSS, FSR 4 and XeSS need their files, below)"
+#define UPSCALER_NOTE "FSR 3.1, DLSS (NVIDIA), FSR 4 (AMD) or XeSS (DLSS, FSR 4 and XeSS need their files, below)"
 #elif defined(__linux__) && defined(__x86_64__)
-#define UPSCALER_NOTE "FSR 3.1, DLSS, FSR 4 or XeSS (DLSS needs its file, below; FSR 4, XeSS: Windows)"
+#define UPSCALER_NOTE "FSR 3.1, or DLSS on an NVIDIA GPU (its file, below)"
 #else
-#define UPSCALER_NOTE "FSR 3.1 (DLSS: Windows and Linux PCs; FSR 4, XeSS: Windows)"
+#define UPSCALER_NOTE "FSR 3.1"
 #endif
 // The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
 const std::vector<SettingDef>& setting_defs()
@@ -116,7 +118,7 @@ const std::vector<SettingDef>& setting_defs()
 			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler (needs Upscaling on)",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
-		{"frame_generation", "Frame generation", "Experimental, Windows; twice the frame rate (needs Upscaling and DLSS or FSR 4 files)", {{"off", "Off"}, {"on", "On"}}, 2},
+		{"frame_generation", "Frame generation", "Experimental; twice the frame rate (needs Upscaling on; on Windows the DLSS or FSR 4 files)", {{"off", "Off"}, {"on", "On"}}, 2},
 		{"frame_generator", "Frame generation: type", "AMD FidelityFX (FSR) or NVIDIA DLSSG (RTX 40 or newer)", {{"fsr", "FSR"}, {"dlss", "DLSS"}}, 2},
 		{"frame_generation_hud", "Frame generation: HUD", "Keeps HUD and prompts sharp on generated frames (turn off if HUD flickers)", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
@@ -168,6 +170,18 @@ bool numbers(const char* s, double& a, double& b)
 	return e != s;
 }
 bool before(double a0, double a1, double b0, double b1) { return a0 < b0 || (a0 == b0 && a1 < b1); }
+// an upscaler family one of the GPUs here runs (runtime/upscaler_support.h)
+bool family_here(int family, const std::vector<unsigned>& vendors)
+{
+	return std::any_of(vendors.begin(), vendors.end(), [&](unsigned v) { return hl_upscaler_family_runs(family, v) != 0; });
+}
+// a value one of the GPUs here runs (runtime/upscaler_support.h); with none known, what this build runs at all
+bool offered(const SettingDef& d, const char* value, const std::vector<unsigned>& vendors)
+{
+	if (vendors.empty())
+		return hl_option_runs(d.key, value, 0);
+	return std::any_of(vendors.begin(), vendors.end(), [&](unsigned v) { return hl_option_runs(d.key, value, v) != 0; });
+}
 // the option a press goes to. From a value not in the list (another version's, or the file edited by hand) the nearest
 // one that way by its numbers (1.4 -> 1.2 or 1.6, 1280x800 -> 1280x720 or 1600x900); past the ends it wraps, as the list does
 int next_option(const SettingDef& d, const std::string& value, int dir)
@@ -500,6 +514,21 @@ bool App::create_window()
 		return false;
 	}
 	gpu_claimed = true;
+	gpus = gpu_vendors();
+	{
+		std::string seen, offer = "FSR 3.1";
+		for (unsigned v : gpus)
+		{
+			char id[16];
+			std::snprintf(id, sizeof id, " 0x%04x", v);
+			seen += id;
+		}
+		const std::pair<int, const char*> fam[3] = {{HL_UPS_DLSS, "DLSS"}, {HL_UPS_FSR4, "FSR 4"}, {HL_UPS_XESS, "XeSS"}};
+		for (const auto& f : fam)
+			if (family_here(f.first, gpus))
+				offer += std::string(", ") + f.second;
+		log_line("launcher: Vulkan GPU vendors:%s; upscalers offered: %s", seen.empty() ? " none" : seen.c_str(), offer.c_str());
+	}
 	// mailbox when there is one: KWin 6.8 gave a FIFO window 20 frames a second. Mailbox does not wait for the display,
 	// so run() keeps the frames to its refresh
 	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
@@ -1495,7 +1524,7 @@ void App::refresh_settings()
 		gen = vf.gen;
 	}
 #if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
-	vendor_row = true;
+	vendor_row = family_here(HL_UPS_DLSS, gpus) || family_here(HL_UPS_FSR4, gpus) || family_here(HL_UPS_XESS, gpus);
 #ifdef _WIN32
 	const bool dlss = game_has(paths, "nvngx_dlss.dll");
 #else
@@ -1520,9 +1549,9 @@ void App::refresh_settings()
 #endif
 	std::lock_guard<std::mutex> l(vf.m);
 	vendor_seen = gen;
-	get_dlss = !vf.busy && !dlss;
-	get_fsr4 = !vf.busy && !fsr4;
-	get_xess = !vf.busy && !xess;
+	get_dlss = !vf.busy && !dlss && family_here(HL_UPS_DLSS, gpus);
+	get_fsr4 = !vf.busy && !fsr4 && family_here(HL_UPS_FSR4, gpus);
+	get_xess = !vf.busy && !xess && family_here(HL_UPS_XESS, gpus);
 	const bool failed = !vf.busy && !vf.said.empty() && (!dlss || !fsr4 || !xess);
 	vendor_why = failed ? vf.said : "";        // the whole reason, on the line under the list; the row's note is one line
 	vendor_note = vf.busy ? "Downloading…" : failed ? "Not downloaded: the reason is below" : ready;
@@ -1585,7 +1614,10 @@ void App::step_setting(int index, int dir)
 	const SettingDef& d = defs[size_t(index)];
 	if (setting_off(paths.config, d))
 		return;
-	write_setting(paths.config, d, d.options[size_t(next_option(d, read_setting(paths.config, d), dir))].first);
+	int k = next_option(d, read_setting(paths.config, d), dir);
+	for (size_t t = 0; t < d.options.size() && !offered(d, d.options[size_t(k)].first, gpus); t++)   // past the choices no GPU here runs
+		k = next_option(d, d.options[size_t(k)].first, dir);
+	write_setting(paths.config, d, d.options[size_t(k)].first);
 	bump_n = (index == bump_row ? std::abs(bump_n) + 1 : 1) * (dir < 0 ? -1 : 1);   // the row's animation name changes with each count
 	bump_row = index;                      // the other rows go back to none, so a later refresh does not replay theirs
 	refresh_settings();

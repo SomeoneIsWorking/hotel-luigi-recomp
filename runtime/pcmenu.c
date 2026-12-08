@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include "gfx_options.h"
 #include "rebind.h"
+#include "upscaler_support.h"
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "third_party/stb_truetype.h"
@@ -54,6 +55,7 @@ volatile LONG pcmenu_rt_edit;                      /* [hotelluigi] the light edi
 uint32_t nnhid_menu_pad(void);
 int nvn_front_post_pcmenu(void);                           /* nvn_gl.c: 0 = not the Vulkan renderer */
 int nvn_vk_hdr_on(void);                                   /* nvn_vk.c: the picture goes out as HDR now */
+unsigned nvn_vk_gpu_vendor(void);                          /* nvn_vk.c: the PCI vendor of the GPU in use, 0 off Vulkan */
 void display_vsync_apply(void);                            /* display.c */
 int display_window_apply(void);
 void display_quit(void);
@@ -115,7 +117,7 @@ static const Row k_rows[] = {
      {"1", "2", "4"}, {"1\xC3\x97 (Native)", "2\xC3\x97 (High)", "4\xC3\x97 (Ultra)"}, 0, 0},
     {"ray_tracing", "Ray tracing (Experimental)", "Experimental: Vulkan hardware ray tracing. Path tracing replaces direct lighting with ray-traced light, bounce GI and reflections; Hybrid adds RT occlusion, shadows, GI and reflections. Press F6 to cycle live. Applies at the next start.", "HL_RAY_TRACING", "off", A_RESTART, 0,
      {"off", "path_tracing", "hybrid"}, {"Off", "Path tracing", "Hybrid"}, 0, 0},
-    {"upscaler", "Upscaling", "Experimental: FSR 3.1, DLSS, FSR 4 or XeSS. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLAA and DLSS (Windows and Linux) FSR 4 and XeSS (Windows) need their vendor's files beside hotel-luigi-game (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings download them), else FSR 3.1 runs. Applies when this panel closes.", "HL_UPSCALER", "off", A_SCALE, 0,
+    {"upscaler", "Upscaling", "Experimental: FSR 3.1, and what this GPU runs of DLSS (NVIDIA), FSR 4 (AMD, Windows) and XeSS (Windows); the list holds only those. Native AA smooths edges; Quality to Ultra Performance upscale to internal resolution (above 900p). DLSS, FSR 4 and XeSS need their vendor's files beside hotel-luigi-game (Get DLSS, Get FSR 4 and Get XeSS in the launcher's Upscaling settings), else FSR 3.1 runs. Applies when this panel closes.", "HL_UPSCALER", "off", A_SCALE, 0,
      {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance", "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
       "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance", "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"},
      {"Off", "FSR 3 Native AA", "FSR 3 Quality", "FSR 3 Balanced", "FSR 3 Performance", "FSR 3 Ultra Performance", "DLAA", "DLSS Quality", "DLSS Balanced", "DLSS Performance", "DLSS Ultra Performance",
@@ -1091,7 +1093,10 @@ static void change(int i, int dir, int wrap) {             /* wrap 0 (left / rig
     int n = row_count(i);
     if (!n) return;                                        /* (a key row: its boxes are chosen, not stepped through) */
     if (k_rows[i].apply == A_BIND) wrap = 1;
-    set_value(i, g_cur[i] < 0 ? nearest(i, dir, wrap) : wrap ? (g_cur[i] + dir + n) % n : g_cur[i] + dir);
+    int k = g_cur[i] < 0 ? nearest(i, dir, wrap) : wrap ? (g_cur[i] + dir + n) % n : g_cur[i] + dir;
+    for (int t = 0; t < n && k >= 0 && k < n && k_rows[i].val[k] && !hl_option_runs(k_rows[i].key, k_rows[i].val[k], nvn_vk_gpu_vendor()); t++)
+        k = wrap ? (k + dir + n) % n : k + dir;            /* past the choices this GPU cannot run */
+    set_value(i, k);
 }
 static int activate(int i, int dir) {                      /* A or a click on a row; 1 = it took the press and the row's value is not what changes */
     if (k_rows[i].apply == A_PAGE) { page_go(k_rows[i].slot, 0); return 1; }

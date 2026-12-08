@@ -77,6 +77,7 @@ private:
 	bool draw_err_logged = false;
 	SDL_Window* window = nullptr;
 	SDL_GPUDevice* gpu = nullptr;
+	std::vector<unsigned> gpus;            // the PCI vendors of the Vulkan GPUs here (gpu_vendors), for the upscaler choices
 	std::unique_ptr<UiRender> render;
 	std::unique_ptr<SlowSystem> system;
 	TextInputMethodEditor_SDL ime;

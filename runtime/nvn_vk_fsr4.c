@@ -62,7 +62,7 @@ static void **fsr4_device_exts(const VkExtensionProperties *dext, uint32_t ndext
     static const char *const k_name[3] = {"VK_KHR_cooperative_matrix", "VK_EXT_shader_float8", "VK_KHR_compute_shader_derivatives"};
     static const uint32_t k_stype[3] = {1000506000u, 1000567000u, 1000201000u};
     int n = 0;
-    if (V.props.vendorID != 0x1002 || !fsr4_find()) return tail;
+    if (!hl_upscaler_family_runs(HL_UPS_FSR4, V.props.vendorID) || !fsr4_find()) return tail;
     for (int i = 0; i < 3; i++) if (has_name(dext, ndext, k_name[i])) {
         D.exts[D.next++] = k_name[i]; g_fsr4_feat[i].sType = (VkStructureType)k_stype[i]; *tail = &g_fsr4_feat[i]; tail = &g_fsr4_feat[i].pNext; n++;
     }
@@ -87,7 +87,7 @@ static const char *fsr4_load(void) {
     return NULL;
 }
 static int fsr4_setup(void) {                      /* render thread, once */
-    if (V.props.vendorID != 0x1002) { fsr4_off("this is not an AMD GPU", 0); return 0; }
+    if (!hl_upscaler_family_runs(HL_UPS_FSR4, V.props.vendorID)) { fsr4_off("this is not an AMD GPU", 0); return 0; }
     { const char *why = fsr4_load(); if (why) { fsr4_off(why, 0); return 0; } }
     if (!fsr4_file(A4.dir, L"amd_fidelityfx_upscaler_vk.dll")) { fsr4_off("amd_fidelityfx_upscaler_vk.dll is not beside amd_fidelityfx_loader_vk.dll (FSR 4 is in that one)", 0); return 0; }
     if (!A4.ext) { fsr4_off("the device was made before the DLLs were found", 0); return 0; }

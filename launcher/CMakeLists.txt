@@ -41,6 +41,7 @@ add_executable(hotel-luigi-game
 	src/build_runner.cpp
 	src/config.cpp
 	src/game_host.cpp
+	src/gpu_vendors.cpp
 	src/platform.cpp
 	src/ui_render.cpp
 	src/update.cpp
@@ -49,6 +50,9 @@ add_executable(hotel-luigi-game
 # src/shim: <SDL3_image/SDL_image.h> for RmlUi's SDL GPU renderer, without the SDL3_image library (ui_render.cpp
 # makes every picture the screens use; files are loaded as BMP)
 target_include_directories(hotel-luigi-game PRIVATE src src/shim "${RMLUI_BACKENDS}")
+# gpu_vendors.cpp: the Vulkan headers only; the loader is SDL's (SDL_Vulkan_LoadLibrary)
+find_path(VULKAN_HEADERS vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include" REQUIRED)
+target_include_directories(hotel-luigi-game PRIVATE "${VULKAN_HEADERS}")
 set(HL_VERSION "dev build" CACHE STRING "The version shown in the launcher (release builds pass the tag, e.g. v0.1.0)")
 target_compile_definitions(hotel-luigi-game PRIVATE RMLUI_SDL_VERSION_MAJOR=3 HL_VERSION="${HL_VERSION}")
 target_link_libraries(hotel-luigi-game PRIVATE RmlUi::Core SDL3::SDL3 ${CMAKE_DL_LIBS})
