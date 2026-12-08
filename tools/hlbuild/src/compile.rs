@@ -424,10 +424,19 @@ pub fn lifted_flags(t: Target) -> Vec<String> {
     flags
 }
 
+/// the folder the header paths start from: `repo/scripts/..`, the spelling every player's stamps hold (another compiles
+/// everything again). scripts/ is not in a release folder, so it is made for the spelling to resolve; in a folder that
+/// cannot be written (a mounted AppImage, #184) it is the folder itself
+fn src_root(repo: &str) -> String {
+    match fs::create_dir_all(Path::new(repo).join("scripts")) {
+        Ok(()) => format!("{}/scripts/..", repo),
+        Err(_) => repo.to_string(),
+    }
+}
+
 /// the compile step with `jobs` clang processes: Err(the failure) when a file did not compile
 pub fn run_step(repo: &str, clang: &str, t: Target, jobs: usize, env: &(dyn Fn(&mut Command) + Sync), log: &mut dyn FnMut(String)) -> Result<(), String> {
-    let root = format!("{}/scripts/..", repo); // the spelling every player's stamps hold: another compiles everything again
-    fs::create_dir_all(Path::new(repo).join("scripts")).map_err(|e| format!("scripts: {}", e))?; // so the spelling resolves
+    let root = src_root(repo);
     let gen = match crate::layout::sub().as_str() {
         _ if crate::layout::has_data() => crate::layout::build(Path::new(repo)).join("gen_eh").to_string_lossy().into_owned(),
         "" => format!("{}/build/gen_eh", root),
@@ -609,6 +618,26 @@ mod tests {
         assert_eq!(lifted_flags(Target::Linux), here);
         assert_eq!(lifted_flags(Target::Windows), [&linux[..4], &linux[5..]].concat());
         assert_eq!(lifted_flags(Target::MacOS), [&linux[..3], &linux[4..]].concat());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn src_root_of_a_read_only_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = std::env::temp_dir().join(format!("hlbuild_src_root_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        fs::create_dir_all(&t).unwrap();
+        let repo = t.to_string_lossy().into_owned();
+        fs::set_permissions(&t, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(t.join("probe"), b"").is_err() {
+            // not root: the folder is read-only, as a mounted AppImage is
+            assert_eq!(src_root(&repo), repo);
+            assert!(!t.join("scripts").exists());
+        }
+        fs::set_permissions(&t, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(src_root(&repo), format!("{}/scripts/..", repo));
+        assert!(t.join("scripts").is_dir());
+        let _ = fs::remove_dir_all(&t);
     }
 
     #[test]
