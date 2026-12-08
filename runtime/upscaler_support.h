@@ -9,11 +9,11 @@
 enum { HL_VENDOR_AMD = 0x1002, HL_VENDOR_NVIDIA = 0x10de, HL_VENDOR_INTEL = 0x8086 };
 enum { HL_UPS_FSR3, HL_UPS_DLSS, HL_UPS_FSR4, HL_UPS_XESS };
 
-/* the family of a graphics.ini upscaler value (off and fsr3*: FSR 3.1's own passes) */
+/* the family of a graphics.ini upscaler value (off and fsr3: FSR 3.1's own passes) */
 static inline int hl_upscaler_family(const char *value) {
-    if (!strncmp(value, "dlss", 4) || !strcmp(value, "dlaa")) return HL_UPS_DLSS;
-    if (!strncmp(value, "fsr4", 4)) return HL_UPS_FSR4;
-    if (!strncmp(value, "xess", 4)) return HL_UPS_XESS;
+    if (!strcmp(value, "dlss")) return HL_UPS_DLSS;
+    if (!strcmp(value, "fsr4")) return HL_UPS_FSR4;
+    if (!strcmp(value, "xess")) return HL_UPS_XESS;
     return HL_UPS_FSR3;
 }
 

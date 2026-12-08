@@ -3,7 +3,7 @@
  * of Intel's is in this repository or in a release. The declarations below are written from the SDK's documented
  * interface (xess.h, xess_vk.h: the C ABI of the DLL), not copied from it.
  *
- * upscaler = xess | xess_quality | xess_balanced | xess_performance | xess_ultra_performance (16 .. 20): the same scales,
+ * upscaler = xess with any upscaler_preset (modes 16 .. 20): the same scales,
  * jitter, motion vectors and output image as the FSR 3.1 mode of the same rank (fsr_ratio), so when XeSS cannot run here
  * (no DLL, a GPU or driver it does not take, a failed call) fsr_run goes on with FSR 3.1's passes and nothing else changes.
  * Intel Arc runs XeSS's XMX model; other GPUs its DP4a model (slower, softer).
