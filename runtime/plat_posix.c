@@ -121,9 +121,11 @@ static void ph_release(PH *h) {
     pthread_mutex_destroy(&h->m); pthread_cond_destroy(&h->cv); free(h);
 }
 
+static _Thread_local PH *t_self;        /* this thread's handle, when CreateThread started it */
 static void *thread_entry(void *p) {
     PH *h = p;
     h->tid = (pid_t)self_tid();
+    t_self = h;
 #ifdef __APPLE__
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   /* the performance cores: every runtime thread serves the frame */
 #endif
@@ -156,6 +158,22 @@ HANDLE CreateThread(SECURITY_ATTRIBUTES *sa, SIZE_T stack, LPTHREAD_START_ROUTIN
     return h;
 }
 HANDLE GetCurrentThread(void) { return PSEUDO_THREAD; }
+/* A real handle to the current thread: its CreateThread handle, or for a thread started elsewhere (the process's first
+ * thread) one that names it for queries and is never signalled. */
+BOOL DuplicateHandle(HANDLE sp, HANDLE src, HANDLE tp, HANDLE *out, DWORD access, BOOL inherit, DWORD options) {
+    (void)access; (void)inherit; (void)options;
+    if (sp != GetCurrentProcess() || tp != GetCurrentProcess() || src != PSEUDO_THREAD) { errno = ENOTSUP; return FALSE; }
+    PH *h = t_self;
+    if (h) {
+        __atomic_add_fetch(&h->refs, 1, __ATOMIC_ACQ_REL);
+    } else {
+        h = ph_new(H_THREAD, 1);
+        if (!h) return FALSE;
+        h->tid = (pid_t)self_tid();
+    }
+    *out = h;
+    return TRUE;
+}
 DWORD GetCurrentThreadId(void) { return self_tid(); }
 DWORD GetThreadId(HANDLE h) {
     if (h == PSEUDO_THREAD) return GetCurrentThreadId();

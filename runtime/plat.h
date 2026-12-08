@@ -316,7 +316,7 @@ typedef struct { DWORD dwSize, th32ModuleID, th32ProcessID, GlblcntUsage, Proccn
 #define GetCurrentProcess() ((HANDLE)(intptr_t)-1)
 #define OpenProcess(access, inherit, pid) ((HANDLE)NULL)
 #define DUPLICATE_SAME_ACCESS 2u
-#define DuplicateHandle(...) FALSE
+BOOL DuplicateHandle(HANDLE sp, HANDLE src, HANDLE tp, HANDLE *out, DWORD access, BOOL inherit, DWORD options);  /* the current thread's pseudo handle only */
 typedef struct { DWORD cb, PageFaultCount; SIZE_T PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage, QuotaPagedPoolUsage,
                  QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage, PagefileUsage, PeakPagefileUsage; } PROCESS_MEMORY_COUNTERS;
 BOOL GetProcessMemoryInfo(HANDLE p, PROCESS_MEMORY_COUNTERS *pmc, DWORD cb);     /* this process only; page faults, resident set */
