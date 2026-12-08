@@ -4,7 +4,7 @@
  * their licence is binary-only and this program is GPL. The interface is AMD's own MIT headers (third_party/ffx_api).
  * NOT amdxcffx64.dll: that one is the driver's DirectX 12 library, which a Vulkan renderer cannot call.
  *
- * upscaler = fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance (11 .. 15): the same scales,
+ * upscaler = fsr4 with any upscaler_preset (modes 11 .. 15): the same scales,
  * jitter, motion vectors and output image as the FSR 3.1 mode of the same rank (fsr_ratio), so when FSR 4 cannot run here
  * (not an AMD GPU, no DLLs, an old driver, a failed call) fsr_run goes on with FSR 3.1's passes and nothing else changes.
  *

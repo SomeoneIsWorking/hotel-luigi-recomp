@@ -161,29 +161,31 @@ static const char *const k_default_ini =
 ";   off: the picture exactly as the game draws it. Applies while the game runs.\r\n"
 "deband = on\r\n"
 "\r\n"
-"; upscaler = off | fsr3 | fsr3_quality | fsr3_balanced | fsr3_performance | fsr3_ultra_performance\r\n"
-";            | dlaa | dlss_quality | dlss_balanced | dlss_performance | dlss_ultra_performance\r\n"
-";            | fsr4 | fsr4_quality | fsr4_balanced | fsr4_performance | fsr4_ultra_performance\r\n"
-";            | xess | xess_quality | xess_balanced | xess_performance | xess_ultra_performance      (Vulkan; experimental)\r\n"
-";   fsr3: AMD FSR 3.1 as anti-aliasing at the internal resolution: jagged edges, shimmer and the screen-door of fading\r\n"
-";   objects are smoothed over frames.\r\n"
-";   fsr3_quality .. fsr3_ultra_performance: the scene is drawn smaller (1/1.5, 1/1.7, 1/2, 1/3 of the internal resolution\r\n"
-";   across, never below 900p) and FSR 3.1 upscales it to the internal resolution: faster, a little softer. Above 900p only.\r\n"
-";   dlaa / dlss_*: NVIDIA DLSS (RTX GPU, Windows or Linux; falls back to FSR 3.1). It needs NVIDIA's DLSS file beside\r\n"
+"; upscaler = off | fsr3 | dlss | fsr4 | xess      (Vulkan; experimental; the PC menu offers only those this GPU runs)\r\n"
+";   fsr3: AMD FSR 3.1.\r\n"
+";   dlss: NVIDIA DLSS (RTX GPU, Windows or Linux; falls back to FSR 3.1). It needs NVIDIA's DLSS file beside\r\n"
 ";   hotel-luigi-game(.exe), which is not shipped here: the launcher downloads it from NVIDIA's GitHub once you accept\r\n"
 ";   NVIDIA's licence (Settings > Upscaling > Get DLSS; RecompLauncher: the NVIDIA DLSS tick), or put your own copy there:\r\n"
 ";   nvngx_dlss.dll on Windows (from a game that has DLSS), libnvidia-ngx-dlss.so.<version> on Linux (NVIDIA's DLSS SDK).\r\n"
-";   fsr4 / fsr4_*: AMD FSR 4 (Windows, RX 9000+ GPU; falls back to FSR 3.1). It needs amd_fidelityfx_loader_vk.dll and\r\n"
+";   fsr4: AMD FSR 4 (Windows, RX 9000+ GPU; falls back to FSR 3.1). It needs amd_fidelityfx_loader_vk.dll and\r\n"
 ";   amd_fidelityfx_upscaler_vk.dll beside hotel-luigi-game.exe, which are not shipped here: the launcher downloads them\r\n"
 ";   from AMD's GitHub once you accept AMD's licence (Settings > Upscaling > Get FSR 4; RecompLauncher: the AMD FSR 4\r\n"
 ";   tick), or put your own copies there (FSR SDK 2.4.0 or newer, or a Vulkan game that has FSR 4).\r\n"
-";   xess / xess_*: Intel XeSS Super Resolution (Windows; best on Intel Arc, slower on other GPUs; falls back to FSR 3.1).\r\n"
+";   xess: Intel XeSS Super Resolution (Windows; best on Intel Arc, slower on other GPUs; falls back to FSR 3.1).\r\n"
 ";   It needs libxess.dll beside hotel-luigi-game.exe, which is not shipped here: the launcher downloads it from Intel's\r\n"
 ";   GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS), or put your own copy there (the XeSS SDK's\r\n"
 ";   bin/libxess.dll, 2.0 or newer, or one from a game that has XeSS).\r\n"
 ";   An AppImage keeps these files in its data folder (the one with build/ in it), not beside the AppImage.\r\n"
 ";   Applies when the PC settings panel closes.\r\n"
 "upscaler = off\r\n"
+"\r\n"
+"; upscaler_preset = native | quality | balanced | performance | ultra_performance      (with upscaler on)\r\n"
+";   native: anti-aliasing at the internal resolution (DLSS: DLAA): jagged edges, shimmer and the screen-door of fading\r\n"
+";   objects are smoothed over frames.\r\n"
+";   quality .. ultra_performance: the scene is drawn smaller (1/1.5, 1/1.7, 1/2, 1/3 of the internal resolution across)\r\n"
+";   and the upscaler brings it to the internal resolution: faster, a little softer.\r\n"
+";   Applies when the PC settings panel closes.\r\n"
+"upscaler_preset = native\r\n"
 "\r\n"
 "; sharpness = 0 .. 100      (Vulkan; with upscaler on; at once)\r\n"
 ";   RCAS sharpening after the upscaler (FSR 3, DLSS, FSR 4 or XeSS). 0 = off.\r\n"
@@ -302,12 +304,10 @@ static int is_steam_deck(void) {
 #endif
     return 0;
 }
-static const char *const k_upscaler[21] = {"off", "fsr3", "fsr3_quality", "fsr3_balanced", "fsr3_performance", "fsr3_ultra_performance",
-        "dlaa", "dlss_quality", "dlss_balanced", "dlss_performance", "dlss_ultra_performance",
-        "fsr4", "fsr4_quality", "fsr4_balanced", "fsr4_performance", "fsr4_ultra_performance",
-        "xess", "xess_quality", "xess_balanced", "xess_performance", "xess_ultra_performance"};
-static int upscaler_of(const char *v) {      /* [witchtime] issue 118: GfxOptions.upscaler; an unknown value is off */
-    for (int i = 1; i < 21; i++) if (!_stricmp(v, k_upscaler[i])) return i;
+static const char *const k_upscaler[5] = {"off", "fsr3", "dlss", "fsr4", "xess"};
+static const char *const k_upscaler_preset[5] = {"native", "quality", "balanced", "performance", "ultra_performance"};
+static int name_of(const char *v, const char *const *names, int n) {      /* an unknown value is the first */
+    for (int i = 1; i < n; i++) if (!_stricmp(v, names[i])) return i;
     return 0;
 }
 static float sharpness_of(const char *v) { float f = (float)atof(v); return f > 100 ? 100 : f > 0 ? f : 0; }
@@ -368,7 +368,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "film_grain")) o->no_film_grain = !_stricmp(val, "off");      /* [witchtime] issue 86 */
         else if (!_stricmp(key, "deband")) o->no_deband = !_stricmp(val, "off");      /* [moonriver] issue 74 */
-        else if (!_stricmp(key, "upscaler")) o->upscaler = upscaler_of(val);      /* [witchtime] issue 118 */
+        else if (!_stricmp(key, "upscaler")) o->upscaler_provider = name_of(val, k_upscaler, 5);      /* [witchtime] issue 118 */
+        else if (!_stricmp(key, "upscaler_preset")) o->upscaler_preset = name_of(val, k_upscaler_preset, 5);
         else if (!_stricmp(key, "sharpness")) o->sharpness = sharpness_of(val);
         else if (!_stricmp(key, "frame_generation_hud")) o->frame_gen_no_hud = !_stricmp(val, "off");
         else if (!_stricmp(key, "frame_generation")) { int k = framegen_of(val); o->frame_gen_on = !_stricmp(val, "on") || k == 1 || k == 2; if (k == 1 || k == 2) o->frame_gen_kind = k; }
@@ -393,7 +394,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     }
     if (f) fclose(f);
     if (!o->frame_rate) o->frame_rate = 30;
-    if (getenv("HL_UPSCALER")) o->upscaler = upscaler_of(getenv("HL_UPSCALER"));      /* [witchtime] issue 118 */
+    if (getenv("HL_UPSCALER")) o->upscaler_provider = name_of(getenv("HL_UPSCALER"), k_upscaler, 5);      /* [witchtime] issue 118 */
+    if (getenv("HL_UPSCALER_PRESET")) o->upscaler_preset = name_of(getenv("HL_UPSCALER_PRESET"), k_upscaler_preset, 5);
+    o->upscaler = o->upscaler_provider ? 1 + (o->upscaler_provider - 1) * 5 + o->upscaler_preset : 0;
     if (getenv("HL_SHARPNESS")) o->sharpness = sharpness_of(getenv("HL_SHARPNESS"));
     if (getenv("HL_RAY_TRACING")) o->ray_tracing = ray_tracing_of(getenv("HL_RAY_TRACING"));      /* [hotelluigi] env overrides graphics.ini */
     {
@@ -454,8 +457,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
-    printf("graphics options: upscaler=%s sharpness=%.0f frame_generation=%s\n",      /* [moonriver] issue 42: a log without them could not say what was set */
-           k_upscaler[o->upscaler], o->sharpness, o->frame_gen == 1 ? "fsr" : o->frame_gen == 2 ? "dlss" : o->frame_gen ? "test" : "off");
+    printf("graphics options: upscaler=%s upscaler_preset=%s sharpness=%.0f frame_generation=%s\n",      /* [moonriver] issue 42: a log without them could not say what was set */
+           k_upscaler[o->upscaler_provider], k_upscaler_preset[o->upscaler_preset], o->sharpness, o->frame_gen == 1 ? "fsr" : o->frame_gen == 2 ? "dlss" : o->frame_gen ? "test" : "off");
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);
@@ -634,7 +637,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
-    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler;
+    g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.upscaler_provider = t.upscaler_provider; g_opt.upscaler_preset = t.upscaler_preset;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_rate = t.frame_rate;      /* display.c display_frame_rate_apply, lm3_imports.c lm3_frame_rate_apply */
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;

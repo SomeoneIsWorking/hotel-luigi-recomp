@@ -263,7 +263,7 @@ static void rt_present(void); static void rt_shutdown(void);      /* nvn_vk_rt.c
 static void fg_scene(VTex *vd, int w, int h, int reset); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
-    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [hotelluigi] issue 190: dlaa .. dlss_ultra_performance (6 .. 10) fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
+    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [hotelluigi] issue 190: DLSS (6 .. 10), FSR 4 (11 .. 15) and XeSS (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
     return k[mode];

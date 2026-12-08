@@ -3,7 +3,7 @@
  * calls below go to the NGX runtime the NVIDIA driver installs (_nvngx.dll / nvngx.dll), which loads the player's
  * nvngx_dlss.dll from the folder it is told. The declarations are our own, written from the interface's public facts.
  *
- * upscaler = dlaa | dlss_quality | dlss_balanced | dlss_performance | dlss_ultra_performance: the same scales, jitter,
+ * upscaler = dlss with any upscaler_preset (native: DLAA): the same scales, jitter,
  * motion vectors and output image as the FSR mode of the same rank (fsr_ratio), so when DLSS cannot run here (no NVIDIA
  * GPU, no DLL, an old driver, a failed call) fsr_run goes on with FSR's passes and nothing else changes.
  *
