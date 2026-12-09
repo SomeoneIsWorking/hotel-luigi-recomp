@@ -52,12 +52,14 @@ typedef struct {
     float last_accel[3], gyro_bias[3], gyro_ref[3], accel_ref[3];
     double gyro_sum[3];
     int gyro_cal_n, gyro_cal_done;
-    int side; float side_a[3], side_g[3];   /* #108: Steam's virtual pad fed from the Deck's own HID reports (g_deck_hid) */
+    int side; float side_a[3], side_g[3];   /* Steam's stand-in pad fed from the real controller's HID reports: 1 = Steam Deck (#108), 2 = Steam Controller (#160) */
+    SDL_hid_device *side_hid; char side_path[160]; ULONGLONG side_imu_try, side_rx_ms; int side_imu_n;
     ULONGLONG gyro_cal_start_ms;
     char guid[40], name[80];
     Uint16 rl, rh, rwant_l, rwant_h; int rpend; ULONGLONG rsent;
     int armed;                          /* [witchtime] stick axes (bit i = LX LY RX RY) of an unmapped joystick seen near the centre */
     uint64_t handover_btn;              /* #38: button state snapshot while player 1 has no pad (rising-edge handover) */
+    int pick, pick_lr;                  /* #160: order in which it pressed L + R in the controller applet (0 = not yet); both held on the last poll */
 } Dev;
 
 static const char *const g_pro[16] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
@@ -91,6 +93,7 @@ static ULONGLONG g_init_ms;
 static LARGE_INTEGER g_qpf, g_last_poll;
 static ULONGLONG g_last_cfg_check, g_last_scan_ms;
 static int g_p1_empty;                      /* #38: slot 0 had no pad on the previous poll (handover baseline armed) */
+static int g_pick;                          /* #160: the controller applet is choosing players: the next order number, 0 = closed */
 
 static void lock(void) { if (!g_cs_ready) { if (InterlockedCompareExchange(&g_cs_ready, 2, 0) == 0) { InitializeCriticalSection(&g_cs); g_cs_ready = 1; } while (g_cs_ready != 1) Sleep(0); } EnterCriticalSection(&g_cs); }
 static void unlock(void) { LeaveCriticalSection(&g_cs); }
@@ -639,8 +642,6 @@ static int deck_imu_on(void) {
  * has no motion sensors; SDL does not offer the physical Deck there, but its HID interface still opens and streams state
  * reports (reporter's log: "open ok, read 16 ms = 64, header 01 00 09 40"). Read accel + gyro from those reports for the
  * virtual pad. Same layout, units and axes as SDL_hidapi_steamdeck.c (ValveInReport_t, deckState). */
-static SDL_hid_device *g_deck_hid;
-static ULONGLONG g_deck_imu_try;
 static int deck_report_imu(const Uint8 *r, float a[3], float g[3]) {
     if (r[0] != 1 || r[1] != 0 || r[2] != 0x09 || r[3] != 64) return 0;        /* version 1, ID_CONTROLLER_DECK_STATE, 64 bytes */
 #define S16(o) ((float)(Sint16)(r[o] | r[(o) + 1] << 8))
@@ -654,22 +655,22 @@ static void deck_side_open(Dev *d) {
     Uint8 r[64];
     float a[3], g[3];
     SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, 0x1205);
-    for (SDL_hid_device_info *i = list; i && !g_deck_hid; i = i->next) {
+    for (SDL_hid_device_info *i = list; i && !d->side_hid; i = i->next) {
         SDL_hid_device *h = SDL_hid_open_path(i->path);
         if (!h) continue;
-        if (SDL_hid_read_timeout(h, r, sizeof r, 50) == 64 && deck_report_imu(r, a, g)) { SDL_hid_set_nonblocking(h, 1); g_deck_hid = h; }
+        if (SDL_hid_read_timeout(h, r, sizeof r, 50) == 64 && deck_report_imu(r, a, g)) { SDL_hid_set_nonblocking(h, 1); d->side_hid = h; }
         else SDL_hid_close(h);
     }
     SDL_hid_free_enumeration(list);
-    if (!g_deck_hid) return;
+    if (!d->side_hid) return;
     d->side = 1;
     say("nn::pad: \"%s\": Steam only passes its virtual pad: reading the Steam Deck's motion sensors directly\n", d->name);
 }
-static void deck_side_close(Dev *d) {
+static void side_close(Dev *d) {
     if (!d->side) return;
     d->side = 0; d->motion_live = 0;
-    if (g_deck_hid) SDL_hid_close(g_deck_hid);
-    g_deck_hid = NULL;
+    if (d->side_hid) SDL_hid_close(d->side_hid);
+    d->side_hid = NULL;
 }
 static int dev_vid(const Dev *d);
 static int dev_pid(const Dev *d);
@@ -709,6 +710,66 @@ static int dev_vid(const Dev *d) { return d->gp ? SDL_GetGamepadVendor(d->gp) : 
 static int dev_pid(const Dev *d) { return d->gp ? SDL_GetGamepadProduct(d->gp) : d->js ? SDL_GetJoystickProduct(d->js) : 0; }
 static int is_steam_virtual_pad(const Dev *d) { return dev_vid(d) == 0x28de && dev_pid(d) == 0x11ff; }
 static int is_steam_deck_pad(const Dev *d) { return d->gp && dev_vid(d) == 0x28de && dev_pid(d) == 0x1205; }
+/* #160: the 2026 Steam Controller: wired 0x1302, Bluetooth 0x1303, on its puck 0x1304 / 0x1305. Steam's stand-in pad for it
+ * keeps the name (reporter's log: connected "Steam Controller" ... GUID ...de280000ff11...). */
+static int is_steam_controller_pad(const Dev *d) {
+    int p = dev_pid(d);
+    return d->gp && dev_vid(d) == 0x28de && ((p >= 0x1302 && p <= 0x1305) || (p == 0x11ff && !strcmp(d->name, "Steam Controller")));
+}
+static int side_used(int kind, const char *path) {
+    for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].side == kind && (!path || !strcmp(g_dev[i].side_path, path))) return 1;
+    return 0;
+}
+/* #160: a game started from Steam gets a stand-in pad without motion sensors for the Steam Controller too (with Steam
+ * closed SDL's own driver has them). Like the Deck (#108), read accel + gyro from the controller's HID state reports.
+ * Layout, units and axes as SDL_hidapi_steam_triton.c: report id 0x42 (0x45 Bluetooth) is TritonMTUNoQuat_t, 0x47 is
+ * TritonMTUNoQuat32TS_t; both have sAccelX/Y/Z at byte 34 and sGyroX/Y/Z at byte 40. */
+static int sc_report_imu(const Uint8 *r, int n, float a[3], float g[3]) {
+    if (n < 46 || (r[0] != 0x42 && r[0] != 0x45 && r[0] != 0x47)) return 0;
+#define S16(o) ((float)(Sint16)(r[o] | r[(o) + 1] << 8))
+    const float as = 2.0f * SDL_STANDARD_GRAVITY / 32768.0f, gs = 2000.0f * (SDL_PI_F / 180.0f) / 32768.0f;
+    a[0] = S16(34) * as; a[1] = S16(38) * as; a[2] = -S16(36) * as;
+    g[0] = S16(40) * gs; g[1] = S16(44) * gs; g[2] = -S16(42) * gs;
+#undef S16
+    return 1;
+}
+/* Raw accel + gyro on, as SDL's SetSensorsEnabled does: feature report id 1, ID_SET_SETTINGS_VALUES, SETTING_IMU_MODE = 0x18. */
+static int sc_imu_on(SDL_hid_device *h) {
+    Uint8 b[64] = {1, 0x87, 3, 48, 0x18, 0};
+    return SDL_hid_send_feature_report(h, b, sizeof b) == (int)sizeof b;
+}
+/* The puck has one HID interface per controller slot, and the controller has others besides its state one: take the
+ * first interface that streams state reports and no other pad reads yet. */
+static void sc_side_open(Dev *d) {
+    static const Uint16 pids[] = {0x1304, 0x1305, 0x1302, 0x1303};
+    int seen = 0, opened = 0, last_id = -1, last_n = 0;
+    for (int p = 0; p < 4 && !d->side_hid; p++) {
+        SDL_hid_device_info *list = SDL_hid_enumerate(0x28de, pids[p]);
+        for (SDL_hid_device_info *i = list; i && !d->side_hid; i = i->next) {
+            Uint8 r[64];
+            float a[3], g[3];
+            seen++;
+            if (side_used(2, i->path)) continue;
+            SDL_hid_device *h = SDL_hid_open_path(i->path);
+            if (!h) continue;
+            opened++;
+            for (int k = 0, n; k < 8 && !d->side_hid && (n = SDL_hid_read_timeout(h, r, sizeof r, 25)) > 0; k++) {   /* battery and wireless status reports come in between */
+                last_id = r[0]; last_n = n;
+                if (!sc_report_imu(r, n, a, g)) continue;
+                SDL_hid_set_nonblocking(h, 1);
+                d->side_hid = h;
+                snprintf(d->side_path, sizeof d->side_path, "%s", i->path);
+                say("nn::pad: \"%s\": Steam only passes its virtual pad: reading the Steam Controller's motion sensors directly (%04x interface %d, report 0x%02x, %d bytes)\n",
+                    d->name, pids[p], i->interface_number, r[0], n);
+            }
+            if (!d->side_hid) SDL_hid_close(h);
+        }
+        SDL_hid_free_enumeration(list);
+    }
+    if (d->side_hid) { d->side = 2; return; }
+    say("nn::pad: \"%s\" (%04x:%04x): no motion sensors from Steam and no Steam Controller state reports over HID (%d interfaces, %d opened, last report 0x%02x, %d bytes)\n",
+        d->name, dev_vid(d), dev_pid(d), seen, opened, last_id & 0xff, last_n);
+}
 static int guid_pinned(const char *guid) {
     for (int p = 0; p < 8; p++) if (g_cfg.pguid[p][0] && !_stricmp(g_cfg.pguid[p], guid)) return 1;
     return 0;
@@ -743,7 +804,7 @@ static void dev_add(SDL_JoystickID id) {
     } else if (is_steam_deck_pad(d)) {
         for (int i = 0; i < MAXDEV; i++) if (&g_dev[i] != d && g_dev[i].used && !g_dev[i].ignored && is_steam_virtual_pad(&g_dev[i]) && !guid_pinned(g_dev[i].guid)) {
             say("nn::pad: replacing \"%s\" (slot %d) with physical Steam Deck \"%s\"\n", g_dev[i].name, g_dev[i].slot + 1, d->name);
-            deck_side_close(&g_dev[i]);
+            side_close(&g_dev[i]);
             if (g_dev[i].gp) SDL_CloseGamepad(g_dev[i].gp); else if (g_dev[i].js) SDL_CloseJoystick(g_dev[i].js);
             g_dev[i].gp = NULL; g_dev[i].js = NULL; g_dev[i].slot = -1; g_dev[i].ignored = 1;
         }
@@ -754,14 +815,15 @@ static void dev_add(SDL_JoystickID id) {
     if (d->gp) enable_sensors(d, 0);                       /* #74: enable IMU after player-LED setup and stamp added_ms once blocking BT open/subcommands finish */
     /* #108: SDL reports a Steam virtual pad with the VID/PID of the controller behind it (SDL_GetJoystickVendor reads
      * Steam's virtual gamepad info), so the Deck's own controls arrive as 0x28de:0x1205 but without sensors. */
-    if (d->gp && !d->has_gyro && !g_deck_hid && (is_steam_deck_pad(d) || is_steam_virtual_pad(d))) deck_side_open(d);
+    if (d->gp && !d->has_gyro && is_steam_controller_pad(d)) sc_side_open(d);                   /* #160 */
+    else if (d->gp && !d->has_gyro && !side_used(1, NULL) && (is_steam_deck_pad(d) || is_steam_virtual_pad(d))) deck_side_open(d);
     d->added_ms = GetTickCount64();
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
         d->has_gyro ? ", gyro" : "", d->guid, d->slot >= 0 ? "player " : "no free slot\n");
     if (d->slot >= 0) say("%d\n", d->slot + 1);
 }
 static void dev_remove(Dev *d) {
-    deck_side_close(d);
+    side_close(d);
     if (d->used && !d->ignored) {
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) { SDL_RumbleJoystick(d->js, 0, 0, 0); SDL_CloseJoystick(d->js); }
         say("nn::pad: disconnected \"%s\" (player %d)\n", d->name, d->slot + 1);
@@ -804,11 +866,22 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
     }
     dev_rumble_send(d, rl, rh, now);
 }
+static void slot_moved(Dev *d, ULONGLONG now) {                               /* lock held: d->slot was just changed */
+    if (d->rl || d->rh) dev_rumble_send(d, 0, 0, now);
+    d->rpend = 0;
+    remember(d->guid, d->slot); apply_player_index(d);
+    if (is_switch_pad(d->gtype)) {
+        d->motion_live = 0; d->sensor_stalled = 1; d->sensor_retries = 0;
+        d->sensor_retry_ms = 0; d->sensor_rx_ms = 0; d->sensor_live_ms = 0;
+        d->added_ms = GetTickCount64();
+    }
+}
 #define IMU_STARTUP_MS    500                     /* wait after connect / handover before first sensor retry */
 #define IMU_STALE_MS      1000                    /* #108: Switch 0x30 streams IMU at ~200 Hz; 1 s silent means Steam/BT switched to 0x3F or EnableIMU(0) */
 #define IMU_RETRY_MS      1000                    /* interval between recovery retries while stalled */
 #define IMU_STABLE_MS     5000                    /* continuous live IMU required to reset retry budget */
 #define IMU_MAX_RETRIES   12
+#define SIDE_STALE_MS     250                     /* #160: no Steam Controller HID report for this long = asleep or out of range */
 /* #162: SDL 3.4's Switch 2 driver sends the pad's USB setup (IMU and rumble feature bits) once, at connect, and ignores the
  * replies. On some replugs the pad skips that part: buttons only, the IMU never streams, SDL logs nothing, and SDL sends
  * the sensor setting again only once the IMU streams, so the retries above can't help. Switching SDL's Switch 2 driver off
@@ -946,34 +1019,45 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         }
     }
     SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
-    for (int i = 0; i < MAXDEV && g_deck_hid; i++) {      /* #108: the Deck's sensors for Steam's virtual pad */
+    for (int i = 0; i < MAXDEV; i++) {                    /* #108, #160: the real controller's sensors for Steam's virtual pad */
         Dev *d = &g_dev[i];
         Uint8 r[64];
         int n, got = 0;
         if (!d->used || !d->side) continue;
-        while ((n = SDL_hid_read(g_deck_hid, r, sizeof r)) > 0)
-            if (n == 64 && deck_report_imu(r, d->side_a, d->side_g)) { got = 1; memcpy(d->last_accel, d->side_a, sizeof d->last_accel); gyro_cal_sample(d, d->side_g, now); }
-        if (n < 0) { say("nn::pad: \"%s\": the Steam Deck's sensor reports stopped: %s\n", d->name, SDL_GetError()); deck_side_close(d); break; }
-        if (!got) break;
-        float a2 = d->side_a[0] * d->side_a[0] + d->side_a[1] * d->side_a[1] + d->side_a[2] * d->side_a[2];
-        if (imu_accel_live(d->side_a)) d->motion_live = 1;
-        else if (a2 < 0.01f && now - g_deck_imu_try >= 1000) {       /* Steam has the raw IMU switched off: ask for it, at most once a second */
-            g_deck_imu_try = now;
-            d->motion_live = 0;
-            deck_imu_on();
+        while ((n = SDL_hid_read(d->side_hid, r, sizeof r)) > 0)
+            if (d->side == 1 ? n == 64 && deck_report_imu(r, d->side_a, d->side_g) : sc_report_imu(r, n, d->side_a, d->side_g)) { got = 1; memcpy(d->last_accel, d->side_a, sizeof d->last_accel); gyro_cal_sample(d, d->side_g, now); }
+        if (n < 0) { say("nn::pad: \"%s\": the controller's sensor reports stopped: %s\n", d->name, SDL_GetError()); side_close(d); continue; }
+        if (!got) {                                       /* a Steam Controller that went to sleep sends nothing: its last gyro reading must not keep turning the aim */
+            if (d->side == 2 && d->motion_live && now - d->side_rx_ms >= SIDE_STALE_MS) { d->motion_live = 0; memset(d->side_a, 0, sizeof d->side_a); memset(d->side_g, 0, sizeof d->side_g); }
+            continue;
         }
-        break;
+        d->side_rx_ms = now;
+        float a2 = d->side_a[0] * d->side_a[0] + d->side_a[1] * d->side_a[1] + d->side_a[2] * d->side_a[2];
+        if (imu_accel_live(d->side_a)) {
+            if (!d->motion_live && d->side == 2) say("nn::pad: \"%s\": Steam Controller motion sensors live (|a|=%.2f m/s^2)\n", d->name, sqrtf(a2));
+            d->motion_live = 1;
+        } else if (a2 < 0.01f && now - d->side_imu_try >= 1000) {    /* Steam has the raw IMU switched off: ask for it, at most once a second */
+            d->side_imu_try = now;
+            d->motion_live = 0;
+            if (d->side == 1) deck_imu_on();
+            else {
+                int ok = sc_imu_on(d->side_hid);
+                if (d->side_imu_n++ < 3) say("nn::pad: \"%s\": Steam Controller IMU is off (accel reads 0), asked for raw accel + gyro: %s\n", d->name, ok ? "sent" : SDL_GetError());
+            }
+        }
     }
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
     if (!g_sw2_off_ms && (scan_hotplug || sw2_back || !any_dev || now - g_last_scan_ms >= 250)) {     /* #162: not while SDL's Switch 2 driver is off */
-        int n = 0;
+        int n = 0, sw2_pick = 0;
+        char sw2_guid[40] = "";
         g_last_scan_ms = now;
         SDL_JoystickID *ids = SDL_GetJoysticks(&n);
         for (int i = 0; i < MAXDEV; i++) {
             int alive = 0;
             if (!g_dev[i].used) continue;
             for (int k = 0; k < n && ids; k++) if (ids[k] == g_dev[i].id) alive = 1;
+            if (!alive && sw2_back && g_dev[i].pick) { sw2_pick = g_dev[i].pick; memcpy(sw2_guid, g_dev[i].guid, sizeof sw2_guid); }
             if (!alive) dev_remove(&g_dev[i]);
         }
         for (int k = 0; k < n && ids; k++) {
@@ -986,10 +1070,20 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
             if (!have) dev_add(ids[k]);
         }
         SDL_free(ids);
+        /* #160 + #162: the Switch 2 re-init swap keeps the pad's place in the controller applet's L + R order too (one such pad only) */
+        if (sw2_pick) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].pick && !strcmp(g_dev[i].guid, sw2_guid)) { g_dev[i].pick = sw2_pick; g_dev[i].pick_lr = 1; break; }
         for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].slot < 0) {      /* a slot may have been freed */
             g_dev[i].slot = assign_slot(&g_dev[i]);
             if (g_dev[i].slot >= 0) { remember(g_dev[i].guid, g_dev[i].slot); apply_player_index(&g_dev[i]); say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1); }
         }
+    }
+    /* #160: the controller applet is open (nnpad_pick): a pad joins when its L and R go down together, in that order */
+    if (g_pick) for (int i = 0; i < MAXDEV; i++) {
+        Dev *d = &g_dev[i];
+        if (!d->used || d->ignored) continue;
+        int lr = (dev_buttons(d) >> 6 & 3) == 3;
+        if (lr && !d->pick_lr && !d->pick) { d->pick = g_pick++; say("nn::pad: \"%s\" pressed L + R: joins as number %d\n", d->name, d->pick); }
+        d->pick_lr = lr;
     }
     /* #38: player 1's pad is gone (battery dead, switched off) while another pad is still connected as a later player: the
      * first of those to newly press a button becomes player 1, as on the console, instead of player 1 waiting for a NEW device.
@@ -1013,15 +1107,8 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
                 d->handover_btn = btn;
                 if (!newly) continue;
                 say("nn::pad: player 1 has no pad; \"%s\" pressed a button: player %d -> player 1\n", d->name, d->slot + 1);
-                if (d->rl || d->rh) dev_rumble_send(d, 0, 0, now);
-                d->rpend = 0;
-                d->slot = 0; remember(d->guid, 0); apply_player_index(d);
-                if (is_switch_pad(d->gtype)) {
-                    d->motion_live = 0; d->sensor_stalled = 1; d->sensor_retries = 0;
-                    d->sensor_retry_ms = 0; d->sensor_rx_ms = 0; d->sensor_live_ms = 0;
-                    d->added_ms = GetTickCount64();
-                    rx_id[i] = 0;
-                }
+                d->slot = 0; slot_moved(d, now);
+                if (is_switch_pad(d->gtype)) rx_id[i] = 0;
                 g_p1_empty = 0;
                 break;
             }
@@ -1339,6 +1426,42 @@ void nnpad_disconnect(int player) {
     lock();
     if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; d->rpend = 0; }
     unlock();
+}
+/* #160: the controller applet's choice of players, as on the console: mode 1 opens it, 2 only asks, 0 closes it and gives
+ * the pads that pressed L + R players 1.. in that order (the others follow in the free slots), -1 closes it and changes
+ * nothing. Returns how many have joined; names[k] = the k-th of them (may be NULL). A choice made here wins over [players]
+ * until controllers.ini is next read. */
+int nnpad_pick(int mode, char names[8][64]) {
+    int n = 0;
+    if (!g_sdl_ok) return 0;
+    nnpad_poll(0);
+    lock();
+    if (mode == 1) { g_pick = 1; for (int i = 0; i < MAXDEV; i++) { g_dev[i].pick = 0; g_dev[i].pick_lr = 1; } }      /* L + R held already: released first */
+    for (int k = 1; k < g_pick && n < 8; k++) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].pick == k) {
+        if (names) snprintf(names[n], 64, "%s", g_dev[i].name);
+        n++;
+    }
+    if (mode <= 0) {
+        if (!mode && n) {
+            int old[MAXDEV];
+            ULONGLONG now = GetTickCount64();
+            for (int i = 0; i < MAXDEV; i++) { old[i] = g_dev[i].slot; if (g_dev[i].used && !g_dev[i].ignored) g_dev[i].slot = -1; }
+            for (int k = 1; k < g_pick; k++) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].pick == k)
+                for (int p = 0; p < 8 && g_dev[i].slot < 0; p++) if (!slot_taken(p) && !g_cfg.pnone[p] && (p != g_kb_slot || g_kb_shared)) g_dev[i].slot = p;
+            for (int i = 0; i < MAXDEV; i++) {
+                Dev *d = &g_dev[i];
+                if (!d->used || d->ignored) continue;
+                if (d->slot < 0) d->slot = assign_slot(d);
+                if (d->slot == old[i]) continue;
+                d->dropped = 0;
+                if (d->slot >= 0) slot_moved(d, now);
+                say("nn::pad: controller applet: \"%s\" player %d -> player %d\n", d->name, old[i] + 1, d->slot + 1);
+            }
+        }
+        g_pick = 0;
+    }
+    unlock();
+    return n;
 }
 void nnpad_rumble(int player, float low, float high) {
     Dev *d;
@@ -2183,6 +2306,18 @@ int nnpad_selftest(const NnHidHooks *h) {
                 r[2] = 0x04;
                 check(ok && !deck_report_imu(r, a, g), "Steam Deck HID state report converts to SDL's accel/gyro units and axes; other report types are refused");
             }
+            {   /* #160: Steam Controller state reports (both layouts) give the same units and axes; short and other reports are refused */
+                Uint8 r[64] = {0x42};
+                float a[3], g[3];
+                r[34] = 0x00; r[35] = 0x40;                /* sAccelX =  16384 = 1 G */
+                r[38] = 0x00; r[39] = 0xc0;                /* sAccelZ = -16384 */
+                r[42] = 0x00; r[43] = 0x40;                /* sGyroY  =  16384 = 1000 deg/s */
+                int ok = sc_report_imu(r, 46, a, g) && fabsf(a[0] - 9.80665f) < 0.01f && fabsf(a[1] + 9.80665f) < 0.01f && a[2] == 0 &&
+                         g[0] == 0 && g[1] == 0 && fabsf(g[2] + 17.4533f) < 0.01f && !sc_report_imu(r, 45, a, g);
+                r[0] = 0x47; ok = ok && sc_report_imu(r, 64, a, g);
+                r[0] = 0x43;
+                check(ok && !sc_report_imu(r, 64, a, g), "Steam Controller HID state report converts to SDL's accel/gyro units and axes; battery and short reports are refused");
+            }
             /* #108: stationary resting gyro bias calibration (e.g. Steam Deck raw MEMS gyro with Steam closed):
              * constant resting offset (< GYRO_CAL_MAX_RAD) over GYRO_CAL_WINDOW_MS is learned and cancelled to ~0 while
              * real rotation on top is preserved and intentional fast rotation never corrupts the learned bias. */
@@ -2384,6 +2519,25 @@ int nnpad_selftest(const NnHidHooks *h) {
             SDL_GUIDToString(SDL_GetJoystickGUIDForID(id[0]), ga, sizeof ga); SDL_GUIDToString(SDL_GetJoystickGUIDForID(id[1]), gb, sizeof gb);
             ok = a && b && !_stricmp(a->guid, ga) && !_stricmp(b->guid, gb); } unlock();
         check(ok, "and back: pad 1 presses A while player 1 is empty -> player 1; pad 2 returns as player 2");
+        /* #160: the controller applet: the pads that press L + R become players 1.. in that order */
+        for (int k = 1; k >= 0; k--) {                       /* pad 2 first, then pad 1 again for the tests below */
+            char names[8][64];
+            int cancel = k, n0, n1;
+            do {
+                nnpad_pick(1, NULL);
+                SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true); settle();
+                n0 = nnpad_pick(2, NULL);
+                SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true); settle();
+                n1 = nnpad_pick(cancel ? -1 : 0, names);
+                vj_clear(js[k], SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
+                if (cancel) check(n0 == 0 && n1 == 1 && g_vj[1].pidx == 1, "controller applet: L alone does not join, L + R does; backing out leaves pad 2 as player 2");
+            } while (cancel--);
+            SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_EAST, true); settle();
+            h->state(0, &btn, st, &attr); ok = btn & 1; h->state(1, &btn, st, &attr); ok = ok && !(btn & 1) && h->style(1) == 1 && h->style(7) == 1;
+            SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_EAST, false); settle();
+            check(ok && n1 == 1 && g_vj[k].pidx == 0 && g_vj[!k].pidx == 1, k ? "controller applet: pad 2 pressed L + R -> player 1, pad 1 moves to player 2, the others keep their slots"
+                                                                              : "controller applet: pad 1 pressed L + R -> player 1 again");
+        }
     }
 
     /* ---- remap from the ini, layout labels, hot reload */
