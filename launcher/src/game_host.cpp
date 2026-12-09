@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 #ifndef _WIN32
@@ -23,6 +24,19 @@ namespace {
 std::string program_dir(int program) { return program ? "/program" + std::to_string(program) : ""; }
 std::string main_elf(const Paths& paths, int program = 0) { return paths.data + "/targets" + program_dir(program) + "/exefs/main.elf"; }
 std::string program_build(const Paths& paths, int program) { return paths.build + program_dir(program); }
+std::string game_log(const Paths& paths) { return paths.run + "/hotel-luigi-runtime.log"; }
+
+// the last runs' logs stay beside the new one: hotel-luigi-runtime.1.log is the run before, up to .4
+void keep_old_logs(const std::string& log)
+{
+	namespace fs = std::filesystem;
+	const std::string stem = log.substr(0, log.size() - 4);
+	std::error_code ec;
+	fs::remove(stem + ".4.log", ec);
+	for (int i = 3; i >= 1; i--)
+		fs::rename(stem + "." + std::to_string(i) + ".log", stem + "." + std::to_string(i + 1) + ".log", ec);
+	fs::rename(log, stem + ".1.log", ec);
+}
 
 // the save folder, where the runtime leaves the switch file (runtime/b3_imports.c switch_path; ..\userdata from build/run)
 std::string switch_file(const Paths& paths)
@@ -46,10 +60,11 @@ std::vector<std::string> g_env;
 std::vector<char*> g_envp;
 
 // The game's output goes to build/run/hotel-luigi-runtime.log, as on Windows: a launcher started from a desktop entry has no
-// terminal, and the log is what a bug report needs
+// terminal, and the log is what a bug report needs (the run before is in hotel-luigi-runtime.1.log)
 void log_to_file(const Paths& paths)
 {
-	std::string log = paths.run + "/hotel-luigi-runtime.log";
+	std::string log = game_log(paths);
+	keep_old_logs(log);
 	std::fprintf(stderr, "launcher: the game's output goes to %s\n", log.c_str());
 	std::fflush(nullptr);
 	int fd = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
@@ -175,7 +190,8 @@ int run_child(const Paths& paths, SDL_Window* window, int program)
 	// its output goes to build/run/hotel-luigi-runtime.log: this program has no console to show it in
 	ChildProcess game;
 	int code = -1;
-	if (game.start({program_build(paths, program) + "/" + GAME_EXE, main_elf(paths, program)}, paths.run, paths.run + "/hotel-luigi-runtime.log"))
+	keep_old_logs(game_log(paths));
+	if (game.start({program_build(paths, program) + "/" + GAME_EXE, main_elf(paths, program)}, paths.run, game_log(paths)))
 		while (!game.wait(&code, 50))
 			SDL_PumpEvents();
 	SDL_ShowWindow(window);

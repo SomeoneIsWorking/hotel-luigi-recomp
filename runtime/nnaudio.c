@@ -30,6 +30,7 @@
  *              HL_AUDIO_LEAD=<n>      the most buffers the host lead may grow to (default 16, 0 = never; see g_lead)
  *              HL_AUDIO_TONE=1        add a quiet 440 Hz test tone to the first second (checks the host path)
  *              HL_OPUS_DLL=<file>     libopus DLL for the Opus decoder (default libopus-0.dll, then MSYS2's)
+ * graphics.ini volume = 0 .. 200 scales every sample (convert), while the game runs; HL_VOLUME is the test copy's own mute.
  *
  * HardwareOpusDecoder: the game only imports the constructor; everything else goes through the object's
  * virtual table: +0x00 destructor, +0x10 GetWorkBufferSize(sampleRate, channels),
@@ -160,9 +161,10 @@ static void wav_header(void) {
 
 static int16_t sat16(int v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
-/* Copies a guest buffer to the host's (same channels, the device volume applied); returns the number of frames and the peak amplitude. */
+/* Copies a guest buffer to the host's (same channels, the device volume and graphics.ini's volume applied); returns the number of frames and the peak amplitude. */
 static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak_out) {
     unsigned ch = (unsigned)g_channels, frames = (unsigned)(bytes / (2u * ch)), n = frames * ch, peak = 0;
+    float vol = g_volume * gfx_options()->volume;      /* the device's volume and graphics.ini's volume (live) */
     size_t need = (size_t)n * 2;
     if (need > s->capacity || !s->pcm) {
         free(s->pcm);
@@ -171,7 +173,7 @@ static unsigned convert(Slot *s, const int16_t *in, size_t bytes, unsigned *peak
     }
     int16_t *out = s->pcm;
     for (unsigned i = 0; i < n; i++) {
-        out[i] = sat16((int)((float)in[i] * g_volume));
+        out[i] = sat16((int)((float)in[i] * vol));
         unsigned a = (unsigned)abs(out[i]);
         if (a > peak) peak = a;
         if (a > g_ch_peak[i % ch]) g_ch_peak[i % ch] = a;

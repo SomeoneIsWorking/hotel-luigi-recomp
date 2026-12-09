@@ -718,7 +718,12 @@ static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
  * nnhid_menu_read is player 1 for the menu while the game is held (it polls nothing then): the test scripts, the keyboard
  * player's keys and the first controller, without the side effects of a game poll (input sequence, recording, statistics). */
 int pcmenu_gate(uint32_t id, uint64_t buttons);
-static void pad_gate(uint64_t out, uint32_t id) { if (pcmenu_gate(id, rd64(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18); }
+static void pad_gate(uint64_t out, uint32_t id) {
+    uint64_t b = rd64(out + 8);
+    NnPadState ps;      /* physical Plus + Minus always opens it, wherever Button bindings moved Pause and Virtual Boo (nnpad_get is before rb_remap_buttons) */
+    if (id == 0 && sdl_on() && devices_live() && nnpad_get(0, &ps) && (ps.buttons & 0xc00) == 0xc00) b |= 0xc00;
+    if (pcmenu_gate(id, b)) memset((void *)(uintptr_t)(out + 8), 0, 0x18);
+}
 uint32_t nnhid_menu_pad(void) {                                /* the pad's buttons alone, as they are: what a rebinding takes */
     NnPadState ps;
     return sdl_on() && devices_live() && nnpad_get(0, &ps) ? (uint32_t)ps.buttons & 0xffff : 0;
@@ -734,6 +739,21 @@ void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly) {
     *buttons = b; *lx = x; *ly = y;
 }
 int nnhid_menu_key(int vk) { return key(vk); }
+int nnhid_menu_any_vk(void) {                                  /* the first key or mouse button down that can be bound (not F1 or Esc: the panel's; not F6, F7, the numpad, PgUp / PgDn: pcmenu_gate's ray tracing keys) */
+    static const int list[] = {
+        VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+        'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z',
+        '0','1','2','3','4','5','6','7','8','9',
+        VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU,
+        VK_SPACE, VK_TAB, VK_RETURN, VK_BACK,
+        VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN,
+        0x23, 0x24, 0x2D, 0x2E,                               /* End, Home, Ins, Del */
+        0x71, 0x72, 0x73, 0x74, 0x77, 0x78, 0x79, 0x7A, 0x7B, /* F2..F5, F8..F12 */
+        0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0, 0xDB, 0xDC, 0xDD, 0xDE
+    };
+    for (size_t i = 0; i < sizeof list / sizeof list[0]; i++) if (key(list[i])) return list[i];      /* (key: the test aids' keys too) */
+    return 0;
+}
 static void hid_GetNpadState_FullKey(Ctx *c) {
     fill_pad(A0, rd32(A1), 1); pad_gate(A0, rd32(A1));
     {   /* HL_HIDLOG: each change of the buttons the game is handed, per player (the first 400) */

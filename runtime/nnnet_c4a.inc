@@ -276,7 +276,10 @@ static uint32_t so_addr_out(uint64_t p, uint32_t cap, const struct sockaddr_in *
     return 16;
 }
 
-static void socket_InitializeConfig(Ctx *c) {             /* [Recomps#1] finding 133: Initialize(const Config &), the overload B2's online library uses */
+/* Initialize(const Config &) ([Recomps#1] finding 133, B2's online library) and Initialize(pool, size, allocatorPoolSize,
+ * concurrency) (Luigi's Mansion 3): the pool is the SDK's, the host sockets need none. LM3's overload answered 0 without
+ * this flag before, so Pia's first Socket in ScareScraper's local play stopped as "called before Initialize" (#150). */
+static void socket_InitializeConfig(Ctx *c) {
     if (g_so_init) guest_trap("nn::socket::Initialize(Config): [sdk] abort (already initialised)", c->x[30] - 4);
     if (!g_so_wsa) { WSADATA d; if (WSAStartup(MAKEWORD(2, 2), &d) == 0) g_so_wsa = 1; }
     g_so_init = 1;
@@ -619,6 +622,7 @@ static void ldn_Connect(Ctx *c) { RET(g_ldn_state == LDN_ST_OPEN ? LDN_CONNECTIO
 static void ldn_SetStationAcceptPolicy(Ctx *c) { ldn_lock(); M8(g_ldn_info + 0x62) = (uint8_t)A0; LeaveCriticalSection(&g_ldn_cs); RET(0); }   /* read back by Pia (f_7100e87da0) */
 static void ldn_ret0(Ctx *c) { RET(0); }                  /* Reject: no station ever joins */
 static void ldn_GetDisconnectReason(Ctx *c) { RET(0); }   /* None */
+static void ldn_MakeBroadcastAddress(Ctx *c) { RET((uint32_t)A0 | ~(uint32_t)A1); }   /* (Ipv4Address, SubnetMask): host order */
 /* HL_IMPORT_SELFTEST (boot.c): host a network alone, find nobody as a station, come back down */
 int nnnet_ldn_selftest(void) {
     Ctx c; static uint8_t ev[0x40], net[0x20], sec[0x44], user[0x30], info[0x480]; uint32_t ip = 0, mask = 0; int32_t n = -1;
@@ -639,6 +643,7 @@ int nnnet_ldn_selftest(void) {
     ldn_CloseAccessPoint(&c); ldn_OpenStation(&c);
     c.x[0] = P(info); c.x[1] = P(&n); c.x[2] = 1; ldn_Scan(&c); ok &= (uint32_t)c.x[0] == 0 && n == 0;
     ldn_Connect(&c); ok &= (uint32_t)c.x[0] == LDN_CONNECTION_FAILED;
+    c.x[0] = LDN_ADDRESS; c.x[1] = LDN_MASK; ldn_MakeBroadcastAddress(&c); ok &= (uint32_t)c.x[0] == 0x7fffffffu;
     ldn_Finalize(&c); ldn_GetState(&c); ok &= c.x[0] == LDN_NONE;
     #undef P
     printf("  ldn: wireless on, nobody nearby: host alone, scan finds nobody, back to None: %s\n", ok ? "ok" : "FAILED");
@@ -656,7 +661,8 @@ static void c4a_register(void) {
     static const ImportDef defs[] = {
         {"_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE", nifm_GetCurrentProxySetting},
         {"_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", nifm_HandleNetworkRequestErrorResult},
-         {SOK("10InitializeERKNS0_6ConfigE"), socket_InitializeConfig}, {SOK("8FinalizeEv"), socket_Finalize},
+         {SOK("10InitializeERKNS0_6ConfigE"), socket_InitializeConfig}, {SOK("10InitializeEPvmmi"), socket_InitializeConfig},
+         {SOK("8FinalizeEv"), socket_Finalize},
          {SOK("6SocketENS0_6FamilyENS0_4TypeENS0_8ProtocolE"), socket_Socket}, {"nnsocketSocket", socket_Socket},
         {SOK("5CloseEi"), socket_Close}, {"nnsocketClose", socket_Close},
          {SOK("4BindEiPKNS0_8SockAddrEj"), socket_BindSockAddr}, {"nnsocketBind", socket_Bind},
@@ -684,6 +690,7 @@ static void c4a_register(void) {
         {LDN("14ConnectPrivateERKNS0_13NetworkConfigERKNS0_14SecurityConfigERKNS0_17SecurityParameterERKNS0_10UserConfigEiNS0_13ConnectOptionE"), ldn_Connect},
         {LDN("22SetStationAcceptPolicyENS0_12AcceptPolicyE"), ldn_SetStationAcceptPolicy}, {LDN("6RejectENS0_11Ipv4AddressE"), ldn_ret0},
         {LDN("19GetDisconnectReasonEv"), ldn_GetDisconnectReason},
+        {LDN("20MakeBroadcastAddressENS0_11Ipv4AddressENS0_10SubnetMaskE"), ldn_MakeBroadcastAddress},
 #undef LDN
     };
     int n = (int)(sizeof defs / sizeof defs[0]);

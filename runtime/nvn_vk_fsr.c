@@ -240,10 +240,11 @@ static struct {
     Tex *col, *post_tex; VTex *col_vt, *post_vt; LONG64 post_frame, up_frame, missed;             /* col / col_vt: the scene colour of the last run; post_tex / post_vt: post-TAA HDR target (LM3 461080) read by DOF & Tonemap; up_frame: FI_OUT filled from it without FSR (fsr_up_view) */
     FsrConst k; uint32_t res_index; int fresh;    /* fresh: resources just made: clear them, reset */
     double prev_vp[16]; float prev_fwd[3], prev_pos[3]; int have_prev;
+    double clip_to_prev[16], proj[16];             /* this frame's M (previous VP x inverse(VP)) and projection, both without jitter, row major for column vectors: frame generation's camera (nvn_vk_fg.c) */
     LONG64 frame, ran, depth_frame, cam_frame; LONG64 t_last;
     Tex *depth; float c3[64]; int cam_jit;           /* cam_jit: the c3 kept this frame carries our jitter ([1][2] != 0: Halton(k, 3) - 0.5 never is) */
     VkImageView col_view, depth_view; VkImageLayout col_layout, depth_layout;
-    LONG64 runs, resets;
+    LONG64 runs, resets, why[3];                   /* why: the resets by cause, for the log (fsr_run) */
     int ow, oh, luw, luh; float oscale;            /* [issue 245] ow, oh: the output's size held over the game's resolution levels, of the picture's scale oscale; luw, luh: the output's size of the level of the last run (what the output's was before: the tonemap target's) */
 } F;
 
@@ -252,11 +253,12 @@ static int fsr_want(void) { rs_scale(); return g_rs_mode >= 1 && F.ok >= 0; }   
 static const char *fsr_unable(void);
 static int dlss_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void dlss_present(void); static void dlss_shutdown(void);      /* nvn_vk_dlss.c (issue 190) */
 static int fsr4_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void fsr4_present(void); static void fsr4_shutdown(void);      /* nvn_vk_fsr4.c */
+static int xess_run(VTex *vc, VTex *vd, int w, int h, int uw, int uh, int reset); static void xess_present(void); static void xess_shutdown(void);      /* nvn_vk_xess.c */
 static void rt_present(void); static void rt_shutdown(void);      /* nvn_vk_rt.c (HL_RAY_TRACING=1) */
 static void fg_scene(VTex *vd, int w, int h, int reset); static void fg_shutdown(void);      /* nvn_vk_fg.c (issue 119) */
 static float fsr_ratio(int mode) {
     static const float k[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
-    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [hotelluigi] issue 190: dlaa .. dlss_ultra_performance (6 .. 10) and fsr4 .. fsr4_ultra_performance (11 .. 15) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
+    if (mode > 5) mode = (mode - 1) % 5 + 1;        /* [hotelluigi] issue 190: dlaa .. dlss_ultra_performance (6 .. 10) fsr4 .. fsr4_ultra_performance (11 .. 15) and xess .. xess_ultra_performance (16 .. 20) draw at the scale of the FSR 3.1 mode of the same rank, which runs in their place where they cannot */
     if (mode < 2 || mode > 5 || F.ok < 0) return 1.0f;      /* (FSR failing after this was latched: fsr_run applies the scales again) */
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
     return k[mode];
@@ -269,8 +271,29 @@ static VkImageView fsr_view(VTex *vt, int lvl0, int nlvl) {
     VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = vt->fmt;
     ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.baseMipLevel = (uint32_t)lvl0; ci.subresourceRange.levelCount = (uint32_t)nlvl; ci.subresourceRange.layerCount = 1;
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    if (vt->storage & 4) {                         /* a mutable image whose own format has no storage (fsr_img bit 2): its views of that format are not storage views */
+        u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (vt->storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);
+        ci.pNext = &u;
+    }
     VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
     n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;      /* vt_destroy destroys it with the image */
+    return n->view;
+}
+/* the 8-bit UNORM format of the same bits as an sRGB one (0: f is not one of those) */
+static VkFormat fsr_unorm_of(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f == VK_FORMAT_A8B8G8R8_SRGB_PACK32 ? VK_FORMAT_A8B8G8R8_UNORM_PACK32 : 0;
+}
+/* a storage-capable UNORM view of an sRGB image made with fsr_img's bit 2 (the same bits, read and written as they are) */
+static VkImageView fsr_unorm_view(VTex *vt) {
+    VView *n = calloc(1, sizeof *n);
+    VkImageViewUsageCreateInfo u = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+    u.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    VkImageViewCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    ci.pNext = &u; ci.image = vt->img; ci.viewType = VK_IMAGE_VIEW_TYPE_2D; ci.format = fsr_unorm_of(vt->fmt);
+    ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; ci.subresourceRange.levelCount = 1; ci.subresourceRange.layerCount = 1;
+    VKC(vkCreateImageView(V.device, &ci, NULL, &n->view));
+    n->vtype = -2; n->next = vt->views; vt->views = n; R.views++;
     return n->view;
 }
 static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage) {
@@ -281,6 +304,10 @@ static void fsr_img(FImg *im, VkFormat f, int w, int h, int levels, int storage)
     ci.imageType = VK_IMAGE_TYPE_2D; ci.format = f; ci.extent.width = (uint32_t)w; ci.extent.height = (uint32_t)h; ci.extent.depth = 1; ci.mipLevels = (uint32_t)levels; ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT; ci.tiling = VK_IMAGE_TILING_OPTIMAL; ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | (storage & 1 ? VK_IMAGE_USAGE_STORAGE_BIT : 0) | (storage & 2 ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0);      /* (bit 0 alone decides storage: nvn_vk_fg.c asks for 2) */
+    if (storage & 4) {                             /* bit 2: an sRGB image that also has UNORM storage views (fsr_unorm_view: DLSS frame generation writes 8-bit pictures through them) */
+        ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+        ci.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
     VKC(vkCreateImage(V.device, &ci, NULL, &vt->img));
     vkGetImageMemoryRequirements(V.device, vt->img, &rq);
     vt->mem = vmem_alloc(rq, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
@@ -524,17 +551,24 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
         float dot = fl > 0 && pl > 0 ? (fwd[0] * F.prev_fwd[0] + fwd[1] * F.prev_fwd[1] + fwd[2] * F.prev_fwd[2]) / (fl * pl) : 1.0f;
         float dx = pos[0] - F.prev_pos[0], dy = pos[1] - F.prev_pos[1], dz = pos[2] - F.prev_pos[2];
         cut = dot < 0.9f || dx * dx + dy * dy + dz * dz > 25.0f;      /* shortcut: a camera cut is guessed (25 degrees or 5 units in a frame); a game signal would be exact */
+        if (cut && F.ran == F.frame - 1 && (F.why[2] < 8 || F.why[2] % 600 == 0))      /* [moonriver] issue 42: the log says what tripped it: a camera that moves like this in play resets all the time */
+            printf("nvn_vk_fsr: camera cut guessed at run %lld: turned %.1f degrees (limit 25.8), moved %.2f units (limit 5)\n", (long long)F.runs,
+                   (double)(acosf(dot > 1.0f ? 1.0f : dot < -1.0f ? -1.0f : dot) * 57.29578f), (double)sqrtf(dx * dx + dy * dy + dz * dz));
     }
     int reset = F.fresh || !F.have_prev || F.ran != F.frame - 1 || cut;
+    if (reset) F.why[F.fresh || !F.have_prev ? 0 : F.ran != F.frame - 1 ? 1 : 2]++;      /* [moonriver] issue 42: new images, a frame without a run before this one, a camera cut guessed */
     F.ran = F.frame;
     {   /* our motion vectors: M = previous VP x inverse(VP) (both without jitter), uploaded column major */
         float u[20];
         if (reset) { for (int i = 0; i < 16; i++) mm[i] = i % 5 == 0; }
         else { fsr_inv4(vp, inv); for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double s = 0; for (int k = 0; k < 4; k++) s += F.prev_vp[r * 4 + k] * inv[k * 4 + c]; mm[r * 4 + c] = s; } }
+        memcpy(F.clip_to_prev, mm, sizeof mm);
         for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) u[c * 4 + r] = (float)mm[r * 4 + c];
         u[16] = (float)w; u[17] = (float)h; u[18] = (float)jx; u[19] = (float)jy;
         F.cb_off[2] = fsr_ubo(u, sizeof u);
     }
+    for (int i = 0; i < 16; i++) F.proj[i] = m[16 + i];
+    F.proj[2] -= jx * F.proj[14]; F.proj[6] -= jy * F.proj[14];      /* the projection's [0][2], [1][2] without the jitter (as vp's rows above; [3][2] = -1) */
     memcpy(F.prev_vp, vp, sizeof vp); memcpy(F.prev_fwd, fwd, sizeof fwd); memcpy(F.prev_pos, pos, sizeof pos); F.have_prev = 1;
 
     {   /* AMD's constants (fsr3upscalerDispatch, setupDeviceDepthToViewSpaceDepthParams) */
@@ -592,7 +626,7 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     fsr_dispatch(P_MV, src_x, src_y);
     if (!reset) fsr_mv_dump(depth, vd, w, h);      /* motion vectors, step 3: the objects' own over the camera's (fsr_mv_pass) */
     fg_scene(vd, w, h, reset);                      /* [hotelluigi] issue 119: frame generation takes this frame's depth and vectors (nvn_vk_fg.c) */
-    if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : fsr4_run(vc, vd, w, h, uw, uh, reset))) {      /* [hotelluigi] issue 190: DLSS, or FSR 4, writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c) */
+    if (g_rs_mode < 6 || !(g_rs_mode < 11 ? dlss_run(vc, vd, w, h, uw, uh, reset) : g_rs_mode < 16 ? fsr4_run(vc, vd, w, h, uw, uh, reset) : xess_run(vc, vd, w, h, uw, uh, reset))) {      /* [hotelluigi] issue 190: DLSS, FSR 4 or XeSS writes FI_OUT from the same inputs (nvn_vk_dlss.c, nvn_vk_fsr4.c, nvn_vk_xess.c) */
     fsr_dispatch(P_PREP, src_x, src_y);
     fsr_dispatch(P_LUMA, spd_x, spd_y);
     fsr_dispatch(P_SCPYR, spd_x, spd_y);
@@ -646,7 +680,8 @@ static void fsr_run(Tex *col, Tex *depth, int fx) {
     if (F.runs++ == 0) printf("nvn_vk_fsr: first run at %dx%d to %dx%d (%d jitter phases) before a %s draw, jitter %.3f, %.3f px\n", w, h, uw, uh, game_fsr_phases,
                               (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? "TAA" : fx == FX_DOWN ? "bloom downsample" : "tonemap",
                               (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
-    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets, %lld tonemaps without FSR, jitter %.3f, %.3f px\n", (long long)F.runs, (long long)F.resets, (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
+    else if (F.runs % 1800 == 0) printf("nvn_vk_fsr: %lld runs, %lld history resets (%lld new images, %lld after a frame without a run, %lld camera cuts guessed), %lld tonemaps without FSR, jitter %.3f, %.3f px\n",
+                                      (long long)F.runs, (long long)F.resets, (long long)F.why[0], (long long)F.why[1], (long long)F.why[2], (long long)F.missed, (double)F.k.jitterOffset[0], (double)F.k.jitterOffset[1]);
 }
 
 /* ---- issue 118, step 2: the dither. The depth pre-pass of fading objects (near the camera, LOD cross-fades: ZMap_*, 492 stages)
@@ -1163,7 +1198,7 @@ static void fsr_mv_dump(Tex *depth, VTex *vd, int w, int h) {
 static void fsr_mv_streams(int from_cb, VStage *vs) { if (g_mvlog.on > 0 && !R.ncol && fsr_scene_depth()) { g_mvlog.cb_draws += from_cb != 0; g_mvlog.ssbo_draws += vs->ssbos != 0; } }
 /* nvn_vk_draw.c, at shutdown (the GPU is idle; the images went with the others) */
 static void fsr_shutdown(void) {
-    rt_shutdown(); fg_shutdown(); dlss_shutdown(); fsr4_shutdown();
+    rt_shutdown(); fg_shutdown(); dlss_shutdown(); fsr4_shutdown(); xess_shutdown();
     for (int i = 0; i < 2; i++) { free(g_mv.s[i].b); free(g_mv.s[i].d); }
     memset(&g_mv, 0, sizeof g_mv);
     if (g_mvj_thread) {                            /* the pipeline thread first: it uses the device */
@@ -1197,7 +1232,7 @@ static void fsr_present(void) {
                                        (long long)F.frame, g_mvlog.draws, g_mvlog.blocks, g_mvlog.paired, g_mvlog.moved, g_mvlog.unnamed, g_mvlog.gone, g_mvlog.cb_draws, g_mvlog.ssbo_draws, g_mvlog.replayed, g_mvd.pipes, g_mvd.pipe_ms, g_mvd.bad);
         g_mvlog.draws = g_mvlog.blocks = g_mvlog.paired = g_mvlog.unnamed = g_mvlog.gone = g_mvlog.moved = g_mvlog.cb_draws = g_mvlog.ssbo_draws = g_mvlog.replayed = 0;
     }
-    dlss_present(); fsr4_present(); rt_present();
+    dlss_present(); fsr4_present(); xess_present(); rt_present();
     mv_flip(&g_mv);
     F.frame++;
 }

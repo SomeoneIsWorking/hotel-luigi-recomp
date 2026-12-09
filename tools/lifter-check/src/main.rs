@@ -31,7 +31,7 @@ const CLREX: u32 = 0xd503305f;
 const NOP: u32 = 0xd503201f;
 
 /// (mask, value, name, what its statement must contain): test_ext.py's forms
-const FORMS: [(u32, u32, &str, &str); 8] = [
+const FORMS: [(u32, u32, &str, &str); 9] = [
     (0xBF20FC00, 0x0E20C000, "smull", "v_long3("),        // SMULL{2} <Vd>.<Ta>, <Vn>.<Tb>, <Vm>.<Tb> (U=0, opcode 1100)
     (0xBF20FC00, 0x0E20A000, "smlsl", "v_long3("),        // SMLSL{2} (opcode 1010)
     (0xBF3FFC00, 0x0E214800, "sqxtn", "v_qxtn("),         // SQXTN{2} (U=0)
@@ -40,6 +40,7 @@ const FORMS: [(u32, u32, &str, &str); 8] = [
     (0xBF80FC00, 0x0F002400, "srshr", "v_rshr("),         // SRSHR (vector), immh != 0
     (0xBFFF8000, 0x887F8000, "ldaxp", "c->ex_addr = a;"), // LDAXP <Rt>, <Rt2>, [<Xn>]
     (0xBFE08000, 0x88208000, "stlxp", "(stx"),            // STLXP <Ws>, <Rt>, <Rt2>, [<Xn>]
+    (0xBF3FFC00, 0x0E212800, "xtn", "v_xtn("),            // XTN{2}: XTN2 was lifted as XTN (Witch Time issue 294)
 ];
 
 /// test_b3.py's [witchtime] AdvSIMD helpers

@@ -882,6 +882,35 @@ static void slot_moved(Dev *d, ULONGLONG now) {                               /*
 #define IMU_STABLE_MS     5000                    /* continuous live IMU required to reset retry budget */
 #define IMU_MAX_RETRIES   12
 #define SIDE_STALE_MS     250                     /* #160: no Steam Controller HID report for this long = asleep or out of range */
+/* #162: SDL 3.4's Switch 2 driver sends the pad's USB setup (IMU and rumble feature bits) once, at connect, and ignores the
+ * replies. On some replugs the pad skips that part: buttons only, the IMU never streams, SDL logs nothing, and SDL sends
+ * the sensor setting again only once the IMU streams, so the retries above can't help. Switching SDL's Switch 2 driver off
+ * and on runs the whole setup again, as a replug does: the pad comes back as a new device. The hot-plug scan waits while
+ * the driver is off, so the old and the new device swap in one scan and keep the player. Only with one Switch 2 pad: the
+ * hint sets every one up again, and identical pads share a GUID, so their players could swap. */
+#define SW2_REINIT_AFTER  4                       /* failed sensor retries first (a slow start needed 2 in the reporter logs) */
+#define SW2_MAX_REINITS   3                       /* in a row without a steady IMU (a minute apart counts as new) */
+#define SW2_OFF_MS        100                     /* the driver stays off this long: SDL's device scan sees it and lets the pad go */
+static ULONGLONG g_sw2_off_ms, g_sw2_last_ms, g_sw2_back_ms;
+static int g_sw2_reinits;
+static int is_switch2_ids(int vid, int pid) { return vid == 0x057e && (pid == 0x2066 || pid == 0x2067 || pid == 0x2069); }
+static int is_switch2_pad(const Dev *d) { return is_switch2_ids(dev_vid(d), dev_pid(d)); }
+/* everything SDL's Switch 2 driver has: the pads with an IMU, the Joy-Con 2 pair (0x2068) and the GameCube pad (0x2073) */
+static int sw2_driver_ids(int vid, int pid) { return is_switch2_ids(vid, pid) || (vid == 0x057e && (pid == 0x2068 || pid == 0x2073)); }
+static int sw2_count(void) {        /* Switch 2 pads SDL's HIDAPI lists now ('h' at byte 14 marks its GUIDs) */
+    int n = 0, c = 0;
+    SDL_JoystickID *ids = SDL_GetJoysticks(&n);
+    for (int k = 0; k < n && ids; k++)
+        c += SDL_GetJoystickGUIDForID(ids[k]).data[14] == 'h' && is_switch2_ids(SDL_GetJoystickVendorForID(ids[k]), SDL_GetJoystickProductForID(ids[k]));
+    SDL_free(ids);
+    return c;
+}
+static int sw2_driver_off(void) {
+    if (!SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2, "0")) return 0;
+    g_sw2_off_ms = GetTickCount64();
+    if (!g_sw2_off_ms) g_sw2_off_ms = 1;
+    return 1;
+}
 /* #108: automatic stationary gyro zero-offset calibration. SDL_hidapi_steamdeck.c outputs raw 16-bit MEMS gyro ADC
  * counts without factory bias subtraction (which Steam Input normally handles), so closing Steam on Steam Deck exposes
  * a steady static bias (~1-5 deg/s) that drifts the camera even while the Deck sits motionless on a desk. Estimate the
@@ -938,7 +967,25 @@ static void gyro_cal_sample(Dev *d, const float g[3], ULONGLONG now) {
 static uint64_t dev_buttons(const Dev *d);
 static void poll_devices(int scan_hotplug) {      /* lock held */
     ULONGLONG now = GetTickCount64();
-    SDL_UpdateJoysticks();
+    int sw2_back = 0;
+    if (g_sw2_off_ms && (now < g_sw2_off_ms || now - g_sw2_off_ms >= SW2_OFF_MS)) {      /* #162: Switch 2 driver back on */
+        g_sw2_off_ms = 0;
+        SDL_UpdateJoysticks();      /* SDL lets the pad go only in an update while the driver is off: a long gap between polls had none */
+        SDL_ResetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2);
+        sw2_back = 1;
+        g_sw2_back_ms = now ? now : 1;
+    }
+    SDL_UpdateJoysticks();          /* sets a Switch 2 pad up again right here, on this (the game's) thread, after the reset */
+    if (sw2_back && !sw2_count()) {     /* SDL tries a pad's setup once and not again until a replug: try again from here */
+        /* not after a slow failure: the pad not answering USB stalled the game that long, each time */
+        if (GetTickCount64() - now < 1000 && g_sw2_reinits < SW2_MAX_REINITS && sw2_driver_off()) {
+            g_sw2_reinits++;
+            g_sw2_last_ms = now;
+            say("nn::pad: SDL's setup of the Switch 2 pad failed, trying again (%d of %d)\n", g_sw2_reinits, SW2_MAX_REINITS);
+        } else {
+            say("nn::pad: SDL's setup of the Switch 2 pad failed: unplug it and plug it back in\n");
+        }
+    }
     SDL_JoystickID rx_id[MAXDEV] = {0};
     {   /* #108: drain sensor-update events before flushing so we (a) detect when Steam switches a Switch pad to simple
          * mode (0x3F) or sends EnableIMU(0) after connect and (b) feed stationary gyro zero-offset calibration. */
@@ -1001,22 +1048,30 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
     }
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
-    if (scan_hotplug || !any_dev || now - g_last_scan_ms >= 250) {
-        int n = 0;
+    if (!g_sw2_off_ms && (scan_hotplug || sw2_back || !any_dev || now - g_last_scan_ms >= 250)) {     /* #162: not while SDL's Switch 2 driver is off */
+        int n = 0, sw2_pick = 0;
+        char sw2_guid[40] = "";
         g_last_scan_ms = now;
         SDL_JoystickID *ids = SDL_GetJoysticks(&n);
         for (int i = 0; i < MAXDEV; i++) {
             int alive = 0;
             if (!g_dev[i].used) continue;
             for (int k = 0; k < n && ids; k++) if (ids[k] == g_dev[i].id) alive = 1;
+            if (!alive && sw2_back && g_dev[i].pick) { sw2_pick = g_dev[i].pick; memcpy(sw2_guid, g_dev[i].guid, sizeof sw2_guid); }
             if (!alive) dev_remove(&g_dev[i]);
         }
         for (int k = 0; k < n && ids; k++) {
             int have = 0;
             for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && g_dev[i].id == ids[k]) have = 1;
+            /* #162, Linux: while SDL's Switch 2 driver was off the kernel's own HID driver had the pad, so a plain evdev copy of
+             * it may still be listed for a moment ('h' at byte 14 marks SDL's HIDAPI GUIDs) */
+            if (!have && g_sw2_back_ms && now - g_sw2_back_ms < 1000 && SDL_GetJoystickGUIDForID(ids[k]).data[14] != 'h' &&
+                sw2_driver_ids(SDL_GetJoystickVendorForID(ids[k]), SDL_GetJoystickProductForID(ids[k]))) have = 1;
             if (!have) dev_add(ids[k]);
         }
         SDL_free(ids);
+        /* #160 + #162: the Switch 2 re-init swap keeps the pad's place in the controller applet's L + R order too (one such pad only) */
+        if (sw2_pick) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].pick && !strcmp(g_dev[i].guid, sw2_guid)) { g_dev[i].pick = sw2_pick; g_dev[i].pick_lr = 1; break; }
         for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].slot < 0) {      /* a slot may have been freed */
             g_dev[i].slot = assign_slot(&g_dev[i]);
             if (g_dev[i].slot >= 0) { remember(g_dev[i].guid, g_dev[i].slot); apply_player_index(&g_dev[i]); say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1); }
@@ -1079,6 +1134,10 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
         if (!d->used || d->ignored || !d->gp || d->virt) continue;
         if (!d->has_accel && !d->has_gyro && !is_switch_pad(d->gtype)) continue;
         if (d->motion_live) {
+            if (g_sw2_reinits && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS && is_switch2_pad(d)) {
+                say("nn::pad: \"%s\": IMU steady after SDL's setup ran again\n", d->name);
+                g_sw2_reinits = 0;
+            }
             if (d->sensor_retries && d->sensor_live_ms && now >= d->sensor_live_ms && now - d->sensor_live_ms >= IMU_STABLE_MS)
                 d->sensor_retries = 0;
             if (is_steam_deck_pad(d)) {                   /* #108: Steam switched the Deck's raw IMU off again: accel reads exactly 0 (update gaps are normal on the Deck) */
@@ -1118,6 +1177,21 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
             d->sensor_live_ms = now;
             continue;
         }
+        if (d->sensor_retries >= SW2_REINIT_AFTER && is_switch2_pad(d)) {
+            if (g_sw2_off_ms) continue;                   /* already running it again */
+            int nsw2 = 0;
+            for (int j = 0; j < MAXDEV; j++) nsw2 += g_dev[j].used && !g_dev[j].ignored && sw2_driver_ids(dev_vid(&g_dev[j]), dev_pid(&g_dev[j]));
+            if (g_sw2_reinits && now - g_sw2_last_ms >= 60000) g_sw2_reinits = 0;
+            if (nsw2 == 1 && g_sw2_reinits < SW2_MAX_REINITS) {
+                g_sw2_reinits++;
+                g_sw2_last_ms = now;
+                d->sensor_retry_ms = now;
+                say("nn::pad: \"%s\": no live IMU after %d tries (|a|=%.2f m/s^2), running SDL's Switch 2 setup again (%d of %d)\n",
+                    d->name, d->sensor_retries, sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), g_sw2_reinits, SW2_MAX_REINITS);
+                if (!sw2_driver_off()) { say("nn::pad: could not switch SDL's Switch 2 driver off: %s\n", SDL_GetError()); g_sw2_reinits = SW2_MAX_REINITS; }
+                continue;
+            }
+        }
         d->sensor_retries++;
         say("nn::pad: \"%s\": %s (|a|=%.2f m/s^2), re-enabling sensors (attempt %d)\n",
             d->name, d->sensor_stalled ? "IMU still stalled" : "no live IMU yet",
@@ -1140,6 +1214,16 @@ static void check_config(int force) {             /* lock held */
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
+/* #162: SDL's own messages into our log. Without a console, Windows SDL sends them only to OutputDebugString, and input
+ * warnings (a Switch 2 pad's setup over USB not answered: "Couldn't read factory calibration data: -7") are below the
+ * default level, so a pad left without gyro or rumble said nothing about why */
+static int g_sdl_log_lines;
+static void SDLCALL sdl_log(void *u, int category, SDL_LogPriority priority, const char *message) {
+    (void)u; (void)priority;
+    g_sdl_log_lines++;
+    say("SDL (category %d): %s\n", category, message);
+}
+
 int nnpad_init(void) {
     lock();
     if (g_inited) { unlock(); return g_sdl_ok; }
@@ -1147,6 +1231,8 @@ int nnpad_init(void) {
     g_init_ms = GetTickCount64();
     QueryPerformanceFrequency(&g_qpf);
     cfg_load(1);
+    SDL_SetLogOutputFunction(sdl_log, NULL);
+    SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_WARN);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
@@ -1442,13 +1528,15 @@ const char *nnpad_prompts_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_prompts_name[g_cfg.prompts]; unlock();
     return s;
 }
-static int cfg_key_set(const char *key, const char *val) {      /* lock held */
+static int cfg_section_key_set(const char *section, const char *key, const char *val) {      /* lock held; only [section]'s line: never clobber a [device ...] override */
     if (!g_cfg.path[0]) cfg_load(1);
-    size_t len = 0, done = 0, kn = strlen(key);
+    size_t len = 0, done = 0, kn = strlen(key), sn = strlen(section);
     char *b = read_file(g_cfg.path, &len), tmp[MAX_PATH + 8];
+    const char *eol = (b && strstr(b, "\r\n")) ? "\r\n" : "\n";
+    int in_sect = 0;
     snprintf(tmp, sizeof tmp, "%s.tmp", g_cfg.path);
     FILE *f = fopen(tmp, "wb");
-    int ok = f != NULL, sect = 0;                                /* 1 = [general]; never clobber a [device ...] override */
+    int ok = f != NULL;
     for (size_t s = 0; f && b && s < len; ) {
         size_t e = s, k = s;
         while (e < len && b[e] != '\n') e++;
@@ -1456,22 +1544,37 @@ static int cfg_key_set(const char *key, const char *val) {      /* lock held */
         if (s == 0 && e - k >= 3 && (unsigned char)b[0] == 0xEF && (unsigned char)b[1] == 0xBB && (unsigned char)b[2] == 0xBF) k += 3;
         while (k < e && (b[k] == ' ' || b[k] == '\t')) k++;
         if (k < e && b[k] == '[') {
-            size_t r = k + 1;
-            while (r < e && b[r] != ']') r++;
-            sect = (r < e && r - (k + 1) == 7 && !_strnicmp(b + k + 1, "general", 7)) ? 1 : 0;
-        }
-        if (sect == 1 && e - k > kn && !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
+            if (in_sect && !done) { fprintf(f, "%s = %s%s", key, val, eol); done = 1; }      /* the key was missing: at the end of its section */
+            size_t p = k + 1;
+            while (p < e && (b[p] == ' ' || b[p] == '\t')) p++;
+            size_t q = p;
+            while (q < e && b[q] != ']' && b[q] != '\r' && b[q] != '\n') q++;
+            while (q > p && (b[q - 1] == ' ' || b[q - 1] == '\t')) q--;
+            in_sect = (q - p == sn && !_strnicmp(b + p, section, sn));
+            fwrite(b + s, 1, e - s, f);
+        } else if (in_sect && !done && k < e && b[k] != ';' && b[k] != '#' && e - k > kn &&
+                   !_strnicmp(b + k, key, kn) && (b[k + kn] == ' ' || b[k + kn] == '\t' || b[k + kn] == '=')) {
             fprintf(f, "%s = %s%s", key, val, b[e - 1] != '\n' ? "" : e - s > 1 && b[e - 2] == '\r' ? "\r\n" : "\n");
             done = 1;
         } else fwrite(b + s, 1, e - s, f);
         s = e;
     }
+    int need_nl = len > 0 && b && b[len - 1] != '\n';
     free(b);
-    if (f) { if (!done) fprintf(f, "\r\n[general]\r\n%s = %s\r\n", key, val); ok = !fclose(f); }
+    if (f) {
+        if (!done) {
+            if (need_nl) fputs(eol, f);
+            if (in_sect) fprintf(f, "%s = %s%s", key, val, eol);
+            else fprintf(f, "%s[%s]%s%s = %s%s", eol, section, eol, key, val, eol);
+        }
+        ok = !fclose(f);
+    }
     if (ok) ok = MoveFileExA(tmp, g_cfg.path, MOVEFILE_REPLACE_EXISTING) != 0;
+    if (ok) g_cfg.mtime = file_mtime(g_cfg.path);              /* our own write: the live reload need not read it again */
     if (!ok) DeleteFileA(tmp);
     return ok;
 }
+static int cfg_key_set(const char *key, const char *val) { return cfg_section_key_set("general", key, val); }
 int nnpad_prompts_set(const char *val) {
     lock();
     int ok = cfg_key_set("button_prompts", val);
@@ -1604,7 +1707,12 @@ int nnpad_button_prompts(void) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
     case SDL_GAMEPAD_TYPE_GAMECUBE: return 1;
     default:
-        if (!best) return nnpad_keyboard_player() < 0 ? 1 : 4;      /* no pad: the keyboard is what there is, if it is on */
+        if (!best) {      /* no pad seen yet (one can connect late): RecompLauncher's word for the one plugged in, else the keyboard if it is on */
+            const char *rl = getenv("RECOMPLAUNCHER_PAD");
+            if (rl && !_stricmp(rl, "playstation")) return 2;
+            if (rl && !_stricmp(rl, "xbox")) return 3;
+            return nnpad_keyboard_player() < 0 ? 1 : 4;
+        }
         if (south == SDL_GAMEPAD_BUTTON_LABEL_CROSS) return 2;
         if (south == SDL_GAMEPAD_BUTTON_LABEL_A) return 3;         /* Steam Deck, Steam Virtual Gamepad and generic A-south pads */
         return 1;
@@ -1644,6 +1752,105 @@ int nnpad_kb_vk(int idx) {
     return idx >= 0 && idx < KB_N ? g_cfg.kb_vk[idx] : 0;
 }
 int nnpad_key_vk(const char *name) { return parse_vk1(name); }
+/* [witchtime] issue 338: the F1 panel's Rebind keys page writes [keyboard] of controllers.ini (comments, other sections kept) */
+int nnpad_kb_default_vk(int idx) { return idx >= 0 && idx < KB_N ? g_kb_default[idx] : 0; }
+static void vk_ini_name(int vk, char *out, size_t cap) {      /* a key as parse_vk1 reads it back */
+    vk &= 0xff;
+    if (!vk) { snprintf(out, cap, "none"); return; }
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) { snprintf(out, cap, "%c", vk); return; }
+    switch (vk) {
+    case VK_LBUTTON:  snprintf(out, cap, "MOUSE1"); return;
+    case VK_RBUTTON:  snprintf(out, cap, "MOUSE2"); return;
+    case VK_MBUTTON:  snprintf(out, cap, "MOUSE3"); return;
+    case VK_XBUTTON1: snprintf(out, cap, "MOUSE4"); return;
+    case VK_XBUTTON2: snprintf(out, cap, "MOUSE5"); return;
+    case VK_LEFT:     snprintf(out, cap, "LEFT"); return;
+    case VK_UP:       snprintf(out, cap, "UP"); return;
+    case VK_RIGHT:    snprintf(out, cap, "RIGHT"); return;
+    case VK_DOWN:     snprintf(out, cap, "DOWN"); return;
+    case VK_RETURN:   snprintf(out, cap, "ENTER"); return;
+    case VK_BACK:     snprintf(out, cap, "BACKSPACE"); return;
+    case VK_SPACE:    snprintf(out, cap, "SPACE"); return;
+    case VK_TAB:      snprintf(out, cap, "TAB"); return;
+    case VK_ESCAPE:   snprintf(out, cap, "ESC"); return;
+    case VK_SHIFT:    snprintf(out, cap, "SHIFT"); return;
+    case VK_CONTROL:  snprintf(out, cap, "CTRL"); return;
+    case VK_MENU:     snprintf(out, cap, "ALT"); return;
+    case VK_LSHIFT:   snprintf(out, cap, "LSHIFT"); return;
+    case VK_RSHIFT:   snprintf(out, cap, "RSHIFT"); return;
+    case VK_LCONTROL: snprintf(out, cap, "LCTRL"); return;
+    case VK_RCONTROL: snprintf(out, cap, "RCTRL"); return;
+    case VK_LMENU:    snprintf(out, cap, "LALT"); return;
+    case VK_RMENU:    snprintf(out, cap, "RALT"); return;
+    default:
+        if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD0 + 9) { snprintf(out, cap, "NUM%d", vk - VK_NUMPAD0); return; }
+        if (vk >= VK_F1 && vk <= VK_F1 + 11) { snprintf(out, cap, "F%d", vk - VK_F1 + 1); return; }
+        snprintf(out, cap, "0x%02X", vk);                  /* (punctuation and the rest: parse_vk1 reads 0x..) */
+        return;
+    }
+}
+static int kb_set_locked(int idx, int vk_packed) {      /* lock held */
+    int k1 = vk_packed & 0xff, k2 = (vk_packed >> 8) & 0xff;
+    if (!k1 && k2) { k1 = k2; k2 = 0; }
+    if (k1 && k1 == k2) k2 = 0;
+    char s1[16], s2[16], val[40];
+    if (!k1) snprintf(val, sizeof val, "none");
+    else if (!k2) { vk_ini_name(k1, s1, sizeof s1); snprintf(val, sizeof val, "%s", s1); }
+    else { vk_ini_name(k1, s1, sizeof s1); vk_ini_name(k2, s2, sizeof s2); snprintf(val, sizeof val, "%s, %s", s1, s2); }
+    int ok = cfg_section_key_set("keyboard", g_kbn[idx], val);
+    if (ok) g_cfg.kb_vk[idx] = k1 | (k2 << 8);
+    return ok;
+}
+int nnpad_kb_set(int idx, int vk_packed) {
+    if (idx < 0 || idx >= KB_N) return 0;
+    lock();
+    int ok = kb_set_locked(idx, vk_packed);
+    unlock();
+    return ok;
+}
+int nnpad_mouse_cam_set(const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_camera", on ? "on" : "off");
+    if (ok) g_cfg.mouse_cam = on;
+    unlock();
+    return ok;
+}
+int nnpad_mouse_sens_set(const char *val) {
+    float v = (float)atof(val);
+    if (!(v > 0.01f && v <= 20.0f)) return 0;
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_sensitivity", val);
+    if (ok) g_cfg.mouse_sens = v;
+    unlock();
+    return ok;
+}
+int nnpad_mouse_inv_set(const char *val) {
+    int on = parse_bool(val);
+    lock();
+    int ok = cfg_section_key_set("keyboard", "mouse_invert_y", on ? "on" : "off");
+    if (ok) g_cfg.mouse_inv = on;
+    unlock();
+    return ok;
+}
+int nnpad_kb_is_default(void) {
+    lock();
+    if (!g_cfg.path[0]) cfg_load(1);
+    int def = g_cfg.mouse_cam == 1 && !g_cfg.mouse_inv && fabsf(g_cfg.mouse_sens - 1.0f) < 0.01f;
+    for (int i = 0; def && i < KB_N; i++) if (g_cfg.kb_vk[i] != g_kb_default[i]) def = 0;
+    unlock();
+    return def;
+}
+int nnpad_kb_reset(void) {
+    lock();
+    int ok = 1;
+    for (int i = 0; i < KB_N && ok; i++) ok = kb_set_locked(i, g_kb_default[i]);
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_camera", "on"); if (ok) g_cfg.mouse_cam = 1; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_sensitivity", "1.0"); if (ok) g_cfg.mouse_sens = 1.0f; }
+    if (ok) { ok = cfg_section_key_set("keyboard", "mouse_invert_y", "off"); if (ok) g_cfg.mouse_inv = 0; }
+    unlock();
+    return ok;
+}
 
 /* ================================================================ tools: --pad-test, --pad-map */
 static int active_sources(const Dev *d, char out[][24], int max) {
@@ -1856,6 +2063,8 @@ int nnpad_selftest(const NnHidHooks *h) {
     printf("pad self-test (SDL virtual joysticks, no physical pad):\n");
     check(nnpad_init() != 0, "SDL started with gamepad/joystick/events only (no video)");
     check(!SDL_WasInit(SDL_INIT_VIDEO), "SDL video subsystem NOT initialised: no window, no window messages");
+    { int n = g_sdl_log_lines; SDL_LogWarn(SDL_LOG_CATEGORY_INPUT, "self-test: an input warning"); SDL_LogInfo(SDL_LOG_CATEGORY_INPUT, "self-test: info, below the level");
+      check(g_sdl_log_lines == n + 1, "#162: SDL input warnings reach our log, input info does not"); }
     check(file_mtime(path) != 0, "controllers.ini written with defaults on first run");
     { size_t n = 0; char *t = read_file(path, &n); check(t && strstr(t, "[keyboard]") && strstr(t, "layout = auto") && strstr(t, "--pad-map"), "default file is documented (sections, layout, tool hints)"); free(t); }
     check(h->style(0) == 0, "no device: style set 0");
@@ -2381,6 +2590,15 @@ int nnpad_selftest(const NnHidHooks *h) {
             cam_ok = cam_ok && st[2] > 0 && st[3] > 0;
             vj_clear(js[1], SDL_GAMEPAD_BUTTON_COUNT, 6);
             check(cam_ok, "invert_camera_x / invert_camera_y validate values, write [general], and flip right stick X/Y live");
+        }
+        {   /* [witchtime] issue 338: the F1 panel's Rebind keys page writes [keyboard], and its reset puts the defaults back */
+            int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);
+            kok = kok && nnpad_mouse_sens_set("1.5") && nnpad_mouse_inv_set("on") && nnpad_mouse_cam_set("off");
+            float s = 0; int inv = 0, cam = nnpad_mouse_cfg(&s, &inv);
+            kok = kok && !cam && fabsf(s - 1.5f) < 0.01f && inv == 1 && !nnpad_kb_is_default();
+            { size_t n = 0; char *t = read_file(g_cfg.path, &n); kok = kok && t && strstr(t, "A = K, ENTER") && strstr(t, "invert.LY = on"); free(t); }
+            kok = kok && nnpad_kb_reset() && nnpad_kb_is_default() && nnpad_kb_vk(0) == g_kb_default[0];
+            check(kok, "[keyboard] bindings and mouse settings saved to controllers.ini (the [device] lines kept) and reset to defaults");
         }
         vj_clear(js[0], SDL_GAMEPAD_BUTTON_COUNT, 6); settle(); h->state(0, &btn, st, &attr);
         SDL_SetJoystickVirtualButton(js[0], SDL_GAMEPAD_BUTTON_SOUTH, true); settle(); h->state(0, &btn, st, &attr);

@@ -20,7 +20,7 @@ use crate::util::{fmt_secs, py_repr, sha256_file};
 use crate::{lifter, link, nso, pchtxt, tables};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,8 +71,8 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys>] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
-                     [--accept-licenses <nvidia,amd>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
+const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+                     [--accept-licenses <nvidia,amd,intel>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
 steps: deps verify convert mods tables lift compile link text check (tools/hlbuild/README.md, \"Steps\", describes them)";
 
 struct Fail(String);
@@ -84,8 +84,9 @@ fn say(msg: impl AsRef<str>) {
 
 struct Args {
     dump: Option<String>,
-    update: Option<String>, // with a package as --dump: the update's .nsp
-    keys: Option<String>,   // and the player's prod.keys
+    update: Option<String>,     // with a package as --dump: the update's .nsp
+    keys: Option<String>,       // and the player's prod.keys
+    title_keys: Option<String>, // and title.keys, for a personalised ticket (else one beside prod.keys or the package)
     jobs: Option<usize>,
     only: Option<String>,
     from: Option<String>,
@@ -103,6 +104,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         dump: None,
         update: None,
         keys: None,
+        title_keys: None,
         jobs: None,
         only: None,
         from: None,
@@ -128,8 +130,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
         };
         match k {
             "--dump" => a.dump = Some(val()?),
-            "--update" => a.update = Some(abspath(&val()?)),
-            "--keys" => a.keys = Some(abspath(&val()?)),
+            "--update" => a.update = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)), // empty: not given (a mounted AppImage's cwd changes each start, #184)
+            "--keys" => a.keys = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)),
+            "--title-keys" => a.title_keys = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)), // empty: not given
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
                 let v = val()?;
@@ -700,6 +703,7 @@ fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
         Path::new(package),
         cx.a.update.as_deref().map(Path::new),
         Path::new(keys),
+        cx.a.title_keys.as_deref().map(Path::new),
         Path::new(out),
         &|l| say(l),
     )
@@ -733,6 +737,8 @@ fn copy_whole(from: &Path, to: &Path) -> std::io::Result<()> {
 /// dst = a real folder with the files of src, so the build folder holds the game on its own (portable): moved when
 /// `mv`, else hard-linked (same drive: no extra space, the dump stays whole) or copied. A file already in dst with
 /// the same size is kept, so an interrupted run resumes; a symbolic link or junction at dst (older setups) is replaced.
+/// Copied or linked, files in dst that src no longer has are removed, so a corrected dump keeps no leftovers of an
+/// earlier one (the game lists rom:/ for loose files, nnfs.c).
 fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     let f = |e: std::io::Error| Fail(e.to_string());
     if fs::symlink_metadata(dst).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
@@ -743,7 +749,7 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     let mut files = Vec::new();
     walk_files(src, "", &mut files);
-    let (mut placed, mut linked) = (0, 0);
+    let (mut placed, mut linked, mut removed) = (0, 0, 0);
     for (rel, from) in &files {
         let to = dst.join(rel);
         let size = fs::metadata(from).map_err(f)?.len();
@@ -762,14 +768,28 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
     }
     if mv {
         remove_empty_dirs(src);
+    } else {
+        // Windows names differ in case only on paper
+        let norm = |r: &str| if cfg!(windows) { r.to_ascii_lowercase() } else { r.to_string() };
+        let keep: HashSet<String> = files.iter().map(|(r, _)| norm(r)).collect();
+        let mut there = Vec::new();
+        walk_files(dst, "", &mut there);
+        for (rel, path) in there.iter().filter(|(r, _)| !keep.contains(&norm(r))) {
+            fs::remove_file(path).map_err(|e| Fail(format!("{}: {}", path.display(), e)))?;
+            removed += 1;
+            if let Some(d) = Path::new(rel).parent().and_then(|p| p.components().next()) {
+                remove_empty_dirs(&dst.join(d)); // dst itself stays
+            }
+        }
     }
     Ok(format!(
-        "{} files, {} {} from {}{}",
+        "{} files, {} {} from {}{}{}",
         files.len(),
         placed,
         if mv { "moved" } else { "copied" },
         src.display(),
-        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() }
+        if linked > 0 { format!(" ({} as hard links: no extra space)", linked) } else { String::new() },
+        if removed > 0 { format!(", {} stale removed", removed) } else { String::new() }
     ))
 }
 
@@ -1141,6 +1161,7 @@ pub fn main(args: &[String]) -> i32 {
     // RecompLauncher's licence ticks (recomplauncher.json): optional, so a failed download is a warning and the build goes on
     let vendors = &cx.a.accept_licenses;
     if !vendors.is_empty() && crate::runtimes::fetch(&crate::layout::data_root(Path::new(&repo)), vendors, &mut |l| say(l)).is_err() {
+        // the launcher's --prepare matches this line's start (launcher/src/build_runner.cpp BuildRunner::line)
         say("runtimes: not downloaded (above), the build goes on; the game runs FSR 3.1 in its place. Prepare again to retry.");
     }
     if cx.a.dump.is_some() {
@@ -1271,6 +1292,30 @@ mod tests {
     }
 
     #[test]
+    fn place_folder_removes_stale_files_when_copying_but_keeps_them_on_move() {
+        let t = std::env::temp_dir().join(format!("hlbuild_place_stale_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (src, dst) = (t.join("src"), t.join("dst"));
+        fs::create_dir_all(src.join("movie")).unwrap();
+        fs::write(src.join("a.pkz"), b"p1").unwrap();
+        fs::write(src.join("movie").join("b.webm"), b"v").unwrap();
+        // left in dst by an earlier dump: a bigger a.pkz, an extra archive and a folder the new dump does not have
+        fs::create_dir_all(dst.join("old").join("deep")).unwrap();
+        fs::write(dst.join("a.pkz"), b"bigger").unwrap();
+        fs::write(dst.join("extra.pkz"), b"x").unwrap();
+        fs::write(dst.join("old").join("deep").join("stale.dat"), b"x").unwrap();
+        let msg = place_folder(&dst, &src, false).ok().unwrap();
+        assert!(msg.ends_with(", 2 stale removed"), "{}", msg);
+        assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"p1");
+        assert!(!dst.join("extra.pkz").exists() && !dst.join("old").exists() && dst.join("movie").join("b.webm").is_file());
+        // moving (--move-dump) resumes: what an earlier run moved into dst stays
+        fs::write(dst.join("moved.pkz"), b"kept").unwrap();
+        assert!(place_folder(&dst, &src, true).is_ok());
+        assert!(dst.join("moved.pkz").exists());
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
     fn copy_whole_leaves_the_file_or_nothing() {
         let t = std::env::temp_dir().join(format!("hlbuild_copy_whole_{}", std::process::id()));
         fs::create_dir_all(&t).unwrap();
@@ -1316,4 +1361,21 @@ mod tests {
         fs::remove_dir_all(&t).unwrap();
     }
 
+    #[test]
+    fn parse_title_keys_flag() {
+        let p = |v: &[&str]| parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap().title_keys;
+        assert_eq!(p(&["--title-keys=my title.keys"]), Some(abspath("my title.keys")));
+        assert_eq!(p(&["--title-keys", "title.keys"]), Some(abspath("title.keys")));
+        assert_eq!(p(&["--title-keys="]), None); // RecompLauncher's input left empty
+        assert_eq!(p(&[]), None);
+    }
+
+    #[test]
+    fn parse_empty_update_and_keys() {
+        // RecompLauncher passes optional inputs left empty as --update= (not the cwd: a mounted AppImage's changes each start)
+        let a = parse(&["--update=".to_string(), "--keys=".to_string()]).unwrap();
+        assert_eq!((a.update, a.keys), (None, None));
+        let a = parse(&["--update=u.nsp".to_string(), "--keys=prod.keys".to_string()]).unwrap();
+        assert_eq!((a.update, a.keys), (Some(abspath("u.nsp")), Some(abspath("prod.keys"))));
+    }
 }

@@ -11,12 +11,28 @@ static int g_vsync_applied, g_win_applied, g_quit_called;
 void nnhid_menu_read(uint64_t *b, int *lx, int *ly) { *b = 0; *lx = *ly = 0; }
 int nnhid_menu_key(int vk) { (void)vk; return 0; }
 int nvn_front_post_pcmenu(void) { return 1; }
-int nvn_vk_hdr_on(void) { return 0; }
+static int g_hdr_on;
+int nvn_vk_hdr_on(void) { return g_hdr_on; }
 void display_vsync_apply(void) { g_vsync_applied++; }
 int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
 void display_mouse_want(int on) { (void)on; }
-int nnpad_mouse_cfg(float *s, int *i) { (void)s; (void)i; return 0; }
+/* Witch Time issue 338: the keyboard's bindings, as nnpad_sdl.c keeps them (first | second << 8) */
+#define TKB2(a, b) ((a) | ((b) << 8))
+static const int g_tkb_def[25] = {TKB2(VK_RBUTTON, VK_RETURN), TKB2(VK_SPACE, VK_BACK), VK_LBUTTON, 'E', 'C', TKB2(VK_MBUTTON, 'V'),
+    'R', 'F', TKB2('Q', VK_XBUTTON1), VK_SHIFT, VK_ESCAPE, VK_TAB, TKB2(VK_LEFT, '1'), TKB2(VK_UP, '2'), TKB2(VK_RIGHT, '3'), TKB2(VK_DOWN, 'T'),
+    'A', 'W', 'D', 'S', 'J', 'I', 'L', 'K', VK_LCONTROL};
+static int g_tkb[25], g_mcam = 1, g_minv, g_any_vk;
+static float g_msens = 1.0f;
+int nnpad_mouse_cfg(float *s, int *i) { *s = g_msens; *i = g_minv; return g_mcam; }
+int nnpad_mouse_cam_set(const char *v) { g_mcam = !strcmp(v, "on"); return 1; }
+int nnpad_mouse_sens_set(const char *v) { g_msens = (float)atof(v); return 1; }
+int nnpad_mouse_inv_set(const char *v) { g_minv = !strcmp(v, "on"); return 1; }
+int nnpad_kb_vk(int idx) { return g_tkb[idx]; }
+int nnpad_kb_set(int idx, int vk) { g_tkb[idx] = vk; return 1; }
+int nnpad_kb_reset(void) { memcpy(g_tkb, g_tkb_def, sizeof g_tkb); g_mcam = 1; g_msens = 1.0f; g_minv = 0; return 1; }
+int nnhid_menu_any_vk(void) { return g_any_vk; }
+int display_mouse_wheel_take(void) { return 0; }
 static const char *g_prompts = "playstation";
 const char *nnpad_prompts_setting(void) { return g_prompts; }
 int nnpad_prompts_set(const char *val) { g_prompts = val; return 1; }
@@ -68,6 +84,7 @@ static void panel(const char *dir, const char *name, int W, int H) {
 }
 
 int main(int argc, char **argv) {
+    memcpy(g_tkb, g_tkb_def, sizeof g_tkb);
     const char *dir = argc > 1 ? argv[1] : "/tmp";
     char ini[300], buf[64];
     snprintf(ini, sizeof ini, "%s/graphics_test.ini", dir);
@@ -107,6 +124,13 @@ int main(int argc, char **argv) {
     assert(strstr(s, "resolution_scale = 1.0\r\naspect = stretch\r\n") && strstr(s, "mystery = 7\r\n"));
     free(s);
     assert(gfx_option_set("resolution_scale", "2.4") && gfx_options()->scale == 2.4f);
+    assert(gfx_option_set("hdr", "on") && gfx_options()->hdr == 2);      /* the HDR keys apply live (Storybook #5) */
+    assert(gfx_option_set("hdr_format", "scrgb") && gfx_options()->hdr_scrgb == 1);
+    assert(gfx_option_set("hdr_paper_white", "250") && gfx_options()->hdr_paper_white == 250.0f);
+    assert(gfx_option_set("hdr_peak", "1500") && gfx_options()->hdr_peak == 1500.0f);
+    assert(gfx_option_set("hdr_gamma", "srgb") && gfx_options()->hdr_srgb == 1);
+    assert(gfx_option_set("hdr_format", "hdr10") && gfx_options()->hdr_scrgb == 0);
+    assert(gfx_option_set("hdr_gamma", "2.2") && gfx_options()->hdr_srgb == 0);
     spit(ini, "window = windowed\nwidth = 1280\nheight = 720\nvsync = auto\nresolution_scale = 1.6\nanisotropic_filtering = 8\n");      /* LF file */
     assert(gfx_option_set("width", "1920") && gfx_option_set("height", "1080") && gfx_options()->width == 1920 && gfx_options()->height == 1080);
     s = slurp(ini);
@@ -119,6 +143,21 @@ int main(int argc, char **argv) {
     /* the menu's rows from that file; changes through the menu */
     menu_open("test");                              /* (its thread runs on with the stubs' idle input) */
     int vsr = row_of("vsync");
+    {   /* the HDR rows after HDR show only while the picture goes out as HDR */
+        int hdrr = row_of("hdr"), hfmt = row_of("hdr_format"), hpw = row_of("hdr_paper_white"), hpk = row_of("hdr_peak"), hgam = row_of("hdr_gamma");
+        assert(hdrr >= 0 && hfmt >= 0 && hpw >= 0 && hpk >= 0 && hgam >= 0);
+        assert(row_on(hdrr) && !row_on(hfmt) && !row_on(hpw) && !row_on(hpk) && !row_on(hgam));
+        g_hdr_on = 1;
+        assert(row_on(hdrr) && row_on(hfmt) && row_on(hpw) && row_on(hpk) && row_on(hgam));
+        g_hdr_on = 0;
+        ((GfxOptions *)gfx_options())->hdr_scrgb = 1;      /* scRGB asked for, SDR given: the format row stays to undo it */
+        assert(row_on(hfmt) && !row_on(hpw) && !row_on(hgam));
+        int was_hdr = gfx_options()->hdr;
+        ((GfxOptions *)gfx_options())->hdr = 1; assert(!row_on(hfmt));      /* HDR Off: no format to undo */
+        ((GfxOptions *)gfx_options())->hdr = was_hdr;
+        Sleep(100); AcquireSRWLockExclusive(&g_lock); g_sel = hfmt; ((GfxOptions *)gfx_options())->hdr_scrgb = 0; ReleaseSRWLockExclusive(&g_lock);
+        Sleep(100); assert(g_sel == hdrr);                 /* HDR10 picked in SDR: the format row hides and the menu's thread moves off it */
+    }
     assert(!strcmp(k_rows[rs].val[g_cur[rs]], "1.6"));
     assert(gfx_options()->aniso == 16 && gfx_options()->texture_lod_bias == -1.0f);      /* fixed: the file's anisotropic_filtering = 8 is not used */
     change(vsr, 1, 0); assert(gfx_options()->present == 4 && g_vsync_applied == 1 && (g_work & 2));      /* auto -> display */
@@ -186,7 +225,7 @@ int main(int argc, char **argv) {
         int r[4], W = 1280, H = 720, ov = row_of("frame_time_overlay");
         unsigned gen;
         assert(ov >= 0 && !g_open && !pcmenu_kind());
-        pcmenu_perf(60, 16.67);
+        pcmenu_perf(60, 16.67, 0);
         assert(!pcmenu_kind());                            /* off: nothing */
         assert(gfx_option_set("frame_time_overlay", "on") && gfx_options()->overlay && pcmenu_kind() == 2);
         assert(pcmenu_panel_size(W, H, r, &gen) && r[0] > W / 2 && r[0] + r[2] <= W && r[1] >= 0 && r[3] < 60);
@@ -216,9 +255,15 @@ int main(int argc, char **argv) {
         change(ar, 1, 0);
         assert(row_restart(ar) && gfx_ini_get("audio_output", buf, sizeof buf) && !strcmp(buf, "surround"));
     }
+    {   /* volume row: live, 0 .. 200 % in the file, clamped to 0 .. 2 */
+        int vo = row_of("volume");
+        assert(vo >= 0 && row_count(vo) == 9 && k_rows[vo].apply == A_LIVE && gfx_options()->volume == 1.0f);
+        assert(gfx_option_set("volume", "150") && gfx_options()->volume == 1.5f && gfx_option_set("volume", "999") && gfx_options()->volume == 2.0f);
+        assert(gfx_option_set("volume", "100") && gfx_options()->volume == 1.0f);
+    }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
-        assert(up >= 0 && row_count(up) == 16 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
+        assert(up >= 0 && row_count(up) == 21 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
         assert(activate(qt, 1) == 1 && g_quit_ask == 1 && g_quit_called == 0);
         assert(activate(qt, 1) == 1 && g_quit_called == 1);
         g_quit_ask = 0;
@@ -227,7 +272,7 @@ int main(int argc, char **argv) {
         assert(g_bind_on && g_bind_buf[RB_A] == RB_B && g_bind_buf[RB_B] == RB_A && g_cur[bp] == -1);
         set_value(bp, 0);                                          /* reset back to Default */
         assert(!g_bind_on && g_cur[bp] == 0 && g_cur[b0] == RB_A);
-        page_go(1, 1);
+        page_go(1, 2);
         assert(g_page == 1 && g_sel == ctl);
         page_go(0, 0);
         assert(g_page == 0 && k_rows[g_sel].page == 0);
@@ -333,6 +378,47 @@ int main(int argc, char **argv) {
         page_go(2, 0); g_ver++;
         panel(dir, "pcmenu_tab_bindings_1920x1080", 1920, 1080);
         assert(g_page == 2 && g_tab_r[0][2] == 0 && g_row_y[row_of("bind_strobulb")] >= 0);
+        InterlockedExchange(&g_open, 0); Sleep(200);
+        pcmenu_take_work();
+    }
+    {   /* Witch Time issue 338: the Rebind keys page. A key taken from another action changes places with it, and that action keeps its second key */
+        int kbr = row_of("kb_controls"), rst = row_of("kb_reset"), sens = row_of("mouse_sensitivity"), a = row_of("kb_strobulb"), zr = row_of("kb_suction"), camr = row_of("kb_cam_r");
+        for (int i = 0; i < NROW; i++) {
+            if (k_rows[i].page != 3 && i != kbr) continue;
+            for (const char *c = k_rows[i].label; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (int k = 0; k < row_count(i); k++)
+                for (const char *c = k_rows[i].name[k]; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); }
+            for (const char *c = k_rows[i].help; *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_ui, cp)); }
+        }
+        for (int vk = 1; vk < 256; vk++) { char lb[24]; for (const char *c = kb_vk_label(vk, lb, sizeof lb); *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); } }
+        menu_open("keys_test");
+        AcquireSRWLockExclusive(&g_lock);
+        page_go(1, 0);
+        assert(row_on(kbr) && k_rows[kbr].slot == 3 && activate(kbr, 1) && g_page == 3 && g_sel == rst && !row_on(kbr));
+        { int n = 0; for (int i = 0; i < NROW; i++) n += row_on(i); assert(n == 29); }
+        g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "pcmenu_keys_1920x1080", 1920, 1080);
+        change(sens, 1, 0); assert(fabsf(g_msens - 1.25f) < 0.01f && g_cur[sens] == 4);
+        change(a, 1, 0); change(a, -1, 1); assert(g_tkb[0] == g_tkb_def[0]);      /* left / right step through nothing on a key row */
+        AcquireSRWLockExclusive(&g_lock); g_sel = zr; g_kb_col = 0; activate(zr, 1); ReleaseSRWLockExclusive(&g_lock);
+        assert(g_cap == zr && g_cap_col == 0);
+        g_any_vk = VK_RETURN; Sleep(100); assert(g_cap == zr);      /* held from before (the Enter that opened it) */
+        g_any_vk = 0; Sleep(100); g_any_vk = VK_RBUTTON; Sleep(100); g_any_vk = 0; Sleep(100);
+        assert(g_cap < 0 && g_tkb[RB_ZR] == VK_RBUTTON && g_tkb[RB_A] == TKB2(VK_SHIFT, VK_RETURN) && g_sel == zr);      /* Mouse 2 and Shift changed places; Enter still confirms */
+        AcquireSRWLockExclusive(&g_lock);
+        kb_assign(0, 0, VK_RETURN); assert(g_tkb[0] == TKB2(VK_RETURN, VK_SHIFT));      /* a row's own other key: the two change places */
+        kb_assign(0, 1, 0); assert(g_tkb[0] == VK_RETURN);                              /* Del */
+        kb_assign(0, 1, 'K'); assert(g_tkb[0] == TKB2(VK_RETURN, 'K') && g_tkb[23] == 0);      /* a second key taken from a row with one key: that row is left without */
+        g_sel = camr; g_kb_col = 1; g_ver++;
+        ReleaseSRWLockExclusive(&g_lock);
+        panel(dir, "pcmenu_keys_end_1920x1080", 1920, 1080);
+        assert(g_first > 0 && g_row_y[camr] >= 0 && g_row_y[rst] < 0 && g_pill_x[camr][1] > g_pill_x[camr][0] && g_sb_r[2] > 0);
+        AcquireSRWLockExclusive(&g_lock);
+        assert(activate(rst, 1) && g_tkb[0] != g_tkb_def[0] && !strcmp(val_name(rst), "Confirm?"));
+        assert(activate(rst, 1) && !memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && g_mcam && fabsf(g_msens - 1.0f) < 0.01f && g_cur[a] == g_tkb_def[0]);
+        page_go(1, 3); assert(g_sel == kbr);                    /* back from the keys: their way in is chosen */
+        ReleaseSRWLockExclusive(&g_lock);
         InterlockedExchange(&g_open, 0); Sleep(200);
         pcmenu_take_work();
     }

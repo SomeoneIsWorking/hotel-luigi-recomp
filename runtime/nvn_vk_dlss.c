@@ -140,6 +140,10 @@ static int dlss_vtable_ok(void) {
     DL.destroy(p);
     return ok;
 }
+static void ngx_log(const char *msg, int level, int feature) {      /* NVSDK_NGX_AppLogCallback; any thread */
+    size_t n = msg ? strlen(msg) : 0;
+    printf("ngx: [%d/%d] %.*s\n", feature, level, (int)(n && msg[n - 1] == '\n' ? n - 1 : n), msg ? msg : "");
+}
 static int dlss_setup(void) {                      /* render thread, once */
     if (V.props.vendorID != 0x10de) { dlss_off("this is not an NVIDIA GPU", 0); return 0; }
 #ifdef _WIN32
@@ -160,6 +164,10 @@ static int dlss_setup(void) {                      /* render thread, once */
     const wchar_t *paths[1] = {DL.dir};
     NgxCommon ci; memset(&ci, 0, sizeof ci);
     ci.path = paths; ci.n = 1;
+    {   /* HL_NGX_LOG=1 (on) | 2 (verbose): NGX's own messages, and those of the features it loads, as "ngx:" lines */
+        const char *e = getenv("HL_NGX_LOG");
+        if (e && atoi(e) > 0) { ci.log_cb = (void *)ngx_log; ci.log_level = atoi(e) > 1 ? 2 : 1; }
+    }
     /* a project id of our own (any GUID), engine "custom"; this program's folder for NGX's own files; interface version 0x15 */
     static const char k_id[] = "b3f1a0c4-7d2e-4c59-9a61-3e8f5d2c7b10";
     NgxResult r = DL.init ? DL.init(k_id, 0, "1.0", DL.exe, V.instance, V.gpu, V.device, (void *)vkGetInstanceProcAddr, (void *)vkGetDeviceProcAddr, 0x15, &ci)

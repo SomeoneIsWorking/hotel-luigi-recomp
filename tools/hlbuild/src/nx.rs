@@ -29,26 +29,46 @@ fn hex(b: &[u8]) -> String {
 }
 
 // ---------------------------------------------------------------------------------------------- keys
-/// prod.keys: `name = hex` lines
-pub struct Keys(HashMap<String, Vec<u8>>);
+/// `name = hex` lines (prod.keys), or `rights ID = title key` lines (title.keys)
+fn hex_lines(text: &str) -> HashMap<String, Vec<u8>> {
+    let mut m = HashMap::new();
+    for l in text.lines() {
+        if let Some((k, v)) = l.split_once('=') {
+            let v = v.trim();
+            if v.len() % 2 == 0 && v.bytes().all(|c| c.is_ascii_hexdigit()) {
+                let b = (0..v.len()).step_by(2).map(|i| u8::from_str_radix(&v[i..i + 2], 16).unwrap()).collect();
+                m.insert(k.trim().to_lowercase(), b);
+            }
+        }
+    }
+    m
+}
+
+/// prod.keys, and the title keys of title.keys by rights ID (for a package whose ticket is personalised or missing)
+pub struct Keys(HashMap<String, Vec<u8>>, HashMap<String, Vec<u8>>);
 
 impl Keys {
     pub fn read(p: &Path) -> R<Keys> {
         let text = fs::read_to_string(p).map_err(|e| format!("{}: {}", p.display(), e))?;
-        let mut m = HashMap::new();
-        for l in text.lines() {
-            if let Some((k, v)) = l.split_once('=') {
-                let v = v.trim();
-                if v.len() % 2 == 0 && v.bytes().all(|c| c.is_ascii_hexdigit()) {
-                    let b = (0..v.len()).step_by(2).map(|i| u8::from_str_radix(&v[i..i + 2], 16).unwrap()).collect();
-                    m.insert(k.trim().to_lowercase(), b);
-                }
-            }
-        }
+        let m = hex_lines(&text);
         if !m.contains_key("header_key") {
             return Err(format!("{}: no header_key in it; give your console's prod.keys", p.display()));
         }
-        Ok(Keys(m))
+        Ok(Keys(m, HashMap::new()))
+    }
+    /// title.keys: `given` (--title-keys) alone, else a title.keys in the folder of any of `beside` when there is one
+    fn read_titles(&mut self, given: Option<&Path>, beside: &[&Path]) -> R<()> {
+        if let Some(g) = given {
+            let text = fs::read_to_string(g).map_err(|e| format!("--title-keys {}: {}", g.display(), e))?;
+            self.1 = hex_lines(&text);
+            return Ok(());
+        }
+        for d in beside.iter().filter_map(|p| p.parent()) {
+            if let Ok(text) = fs::read_to_string(d.join("title.keys")) {
+                self.1.extend(hex_lines(&text));
+            }
+        }
+        Ok(())
     }
     fn get(&self, name: &str, len: usize) -> R<&[u8]> {
         match self.0.get(name) {
@@ -265,18 +285,28 @@ impl Nca {
         let rights = &header[0x230..0x240];
         let mut key = [0u8; 16];
         if rights.iter().any(|&b| b != 0) {
-            let tik = tickets
-                .get(&hex(rights))
-                .ok_or_else(|| format!("the package has no ticket {}.tik for its title key", hex(rights)))?;
-            let body = 4 + match u32le(tik, 0) {
-                0x10000 | 0x10003 => 0x200 + 0x3C,
-                0x10001 | 0x10004 => 0x100 + 0x3C,
-                _ => 0x3C + 0x40,
-            };
-            if tik.len() < body + 0x150 || tik[body + 0x141] != 0 {
-                return Err("the ticket is personalised (tied to one console): give a package with a common ticket".into());
+            let tik = tickets.get(&hex(rights));
+            let common = tik.and_then(|tik| {
+                let body = 4 + match u32le(tik, 0) {
+                    0x10000 | 0x10003 => 0x200 + 0x3C,
+                    0x10001 | 0x10004 => 0x100 + 0x3C,
+                    _ => 0x3C + 0x40,
+                };
+                (tik.len() >= body + 0x150 && tik[body + 0x141] == 0).then(|| &tik[body + 0x40..body + 0x50])
+            });
+            // a personalised ticket's key is encrypted for one console: title.keys has it the way a common ticket does
+            match common.or_else(|| keys.1.get(&hex(rights)).filter(|k| k.len() == 16).map(|k| &k[..])) {
+                Some(k) => key.copy_from_slice(k),
+                None if tik.is_none() => {
+                    return Err(format!(
+                        "the package has no ticket {}.tik for its title key, and no title.keys has it (--title-keys <title.keys>)",
+                        hex(rights)
+                    ))
+                }
+                None => {
+                    return Err("the ticket is personalised (tied to one console): give your console's title.keys (--title-keys <title.keys>, or beside prod.keys), or a package with a common ticket".into())
+                }
             }
-            key.copy_from_slice(&tik[body + 0x40..body + 0x50]);
             ecb_decrypt(keys.get(&format!("titlekek_{:02x}", rev), 16)?, &mut key);
         } else {
             let kind = ["application", "ocean", "system"].get(header[0x207] as usize).ok_or("an unknown key area")?;
@@ -558,8 +588,10 @@ fn write_out(s: &dyn Storage, at: u64, size: u64, to: &Path) -> R<()> {
 
 /// `game` (.xci or .nsp, standalone or merged with its update) and optional `update` (.nsp) to out/exefs and out/romfs,
 /// as an extracted dump has them. say: a line for the log now and then (the RomFS is about 7.5 GB).
-pub fn unpack(game: &Path, update: Option<&Path>, keys: &Path, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
-    let keys = Keys::read(keys)?;
+/// title_keys: the player's title.keys (--title-keys); without it, a title.keys beside prod.keys or the packages is read.
+pub fn unpack(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: Option<&Path>, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
+    let mut keys = Keys::read(keys_file)?;
+    keys.read_titles(title_keys, &[keys_file, game, update.unwrap_or(game)])?;
     let (base, embedded_upd) = package_programs(game, &keys)?;
     let (upd, upd_label) = match update {
         Some(u) => {
@@ -703,7 +735,7 @@ mod tests {
     }
 
     /// a real package, against an extracted dump of it (diff -r them after):
-    /// HL_NX_GAME=<.xci|.nsp> [HL_NX_UPDATE=<.nsp>] HL_NX_KEYS=<prod.keys> HL_NX_OUT=<folder> cargo test --release real_package -- --ignored
+    /// HL_NX_GAME=<.xci|.nsp> [HL_NX_UPDATE=<.nsp>] HL_NX_KEYS=<prod.keys> [HL_NX_TITLE_KEYS=<title.keys>] HL_NX_OUT=<folder> cargo test --release real_package -- --ignored
     #[test]
     #[ignore]
     fn real_package() {
@@ -713,6 +745,7 @@ mod tests {
             Path::new(&v("HL_NX_GAME").unwrap()),
             update.as_deref().map(Path::new),
             Path::new(&v("HL_NX_KEYS").unwrap()),
+            v("HL_NX_TITLE_KEYS").as_deref().map(Path::new),
             Path::new(&v("HL_NX_OUT").unwrap()),
             &|l| println!("{}", l),
         )
@@ -1120,7 +1153,7 @@ mod tests {
 
         let out1 = tmp.join("out_merged");
         let msgs = std::sync::Mutex::new(Vec::new());
-        unpack(&merged_nsp, None, &keys_path, &out1, &|l| msgs.lock().unwrap().push(l)).unwrap();
+        unpack(&merged_nsp, None, &keys_path, None, &out1, &|l| msgs.lock().unwrap().push(l)).unwrap();
         assert_eq!(fs::read(out1.join("exefs/main")).unwrap(), b"v140-main");
         assert_eq!(fs::read(out1.join("romfs/a.txt")).unwrap(), b"V140");
         assert_eq!(fs::read(out1.join("romfs/b.txt")).unwrap(), b"KEEP");
@@ -1130,20 +1163,88 @@ mod tests {
         let explicit_upd = tmp.join("v120.nsp");
         fs::write(&explicit_upd, build_pfs0(&[(&v120_name, &v120_nca)])).unwrap();
         let out2 = tmp.join("out_override");
-        unpack(&merged_nsp, Some(&explicit_upd), &keys_path, &out2, &|_| {}).unwrap();
+        unpack(&merged_nsp, Some(&explicit_upd), &keys_path, None, &out2, &|_| {}).unwrap();
         assert_eq!(fs::read(out2.join("exefs/main")).unwrap(), b"v120-main");
         assert_eq!(fs::read(out2.join("romfs/a.txt")).unwrap(), b"V120");
         assert_eq!(fs::read(out2.join("romfs/b.txt")).unwrap(), b"KEEP");
 
         // 3. Update-only NSP passed as --dump produces a clear error
-        let err = unpack(&explicit_upd, None, &keys_path, &tmp.join("out_bad"), &|_| {}).unwrap_err();
+        let err = unpack(&explicit_upd, None, &keys_path, None, &tmp.join("out_bad"), &|_| {}).unwrap_err();
         assert!(err.contains("only contains an update"), "unexpected error: {}", err);
 
         // 4. Base NSP passed as --update is still rejected
         let base_only = tmp.join("base.nsp");
         fs::write(&base_only, build_pfs0(&[("base.nca", &base_nca)])).unwrap();
-        let err = unpack(&base_only, Some(&base_only), &keys_path, &tmp.join("out_bad2"), &|_| {}).unwrap_err();
+        let err = unpack(&base_only, Some(&base_only), &keys_path, None, &tmp.join("out_bad2"), &|_| {}).unwrap_err();
         assert!(err.contains("not an update of a game"), "unexpected error: {}", err);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn title_keys_for_a_personalised_or_missing_ticket() {
+        let (header_key, kak, sec_key, kek) = ([0x11u8; 32], [0x22u8; 16], [0x33u8; 16], [0x44u8; 16]);
+        let rid = [0xC3u8; 16];
+        let tmp = std::env::temp_dir().join(format!("hlbuild_nx_title_keys_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        for d in ["keys", "pkg", "picked"] {
+            fs::create_dir_all(tmp.join(d)).unwrap();
+        }
+        let prod = tmp.join("keys").join("prod.keys");
+        fs::write(&prod, format!("header_key = {}\ntitlekek_00 = {}\n", hex(&header_key), hex(&kek))).unwrap();
+        // a base NCA with a rights ID: its section key comes from a ticket or title.keys, not the key area
+        let mut nca = build_nca(
+            &header_key,
+            &kak,
+            &sec_key,
+            0,
+            0x0100_DCA0_064A_6000,
+            0x0007_0300,
+            &[
+                (1, 3, build_pfs0(&[("main", b"tk-main")]), None),
+                (0, 3, build_romfs(&[("a.txt", b"TK")]), None),
+            ],
+            0,
+        );
+        xts_decrypt(&header_key, &mut nca[..0xC00], 0x200);
+        nca[0x230..0x240].copy_from_slice(&rid);
+        xts_encrypt(&header_key, &mut nca[..0xC00], 0x200);
+        let mut enc_key = sec_key;
+        ecb_encrypt(&kek, &mut enc_key);
+        // RSA-2048 ticket (body at 0x140), personalised
+        let mut tik = vec![0u8; 0x2C0];
+        tik[0..4].copy_from_slice(&0x10004u32.to_le_bytes());
+        tik[0x180..0x190].copy_from_slice(&enc_key);
+        tik[0x281] = 1;
+        let tik_name = format!("{}.tik", hex(&rid));
+        let personal = tmp.join("pkg").join("personal.nsp");
+        fs::write(&personal, build_pfs0(&[("base.nca", &nca), (&tik_name, &tik)])).unwrap();
+        let no_ticket = tmp.join("pkg").join("no_ticket.nsp");
+        fs::write(&no_ticket, build_pfs0(&[("base.nca", &nca)])).unwrap();
+        let line = |k: &[u8; 16]| format!("{} = {}\n", hex(&rid).to_uppercase(), hex(k));
+        let picked = tmp.join("picked").join("my title.keys");
+        fs::write(&picked, line(&enc_key)).unwrap();
+        let run = |pkg: &Path, tk: Option<&Path>, out: &str| unpack(pkg, None, &prod, tk, &tmp.join(out), &|_| {});
+
+        // no title.keys anywhere: an error that names the option
+        assert!(run(&personal, None, "o1").unwrap_err().contains("--title-keys"));
+        assert!(run(&no_ticket, None, "o2").unwrap_err().contains("--title-keys"));
+        // the file given
+        run(&personal, Some(&picked), "o3").unwrap();
+        assert_eq!(fs::read(tmp.join("o3/exefs/main")).unwrap(), b"tk-main");
+        assert_eq!(fs::read(tmp.join("o3/romfs/a.txt")).unwrap(), b"TK");
+        run(&no_ticket, Some(&picked), "o4").unwrap();
+        assert_eq!(fs::read(tmp.join("o4/exefs/main")).unwrap(), b"tk-main");
+        // one beside prod.keys, when none is given
+        fs::write(tmp.join("keys").join("title.keys"), line(&enc_key)).unwrap();
+        run(&personal, None, "o5").unwrap();
+        assert_eq!(fs::read(tmp.join("o5/romfs/a.txt")).unwrap(), b"TK");
+        // the file given wins: a wrong key beside prod.keys is not read then
+        fs::write(tmp.join("keys").join("title.keys"), line(&[0x99; 16])).unwrap();
+        run(&personal, Some(&picked), "o6").unwrap();
+        assert_eq!(fs::read(tmp.join("o6/exefs/main")).unwrap(), b"tk-main");
+        // a --title-keys file that is not there
+        assert!(run(&personal, Some(&tmp.join("missing.keys")), "o7").unwrap_err().starts_with("--title-keys "));
 
         let _ = fs::remove_dir_all(&tmp);
     }

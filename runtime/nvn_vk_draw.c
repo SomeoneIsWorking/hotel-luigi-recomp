@@ -51,10 +51,12 @@ static struct {
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl;
     VkPhysicalDeviceFaultFeaturesEXT fault;        /* [issue 140] fault_dump */
     struct { VkStructureType sType; void *pNext; VkBool32 f[15]; } port;      /* [witchtime] VkPhysicalDevicePortabilitySubsetFeaturesKHR (vulkan_beta.h), macOS */
-    const char *exts[32]; uint32_t next;
+    const char *exts[40]; uint32_t next;
     int has_vids, has_cbc, has_pv, has_iu8, has_plr, has_vad, has_push, has_eds3, has_fault, debug;
     int has_gpl, ext_gpl, ext_so, has_budget;
     int use_rp;                                    /* [issue 55] VkRenderPass / VkFramebuffer instead of dynamic rendering (Intel Windows < 101.5000; HL_VK_RENDERPASS=0/1) */
+    int intel_old;                                 /* [issue 55] Intel Windows igvk64.dll below 101.5000 (Vulkan 1.3.215, e.g. UHD 620 101.2127, Iris Xe 101.3111) */
+    int intel_igpu;                                /* [Witch Time issues 330, 332] Intel's Windows driver on an integrated GPU, any version */
     int sg_known; uint32_t sg_stages;              /* [witchtime] the stages with subgroup operations (nvn_vk_m4.c vk_lone_lane) */
     int dyn_a2c;                                   /* [issue 50] alpha to coverage is dynamic state (else part of the pipeline key) */
     VkPhysicalDeviceDriverProperties drv;
@@ -77,6 +79,7 @@ static int vk_gpl_mode(void) { static int m = -1; if (m < 0) { const char *e = g
 /* ---------------------------------------------------------------- device features */
 static void dlss_device_exts(const VkExtensionProperties *dext, uint32_t ndext);      /* nvn_vk_dlss.c */
 static void **fsr4_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail);      /* nvn_vk_fsr4.c */
+static void **xess_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail);      /* nvn_vk_xess.c */
 static void **rt_device_exts(const VkExtensionProperties *dext, uint32_t ndext, void **tail);      /* nvn_vk_rt.c (HL_RAY_TRACING=1) */
 static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties *dext, uint32_t ndext) {
     void **tail;
@@ -103,6 +106,8 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     int intel_win = D.drv.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
     uint32_t intel_maj = V.props.driverVersion >> 14, intel_min = V.props.driverVersion & 0x3fffu;
     int intel_old = intel_win && (intel_maj < 101 || (intel_maj == 101 && intel_min < 5000));
+    D.intel_old = intel_old;
+    D.intel_igpu = intel_win && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     const char *rpe = getenv("HL_VK_RENDERPASS");
     D.use_rp = rpe && rpe[0] ? atoi(rpe) != 0 : intel_old;
     D.f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2; D.f11.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
@@ -125,12 +130,17 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     EXT(has_iu8, "VK_EXT_index_type_uint8", iu8, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES_EXT)
     EXT(has_plr, "VK_EXT_primitive_topology_list_restart", plr, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVE_TOPOLOGY_LIST_RESTART_FEATURES_EXT)
     EXT(has_vad, "VK_EXT_vertex_attribute_divisor", vad, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT)
-    if (!(getenv("HL_VK_EDS3") && !atoi(getenv("HL_VK_EDS3")))) { EXT(has_eds3, "VK_EXT_extended_dynamic_state3", eds3, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) }
+    /* [Witch Time issue 330] Intel integrated GPUs on Windows (igvk64.dll, e.g. 11th Gen UHD 8086:9a78 on 101.7092) leave opaque
+     * 3D frame trails with VK_EXT_extended_dynamic_state3 enabled; EDS3=0 alone fixed it. Keep blend / write-mask / polygon /
+     * multisample state in the pipeline key there (HL_VK_EDS3=1 forces the extension back on). */
+    const char *eds3e = getenv("HL_VK_EDS3");
+    int eds3_want = eds3e && eds3e[0] ? atoi(eds3e) != 0 : !D.intel_igpu;
+    if (eds3_want) { EXT(has_eds3, "VK_EXT_extended_dynamic_state3", eds3, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT) }
     if (!(getenv("HL_VK_ADVBLEND") && !atoi(getenv("HL_VK_ADVBLEND")))) { EXT(has_adv, "VK_EXT_blend_operation_advanced", badv, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BLEND_OPERATION_ADVANCED_FEATURES_EXT) }      /* HL_VK_ADVBLEND=0: as a GPU without it */
     /* session 9: graphics pipeline libraries (nvn_vk_m4.c "graphics pipeline libraries"): the stage pair is compiled at loading
      * without the pass formats, a draw only LINKS. HL_VK_GPL=1 turns it on (needs extended dynamic state 3 as well). */
     D.ext_gpl = has_name(dext, ndext, "VK_EXT_graphics_pipeline_library") && has_name(dext, ndext, "VK_KHR_pipeline_library"); D.ext_so = has_name(dext, ndext, "VK_EXT_shader_object");
-    if (D.ext_gpl && vk_gpl_mode() && !D.use_rp) { D.exts[D.next++] = "VK_KHR_pipeline_library"; EXT(has_gpl, "VK_EXT_graphics_pipeline_library", gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT) }
+    if (D.ext_gpl && vk_gpl_mode() && !D.use_rp && eds3_want) { D.exts[D.next++] = "VK_KHR_pipeline_library"; EXT(has_gpl, "VK_EXT_graphics_pipeline_library", gpl, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT) }
     EXT(has_fault, "VK_EXT_device_fault", fault, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT)      /* [issue 140] a lost device says what faulted (fault_dump) */
 #undef EXT
     {   /* [issue 26] HL_VK_CHECKPOINTS=1: NVIDIA's diagnostic checkpoints (ckpt) */
@@ -142,6 +152,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     }
     dlss_device_exts(dext, ndext);                 /* [hotelluigi] issue 190 (nvn_vk_dlss.c) */
     tail = fsr4_device_exts(dext, ndext, tail);    /* [hotelluigi] FSR 4 (nvn_vk_fsr4.c) */
+    tail = xess_device_exts(dext, ndext, tail);    /* [hotelluigi] XeSS (nvn_vk_xess.c) */
     tail = rt_device_exts(dext, ndext, tail);      /* [hotelluigi] HL_RAY_TRACING=1 (nvn_vk_rt.c) */
     if (has_name(dext, ndext, "VK_EXT_memory_budget")) { D.has_budget = 1; D.exts[D.next++] = "VK_EXT_memory_budget"; }      /* [issue 153] vmem_report */
     if (has_name(dext, ndext, "VK_KHR_push_descriptor") && !(getenv("HL_VK_PUSH") && !atoi(getenv("HL_VK_PUSH")))) { D.has_push = 1; D.exts[D.next++] = "VK_KHR_push_descriptor"; }
@@ -153,7 +164,9 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     /* session 4: blend / mask / polygon / multisample state out of the pipeline key, only when the GPU has ALL of these (else all stay in the key) */
     D.has_eds3 = D.has_eds3 && D.eds3.extendedDynamicState3ColorBlendEnable && D.eds3.extendedDynamicState3ColorBlendEquation && D.eds3.extendedDynamicState3ColorWriteMask && D.eds3.extendedDynamicState3PolygonMode &&
                  D.eds3.extendedDynamicState3AlphaToCoverageEnable && D.eds3.extendedDynamicState3SampleMask && (D.eds3.extendedDynamicState3DepthClampEnable || !D.f2.features.depthClamp);
-    printf("nvn_vk: extended dynamic state 3 (blend enable / equation / write mask, polygon mode, alpha to coverage, sample mask, depth clamp dynamic = not in the pipeline key): %s\n", D.has_eds3 ? "yes" : "no");
+    printf("nvn_vk: extended dynamic state 3 (blend enable / equation / write mask, polygon mode, alpha to coverage, sample mask, depth clamp dynamic = not in the pipeline key): %s%s\n",
+           D.has_eds3 ? "yes" : "no",
+           D.has_eds3 ? "" : eds3e && eds3e[0] && !atoi(eds3e) ? " (HL_VK_EDS3=0)" : !eds3_want && D.intel_igpu ? " (disabled by default on Intel integrated Windows drivers, Witch Time issue 330; HL_VK_EDS3=1 enables it)" : "");
     D.has_gpl = D.has_gpl && D.gpl.graphicsPipelineLibrary && D.has_eds3 && D.has_vids && !D.use_rp;
     printf("nvn_vk: driver support for pipelines without a hold: VK_EXT_graphics_pipeline_library %s, VK_EXT_shader_object %s, extended dynamic state 3 (all seven states) %s, vertex input dynamic state %s | pipeline libraries in use: %s\n",
            D.ext_gpl ? "yes" : "NO", D.ext_so ? "yes" : "NO", D.has_eds3 ? "yes" : "NO", D.has_vids ? "yes" : "NO", D.has_gpl ? "YES" : "no");
@@ -190,7 +203,7 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
         printf("nvn_vk_path: %s: %s (HL_VK_GPL %s; default %d; HL_VK_GPL=0 is the switch back to whole pipelines)\n",
                D.has_gpl && m >= 2 ? "STAGE LIBRARIES + preparation + loading barrier (a draw links, nothing is compiled in a fight)" : D.has_gpl ? "PAIR LIBRARIES (HL_VK_GPL=1, a measurement mode)" : "WHOLE PIPELINES (made by the workers from the list of earlier runs; a first use can hold a frame)",
                D.use_rp ? "VkRenderPass fallback uses whole pipelines" : !m ? (e ? "turned off by HL_VK_GPL=0" : "off by default in this build") : D.has_gpl ? (e ? "asked for by HL_VK_GPL" : "the default: the driver has VK_EXT_graphics_pipeline_library, extended dynamic state 3 and dynamic vertex input") :
-               !D.ext_gpl ? "the driver has NO VK_EXT_graphics_pipeline_library: fallen back" : "the driver lacks extended dynamic state 3 or dynamic vertex input: fallen back", e ? e : "not set", VK_GPL_DEFAULT);
+               !eds3_want && D.intel_igpu ? "extended dynamic state 3 disabled on Intel integrated Windows drivers (Witch Time issue 330): fallen back" : !D.ext_gpl ? "the driver has NO VK_EXT_graphics_pipeline_library: fallen back" : "the driver lacks extended dynamic state 3 or dynamic vertex input: fallen back", e ? e : "not set", VK_GPL_DEFAULT);
     }
     if (!D.f13.synchronization2) vkd_fail("the device lacks synchronization2");
     if (!D.has_vids)                               /* finding 116: AMD Polaris (RX 400/500) on Windows, older drivers */
@@ -319,6 +332,57 @@ static void vmem_report(long long frame) {
     } else printf(" | the driver has no VK_EXT_memory_budget");
     printf("\n");
 }
+/* How fast the CPU writes into video memory it maps (device local + host visible: the whole of it with resizable BAR),
+ * in GB/s, from a memcpy of 16 MB into memory type `t` (the best of three); 0: not measured. Over a narrow link that is
+ * slow: an RTX 5070 Ti on PCIe 4.0 x4 (an external GPU beside an Intel Arc G3 Extreme, 2026-12-05) took 16.4 ms a frame
+ * for the vertex streams of the Prologue's lobby in such memory (38 fps), 1.7 ms with the ring in system memory and
+ * copied to video memory by the GPU (HL_VK_RING_DEV; 84 fps). */
+static double g_bar_read_gbs;                      /* the same memory read back (4 MB), for the log */
+static double bar_write_gbs(uint32_t t) {
+    const size_t n = 16u << 20;
+    VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    VkDeviceMemory m = VK_NULL_HANDLE;
+    void *p = NULL, *src = malloc(n);
+    double best = 0;
+    ai.allocationSize = n; ai.memoryTypeIndex = t;
+    if (src && vkAllocateMemory(V.device, &ai, NULL, &m) == VK_SUCCESS && vkMapMemory(V.device, m, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS) {
+        LARGE_INTEGER fq, t0, t1; QueryPerformanceFrequency(&fq);
+        memset(src, 0x5a, n);
+        memcpy(p, src, n);                         /* the first touch of the mapping */
+        for (int r = 0; r < 3; r++) {
+            QueryPerformanceCounter(&t0); memcpy(p, src, n); QueryPerformanceCounter(&t1);
+            double s = (double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart, g = s > 0 ? (double)n / s / 1e9 : 0;
+            if (g > best) best = g;
+        }
+        QueryPerformanceCounter(&t0); memcpy(src, p, 4u << 20); QueryPerformanceCounter(&t1);
+        g_bar_read_gbs = t1.QuadPart > t0.QuadPart ? (double)(4u << 20) / ((double)(t1.QuadPart - t0.QuadPart) / (double)fq.QuadPart) / 1e9 : 0;
+    }
+    if (m) vkFreeMemory(V.device, m, NULL);        /* (unmaps it) */
+    free(src);
+    return best;
+}
+/* 1: the CPU writes into the device's mapped video memory (a type of >= 2 GB, resizable BAR) at under 3 GB/s, so what
+ * the CPU fills every frame (the stream ring, the compute buffers) goes in system memory and the GPU copies it over.
+ * Measured once; HL_VK_BARSLOW=0 / 1 says it instead. A desktop slot (PCIe x16) writes several times faster. */
+static int bar_slow(void) {
+    static int slow = -1;
+    if (slow >= 0) return slow;
+    const char *e = getenv("HL_VK_BARSLOW");
+    if (e) { slow = atoi(e) != 0; printf("nvn_vk: HL_VK_BARSLOW=%d%c", slow, 10); return slow; }
+    if (!D.mp.memoryTypeCount) return 0;          /* (not read yet: asked again later) */
+    slow = 0;
+    if (V.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return slow;      /* (an integrated GPU's memory is the system's) */
+    VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
+        if ((D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
+            double w = bar_write_gbs(i);
+            slow = w > 0 && w < 3.0;
+            printf("nvn_vk: the CPU writes into mapped video memory (type %u) at %.2f GB/s, reads %.3f GB/s: %s%c", i, w, g_bar_read_gbs,
+                   slow ? "slow (a narrow link, as an external GPU's): the per-frame buffers stay in system memory and the GPU copies them (HL_VK_BARSLOW=0: in video memory)" : "fast enough", 10);
+            break;
+        }
+    return slow;
+}
 static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
     VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     VkBuffer b;
@@ -333,8 +397,13 @@ static VkBuffer vbuf_new(uint64_t size, VkFlags usage, VMem *mem) {
          * it the first host-visible type is taken, which on a discrete GPU is system memory the GPU reads over the bus at
          * every draw. Nothing but 4-byte words per compute dispatch is read back from the ring by the CPU. */
         static int mode = -1;
-        if (mode < 0) { const char *e = getenv("HL_VK_BUFMEM"); mode = e ? atoi(e) : 1; }      /* default 1 since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before */
-        if (mode == 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+        if (mode < 0) { const char *e = getenv("HL_VK_BUFMEM"); mode = e ? atoi(e) : 2; }      /* default on since run p15t_ica_bufmem / ica_final (state hash identical, 0 flashes, GPU 12.5 -> 9.7 ms); =0: as before; 2 (default): on unless the CPU writes into that memory slowly (bar_slow) */
+        if (mode == 2 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) && bar_slow()) {
+            static int said;
+            if (!said++) printf("nvn_vk: the stream ring stays in system memory: the CPU writes slowly into mapped video memory (HL_VK_BUFMEM=1: there all the same)\n");
+            mode = 0;
+        }
+        if (mode >= 1 && (usage & VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             VkFlags dl = want | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
             for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++)
                 if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & dl) == dl && D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) {
@@ -485,8 +554,15 @@ static void oq_land(int si) {                     /* slot_wait: the slot's GPU w
     int n = g_oq_used[si];
     static uint64_t r[OQ_MAX];
     if (!g_oq_nev[si]) return;
-    if (n && vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
-        memset(r, 0, sizeof r[0] * (size_t)n);
+    if (n) {
+        /* [Witch Time issue 327] The slot's fence has already signalled. Read without WAIT_BIT first: old Intel Windows drivers
+         * (igvk64.dll < 101.5000) busy-spun 5+ s in a waiting read; wait only on VK_NOT_READY elsewhere, and never zero a lost device. */
+        VkResult qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT);
+        if (qr == VK_NOT_READY && !D.intel_old)
+            qr = vkGetQueryPoolResults(V.device, g_oq_pool, (uint32_t)(si * OQ_MAX), (uint32_t)n, sizeof r[0] * (size_t)n, r, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        if (qr == VK_ERROR_DEVICE_LOST) vk_fatal("vkGetQueryPoolResults", qr);
+        if (qr != VK_SUCCESS) memset(r, 0, sizeof r[0] * (size_t)n);
+    }
     for (int i = 0; i < g_oq_nev[si]; i++) {
         OqEv *e = &g_oq_ev[si][i];
         if (e->q >= 0) g_oq_run += r[e->q];
@@ -611,23 +687,26 @@ int nvn_vk_cutc_live(void) {
     return !alt || ((g_cur_frame - 1) / 300) % 2 == 0;
 }
 /* Round 16 (P3 section 15), all test / switch code:
- * HL_VK_PASSTIME=1 (with HL_VK_GPUTIME=1): a timestamp at the start of every pass (and of every run of compute
- *   dispatches, and of the present blit); the time to the next mark of the same command buffer is that segment's GPU time.
- *   Summed per kind of pass over the frames with fighters: "nvn_vk_pass:" lines at exit.
+ * HL_VK_PASSTIME=1 (with HL_VK_GPUTIME=1): a timestamp at the start of every pass (and of every compute dispatch, and of
+ *   the present blit); the time to the next mark of the same command buffer is that segment's GPU time. Summed per kind of
+ *   pass (a kind per compute program) over the frames with fighters, with the longest segment and the part in command
+ *   buffers over PT_HEAVY_MS: "nvn_vk_pass:" lines at exit.
  * HL_VK_SPLIT=<n>: the command buffer is given to the GPU at the first pass change after n draws instead of once per
  *   batch (the whole frame), so the GPU works on the frame's first passes while the render thread still records the rest.
  *   0 = one submission per batch as before.
  * "nvn_vk_timeline:" line (every 300 frames, frames with fighters): when, after the start of the batch replay, the first
  *   and the last submission of the frame were made, when the present job began, and the game's waits for a fence. */
-#define PT_MAX 96
-#define PT_KINDS 64
+#define PT_MAX 240                             /* a mark per compute dispatch now: 96 would fill up and charge the rest of the buffer to the last mark (Witch Time has 240) */
+#define PT_KINDS 128
+#define PT_HEAVY_MS 8.0                      /* Witch Time #251: a command buffer longer than this is counted a second time, apart: a heavy effect of a second is lost in the run's average */
 typedef struct { int w, h, ncol, cf, depth, win, what; } PtKind;      /* what: 0 pass, 1 compute dispatches, 2 present blit */
 static int g_pt_on = -1, g_pt_nkind, g_split = -1;
 static int g_split_dense, g_hostcount, g_count_kick;
 static LONG64 g_count_empty, g_count_direct, g_count_frame_empty;
 static VkQueryPool g_pt_pool;
 static PtKind g_pt_kind[PT_KINDS];
-static double g_pt_ns[PT_KINDS];
+static double g_pt_ns[PT_KINDS], g_pt_hns[PT_KINDS], g_pt_maxns[PT_KINDS];      /* hns: the part in heavy command buffers; maxns: the longest segment */
+static LONG64 g_pt_hbuf;
 static LONG64 g_pt_cnt[PT_KINDS], g_pt_draws[PT_KINDS], g_pt_frames, g_cmd_draws, g_splits;
 static struct { int n, fight, last_what; uint8_t kind[PT_MAX]; LONG64 d0; } g_pt_slot[NSLOT];
 /* Round 16, the owner's "something in our shaders": every frame with fighters in which a pipeline (a program pair in a
@@ -666,11 +745,19 @@ static void slot_wait(Slot *s) {
         if (g_pt_on > 0 && g_pt_slot[si].n) {      /* HL_VK_PASSTIME: the segments of this command buffer */
             static uint64_t pt[PT_MAX];
             int n = g_pt_slot[si].n;
-            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && g_pt_slot[si].fight)
+            int heavy = ts[1] >= ts[0] && (double)(ts[1] - ts[0]) * (double)V.props.limits.timestampPeriod > PT_HEAVY_MS * 1e6;
+            if (ts[1] && vkGetQueryPoolResults(V.device, g_pt_pool, (uint32_t)si * PT_MAX, (uint32_t)n, sizeof pt[0] * (size_t)n, pt, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS && g_pt_slot[si].fight) {
+                g_pt_hbuf += heavy;
                 for (int i = 0; i < n; i++) {
                     uint64_t end = i + 1 < n ? pt[i + 1] : ts[1];
-                    if (end >= pt[i]) { g_pt_ns[g_pt_slot[si].kind[i]] += (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; g_pt_cnt[g_pt_slot[si].kind[i]]++; }
+                    if (end >= pt[i]) {
+                        double ns = (double)(end - pt[i]) * (double)V.props.limits.timestampPeriod; int kk = g_pt_slot[si].kind[i];
+                        g_pt_ns[kk] += ns; g_pt_cnt[kk]++;
+                        if (heavy) g_pt_hns[kk] += ns;
+                        if (ns > g_pt_maxns[kk]) g_pt_maxns[kk] = ns;
+                    }
                 }
+            }
             g_pt_slot[si].n = 0;
         }
     }
@@ -1087,7 +1174,7 @@ static LONG64 g_rs_bytes;                          /* PR #8 review: device memor
  * The upscaler mode is latched here with both scales, so a change applies with rs_apply (the PC panel's A_SCALE rows). */
 static float g_rs_r = -1.0f;                        /* render scale: rs_scale() / FSR's ratio, never below 1.0 (fs5548 and fs1693 store kept
                                                        images at the game's pixels: a raster smaller than the game's leaves texels out) */
-static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4 in the same order */
+static int g_rs_mode;                               /* gfx_options()->upscaler as latched: 0 off, 1 FSR native, 2 .. 5 quality .. ultra performance; 6 .. 10 DLSS, 11 .. 15 FSR 4, 16 .. 20 XeSS in the same order */
 static float fsr_ratio(int mode);                   /* nvn_vk_fsr.c */
 __declspec(dllimport) extern volatile float game_rs_sx, game_rs_sy;      /* game_shim_eh.c h_taa_jitter: live scene render scale */
 static float rs_scale(void) {
@@ -1127,6 +1214,15 @@ static float rs_shadow_scale(void) {
 static float rs_xstretch(void) {
     static float v = -1;
     if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); float a = e ? (float)atof(e) : 0.0f; v = a > 16.0f / 9.0f && a <= 8.0f ? a * 9.0f / 16.0f : 1.0f; }
+    return v;
+}
+/* [lm3] the shape the window texture's picture is shown at (aspect = keep), as a factor on its width: the game draws for
+ * RECOMPS_ASPECT into its 16:9 window texture, wider or NARROWER. 16:10 (a 1920x1200 laptop screen, aspect_ratio = auto)
+ * was shown 16:9: the 16:10 picture 11 % too wide (round things oval) between black bars above and below; now 0.9 x the
+ * width, it fills a 16:10 screen. Wider than 16:9: rs_xstretch. */
+static float rs_pic_xstretch(void) {
+    static float v = -1;
+    if (v < 0) { const char *e = getenv("RECOMPS_ASPECT"); float a = e ? (float)atof(e) : 0.0f; v = a >= 0.25f && a <= 8.0f ? a * 9.0f / 16.0f : 1.0f; }
     return v;
 }
 #define RS_SCREEN_ON (rs_scale() != 1.0f || rs_render_scale() != 1.0f || rs_xstretch() != 1.0f)
@@ -2616,7 +2712,7 @@ static int pass_begin(void) {
     uint8_t clayout[8] = {0}, dlayout = 0;
     int w = 0, h = 0, samples = 1, has_depth = 0;
     if (R.in_pass) return 1;
-    if (g_split < 0) { const char *e = getenv("HL_VK_SPLIT"); g_split = e ? atoi(e) : strstr(V.props.deviceName, "Turnip") ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded */
+    if (g_split < 0) { const char *e = getenv("HL_VK_SPLIT"); g_split = e ? atoi(e) : (strstr(V.props.deviceName, "Turnip") || D.intel_old) ? 20 : VK_SPLIT_DEFAULT; g_split_dense = !e && !g_split; }      /* Turnip: begin the GPU work while the rest is recorded; old Intel Windows (Witch Time issue 327): split submissions between passes */
     if (g_split > 0 && R.recording && g_cmd_draws >= g_split) { cmd_submit(NULL, NULL); g_splits++; }      /* round 16: the GPU starts on what is recorded so far (a pass has just ended: nothing is cut in two) */
     cmd_begin();
     R.pass_rs = 0; R.pass_dof_out = 0;
@@ -4309,10 +4405,14 @@ static LONG64 g_gc_calls, g_gc_draws, g_gc_fallback, g_gr_calls, g_gr_noext;
 static int gpucount_on(void) {
     if (g_gpucount < 0) {
         const char *e = getenv("HL_VK_GPUCOUNT");
-        int want = e ? atoi(e) : GPUCOUNT_DEFAULT;
+        /* [issue 55] Intel Windows igvk64.dll below 101.5000 (e.g. UHD 620 101.2127) hangs the GPU in
+         * vkCmdDrawIndexedIndirectCount when Witch Time's battle frames batch many GPU-counted indirect draws.
+         * [Witch Time issue 332] Current drivers on integrated GPUs (UHD 11th gen 8086:9a78, 101.7092) lost the device about
+         * 2 s into a scene; of the old-driver switches only GPUCOUNT=0 stopped it. */
+        int want = e && e[0] ? atoi(e) : (D.intel_old || D.intel_igpu ? 0 : GPUCOUNT_DEFAULT);
         g_gpucount = want == 1 && vkCmdDrawIndexedIndirectCount_ && vkCmdDrawIndirectCount_ && D.f2.features.drawIndirectFirstInstance;
         if (want && !g_gpucount && D.f2.features.drawIndirectFirstInstance && gce_init()) g_gpucount = 2;      /* no drawIndirectCount (MoltenVK), or HL_VK_GPUCOUNT=2 */
-        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or HL_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? "read on the CPU (HL_VK_GPUCOUNT=0)" : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
+        printf("nvn_vk: indirect draws whose count or records compute wrote: %s\n", g_gpucount == 2 ? "records read by the GPU (vkCmdDraw(Indexed)Indirect), a count applied by a compute pass before the command buffer (no drawIndirectCount, or HL_VK_GPUCOUNT=2)" : g_gpucount ? "read by the GPU (vkCmdDraw(Indexed)Indirect(Count))" : !want ? (e && e[0] ? "read on the CPU (HL_VK_GPUCOUNT=0)" : D.intel_old ? "read on the CPU (Intel Windows driver below 101.5000, issue 55; HL_VK_GPUCOUNT=1 enables it)" : "read on the CPU (Intel integrated Windows driver, Witch Time issue 332; HL_VK_GPUCOUNT=1 enables it)") : "read on the CPU (the device lacks drawIndirectCount and what its stand-in needs: drawIndirectFirstInstance, VK_KHR_push_descriptor)");
     }
     return g_gpucount;
 }
@@ -4441,14 +4541,17 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
         int found = 0;
         for (uint32_t i = 0; i < D.mp.memoryTypeCount; i++) if ((rq.memoryTypeBits >> i & 1) && (D.mp.memoryTypes[i].propertyFlags & want) == want) found = 1;
         if (!found) want &= ~(VkFlags)VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-        /* [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
+        /* Witch Time issue 251: also the default on a discrete AMD GPU: its particle update (a 192-byte record per particle in an
+         * 18 MB buffer) took 16.5 ms in one dispatch on an RX 9070 XT (RADV) with the buffer in host memory, 0.16 ms in device memory.
+         * [witchtime] issue 286 / issue 257: default 1 on a discrete NVIDIA GPU: shader stores into host-cached memory cross
          * PCIe and stall NVIDIA's GPU and interrupt handler (~15 ms GPU/frame). With resizable BAR (>= 2 GB device-local
          * host-visible heap), buffers use that memory (g_cb_dl = 1); without resizable BAR (e.g. a 256 MB BAR), buffers use
          * pure DEVICE_LOCAL VRAM (g_cb_dl = 2) with GPU staging copies for fills and landings. Other GPUs keep host memory by
          * default; HL_VK_CBMEM=0 keeps host memory, =1 tries ReBAR then pure DEVICE_LOCAL, =2 forces pure DEVICE_LOCAL. */
         if (g_cb_dl < 0) {
             const char *e = getenv("HL_VK_CBMEM");
-            int want_dl = e ? atoi(e) : (V.props.vendorID == 0x10de && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            int want_dl = e ? atoi(e) : ((V.props.vendorID == 0x10de || V.props.vendorID == 0x1002) && V.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU);
+            if (!e && want_dl == 1 && bar_slow()) want_dl = 2;      /* the CPU writes slowly into mapped video memory: staging copies instead */
             g_cb_dl = 0;
             if (want_dl == 1) {
                 VkFlags dl = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
@@ -4457,7 +4560,7 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 1;
                         printf("nvn_vk: compute buffers in device-local host-visible memory (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? "HL_VK_CBMEM=1" : "default on discrete NVIDIA; HL_VK_CBMEM=0: host memory");
+                               e ? "HL_VK_CBMEM=1" : "default on a discrete NVIDIA or AMD GPU; HL_VK_CBMEM=0: host memory");
                         break;
                     }
             }
@@ -4468,11 +4571,11 @@ static CB *cb_new(uint64_t addr, uint64_t size) {
                         g_cb_dl = 2;
                         printf("nvn_vk: compute buffers in device-local memory via staging copies (type %u, heap %llu MB; %s)\n", i,
                                (unsigned long long)(D.mp.memoryHeaps[D.mp.memoryTypes[i].heapIndex].size >> 20),
-                               e ? (want_dl == 2 ? "HL_VK_CBMEM=2" : "HL_VK_CBMEM=1, no >= 2 GB BAR") : "default on discrete NVIDIA without resizable BAR; HL_VK_CBMEM=0: host memory");
+                               e ? (want_dl == 2 ? "HL_VK_CBMEM=2" : "HL_VK_CBMEM=1, no >= 2 GB BAR") : "default on a discrete NVIDIA or AMD GPU without resizable BAR; HL_VK_CBMEM=0: host memory");
                         break;
                     }
                 if (!g_cb_dl) printf("nvn_vk: compute buffers stay in host memory (no suitable device-local memory type; %s)\n",
-                                     e ? "HL_VK_CBMEM" : "discrete NVIDIA default");
+                                     e ? "HL_VK_CBMEM" : "discrete NVIDIA or AMD default");
             } else if (e && !g_cb_dl) {
                 printf("nvn_vk: compute buffers in host memory (HL_VK_CBMEM=%d)\n", want_dl);
             }
@@ -4974,6 +5077,8 @@ static void compute_pipe_make(VStage *v) {         /* any thread */
         VkComputePipelineCreateInfo ci = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO; ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = v->mod; ci.stage.pName = "main"; ci.layout = v->cl;
         VkPipeline cp = NULL;
+        /* [Witch Time issue 368] an Intel driver faults in here on one stage: the last of these lines before a HOST EXCEPTION names it */
+        printf("nvn_vk: compute stage %u (variant %016llx, %d bytes): pipeline asked of the driver\n", v->id, (unsigned long long)v->h, v->code_len); fflush(stdout);
         VkResult r = vkCreateComputePipelines(V.device, g_pcache, 1, &ci, NULL, &cp);
         if (r != VK_SUCCESS) vkd_fail("vkCreateComputePipelines (compute stage %u): %s", v->id, vk_result_name(r));
         v->cp = cp;
@@ -5027,7 +5132,7 @@ static void compute_dispatch_run(Prog *p, Stage *st, VStage *v, uint32_t gx, uin
         for (unsigned k = 0; k < 16; k++) if (v->ssbos >> k & 1) drawlog_ssbo("cs", (int)k, R.ssbo[5][k], (int)(v->ssbo_w >> k & 1));
     }
     cmd_begin();
-    if (g_pt_on > 0 && g_pt_slot[R.cur].last_what != 1) pt_mark(0, 0, 0, 0, 0, 0, 1);
+    if (g_pt_on > 0) pt_mark(p->serial, 0, 0, 0, 0, 0, 1);      /* Witch Time #251: every dispatch a segment, a kind per program: one program can be the whole cost of a burst */
     static VkWriteDescriptorSet w[80];
     static VkDescriptorBufferInfo bi[40];
     static VkDescriptorImageInfo ii[64];
@@ -6651,6 +6756,7 @@ static void vk_submit(void *arg) {
     g_tex_batch_gen++;
     R.cam_seq = j->cam_seq;
     ring_inval_all();                              /* guest memory may have changed since the last batch */
+    { void nvn_front_tex_prefetch(uint32_t gen); nvn_front_tex_prefetch(R.tex_mem_gen); }      /* nvn_gl.c: the texture clusters' write-watch questions to its helper thread */
     if (g_scan_on) { LONG64 ts = tk(); Scan s; scan_begin(&s); for (int i = 0; i < j->count; i++) scan_list(j->handles[i], 0, &s); g_tm[9] += tk() - ts; }      /* session 4: what this batch will need goes to the workers before it is replayed */
     { void nvn_front_racechk(const uint64_t *handles, int count, int phase); nvn_front_racechk(j->handles, j->count, 1);      /* round 18, TEST (HL_RACECHK) */
       for (int i = 0; i < j->count; i++) replay(j->handles[i], 0);
@@ -7006,7 +7112,26 @@ static struct {
     VkShaderModule vs, fs; VkPipeline pipe; VkFormat pipe_fmt;
     VkFramebuffer fbs[16];                         /* [issue 55] swapchain framebuffers when D.use_rp */
     int broken, said_none, mode_said; float white_said, peak_said;
+    int deband;                                    /* [moonriver] issue 74: this present debands (deband_want); -1: HL_DEBAND=alt's off half */
 } g_hdr = {.mode_said = -1};
+/* [moonriver] issue 74, deband = on (the default) | off: dark gradients (Moon River's skies; here fog, glows and dark walls)
+ * show blocky 8-bit bands, and the scene is RGBA8 already, so there is no deeper format to switch to. The pass below smooths
+ * them at the present: in SDR vk_present2 then blits into the 8-bit picture too, and the pass writes it into the swapchain
+ * image. Radius 32 px at 2160 lines, threshold 0.02 (5 of 255), tuned on Bayonetta 2's Chapter XIII sky; about 0.2 ms at
+ * 3440x1440 on an RX 9070 XT. HL_DEBAND = 0 | 1 | alt (every other 30 frames, an A/B in one run) wins. */
+#define DEBAND_RADIUS_2160 32.0f
+#define DEBAND_THRESHOLD 0.02f
+static int g_present_pic;                          /* this present goes through the 8-bit picture (HDR or the deband): nvn_vk_pcmenu.c reads it under the panel */
+static int deband_want(LONG64 frame) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("HL_DEBAND"); env = !e ? -1 : !strcmp(e, "alt") ? 2 : atoi(e) != 0; if (e) { printf("nvn_vk: HL_DEBAND=%s\n", e); fflush(stdout); } }
+    if (env == 2) return (frame / 30) % 2 == 0 ? 1 : -1;      /* -1: the off half still goes through the pass (radius 0), so an HL_HDR_SHOT A/B in SDR gets both frames */
+#ifdef __APPLE__
+    return env >= 0 ? env : 0;      /* shortcut: MoltenVK has never run hdr_pass (no HDR swapchain there), so only HL_DEBAND turns it on; drop this once a Mac run shows the SDR pass */
+#else
+    return env >= 0 ? env : !gfx_options()->no_deband;
+#endif
+}
 static volatile LONG g_hdr_on = -1, g_hdr_white_mn = 80000;      /* the window's monitor: Windows HDR on 1 / off 0 / not asked yet -1; its SDR white in thousandths of a nit */
 static volatile LONG g_hdr_peak_mn;                /* [witchtime] its peak brightness in thousandths of a nit; 0 = not known */
 static float hdr_white(void) { float w = gfx_options()->hdr_paper_white; return w > 0 ? w : (float)g_hdr_white_mn / 1000.0f; }
@@ -7100,7 +7225,7 @@ static int hdr_mode_want(void) {
     if (o->hdr == 1 || g_hdr.broken) return 0;
     int mode = o->hdr_scrgb ? 2 : 1;
     if (!(mode == 2 ? V.scrgb : V.hdr10).format) {
-        if (!g_hdr.said_none) { g_hdr.said_none = 1; printf("nvn_vk_hdr: the driver offers no %s swapchain for this window: the picture goes out as SDR\n", mode == 2 ? "scRGB" : "HDR10"); fflush(stdout); }
+        if (!(g_hdr.said_none & (1 << mode))) { g_hdr.said_none |= 1 << mode; printf("nvn_vk_hdr: the driver offers no %s swapchain for this window: the picture goes out as SDR\n", mode == 2 ? "scRGB" : "HDR10"); fflush(stdout); }
         return 0;
     }
 #ifdef _WIN32
@@ -7135,7 +7260,8 @@ static void hdr_views(int make) {
     }
 }
 /* The 8-bit picture vk_present2 blits into in HDR: the format of the window texture's colour class (the SDR swapchain's),
- * read by the pass through a UNORM view (the stored values). Made at the first HDR frame after a swapchain was made. */
+ * read by the pass through a UNORM view (the stored values). Made at the first HDR frame (or SDR frame with the deband,
+ * Moon River issue 74) after a swapchain was made. */
 static VkImage hdr_picture(VkFormat fmt) {
     if (g_hdr.img && (g_hdr.fmt != fmt || g_hdr.w != V.extent.width || g_hdr.h != V.extent.height)) {      /* not expected: those changes make the swapchain again */
         vkDeviceWaitIdle(V.device);
@@ -7164,13 +7290,42 @@ static const char k_hdr_vs[] = "#version 460\nvoid main() { gl_Position = vec4(v
 static const char k_hdr_fs[] =
     "#version 460\n"
     "layout(set = 0, binding = 0) uniform sampler2D u_pic;\n"
-    "layout(set = 0, binding = 1) uniform sampler2D u_tm;\n"      /* [witchtime] the tone map's target (hdr_tm_view); rect.z 0: none */
-    "layout(push_constant) uniform PC { float scale; int pq; int srgb; float top; vec4 rect; } pc;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D u_tm;\n"      /* [witchtime] the tone map's target (hdr_tm_view); pc.tm 0: none */
+    "layout(push_constant) uniform PC { float scale; int pq; int srgb; float top; vec4 rect; float deb_r; float deb_t; int sdr; uint frame; int tm; } pc;\n"
     "layout(location = 0) out vec4 o_col;\n"
+    "uint pcg(uint v) { uint s = v * 747796405u + 2891336453u; uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u; return (w >> 22u) ^ w; }\n"
+    /* [moonriver] issue 74, the deband (deb_r 0: off): two rounds of 4 taps at a random angle and distance (up to deb_r, then
+     * 2 deb_r); where every tap is within deb_t (deb_t / 2 in the second round) of the pixel, the pixel becomes their average.
+     * Edges and texture differ by more and are kept (the second round only runs where the first smoothed); flat colours stay exact. */
+    "bool deband(inout vec3 c, vec2 fc) {\n"
+    "    vec2 isz = 1.0 / vec2(textureSize(u_pic, 0));\n"
+    "    vec2 lo = pc.rect.z > 0.0 ? pc.rect.xy + 0.5 : vec2(0.5), hi = pc.rect.z > 0.0 ? pc.rect.xy + pc.rect.zw - 0.5 : vec2(textureSize(u_pic, 0)) - 0.5;\n"      /* taps stay inside the game's picture (not into the bars) */
+    "    uint seed = pcg(uint(fc.x) + pcg(uint(fc.y)));\n"
+    "    bool changed = false;\n"
+    "    for (int i = 1; i <= 2; i++) {\n"
+    "        seed = pcg(seed); float a = float(seed) * (6.283185307 / 4294967296.0);\n"
+    "        seed = pcg(seed); float d = float(seed) * (1.0 / 4294967296.0) * pc.deb_r * float(i);\n"
+    "        vec2 o = d * vec2(cos(a), sin(a));\n"
+    "        vec3 t0 = textureLod(u_pic, clamp(fc + o, lo, hi) * isz, 0.0).rgb, t1 = textureLod(u_pic, clamp(fc - o, lo, hi) * isz, 0.0).rgb;\n"
+    "        vec3 t2 = textureLod(u_pic, clamp(fc + vec2(-o.y, o.x), lo, hi) * isz, 0.0).rgb, t3 = textureLod(u_pic, clamp(fc + vec2(o.y, -o.x), lo, hi) * isz, 0.0).rgb;\n"
+    "        vec3 m = max(max(abs(t0 - c), abs(t1 - c)), max(abs(t2 - c), abs(t3 - c)));\n"
+    "        if (max(m.r, max(m.g, m.b)) >= pc.deb_t / float(i)) break;\n"      /* detail: the wider round would find more (and costs 4 taps) */
+    "        c = (t0 + t1 + t2 + t3) * 0.25; changed = true;\n"
+    "    }\n"
+    "    return changed;\n"
+    "}\n"
+    "float dither_u(vec2 fc) { return float(pcg(pcg(uint(fc.x) + pcg(uint(fc.y) + pc.frame * 7919u)))) * (1.0 / 4294967296.0); }\n"
     "void main() {\n"
     "    vec3 c = texelFetch(u_pic, ivec2(gl_FragCoord.xy), 0).rgb;\n"
+    "    vec2 rp = gl_FragCoord.xy - pc.rect.xy;\n"
+    "    bool db = pc.deb_r > 0.0 && (pc.rect.z <= 0.0 || (rp == clamp(rp, vec2(0.0), pc.rect.zw))) && deband(c, gl_FragCoord.xy);\n"      /* the bars stay exact */
+    "    if (pc.sdr != 0) {\n"                     /* SDR (issue 74): the stored values; a debanded pixel dithered to 8 bits (its mean kept) */
+    "        if (db) c = floor(c * 255.0 + dither_u(gl_FragCoord.xy)) * (1.0 / 255.0);\n"
+    "        o_col = vec4(pc.sdr == 2 ? mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) : c, 1.0);\n"      /* 2: an sRGB view encodes it back */
+    "        return;\n"
+    "    }\n"
     "    vec2 uv = (gl_FragCoord.xy - pc.rect.xy) / max(pc.rect.zw, vec2(1.0));\n"
-    "    if (pc.rect.z > 0.0 && uv == clamp(uv, 0.0, 1.0)) {\n"
+    "    if (pc.tm != 0 && pc.rect.z > 0.0 && uv == clamp(uv, 0.0, 1.0)) {\n"
     "        vec3 t = min(textureLod(u_tm, uv, 0.0).rgb, 64.0);\n"      /* (an infinity of the 11-bit format) */
     "        vec3 d = abs(c - min(t, 1.0));\n"                         /* the picture against the scene the tone map drew */
     "        c += max(t - 1.0, 0.0) * (1.0 - smoothstep(0.06, 0.25, max(d.r, max(d.g, d.b))));\n"
@@ -7181,6 +7336,7 @@ static const char k_hdr_fs[] =
     "        l = mat3(0.6274040, 0.0690970, 0.0163916, 0.3292820, 0.9195400, 0.0880132, 0.0433136, 0.0113612, 0.8955950) * l;\n"
     "        vec3 p = pow(clamp(l, 0.0, 1.0), vec3(0.1593017578125));\n"
     "        l = pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3(78.84375));\n"
+    "        if (db) l += (dither_u(gl_FragCoord.xy) - 0.5) * (1.0 / 1023.0);\n"      /* 10 bits */
     "    }\n"
     "    o_col = vec4(l, 1.0);\n"
     "}\n";
@@ -7198,7 +7354,7 @@ static VkPipeline hdr_pipeline(VkFormat cf) {
         VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         li.bindingCount = 2; li.pBindings = b;
         VKC(vkCreateDescriptorSetLayout(V.device, &li, NULL, &g_hdr.dl));
-        VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 52};
         VkPipelineLayoutCreateInfo pli = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pli.setLayoutCount = 1; pli.pSetLayouts = &g_hdr.dl; pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr;
         VKC(vkCreatePipelineLayout(V.device, &pli, NULL, &g_hdr.pl));
@@ -7257,21 +7413,21 @@ static VkImageView hdr_tm_view(void) {
     vt_layout(vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     return vt_view(vt, &e, DIM_2D, 0);
 }
-/* TEST ONLY: HL_HDR_SHOT=<frame>: the swapchain image of that presented frame, as the HDR pass wrote it, into
+/* TEST ONLY: HL_HDR_SHOT=<frame>[,<frame>]: the swapchain image of that presented frame (or two; with HL_DEBAND=alt, an A/B), as the HDR pass wrote it, into
  * <HL_SHOT_DIR>/hdr_<frame>_<w>x<h>_<VkFormat>.raw (rows top first). Needs a swapchain that can be read (g_sc_src). */
 static struct { VkBuffer buf; VMem mem; uint64_t size; char path[300]; } g_hdr_shot;
 static void hdr_shot_copy(uint32_t index) {        /* the swapchain image is in COLOR_ATTACHMENT_OPTIMAL, and is again after */
-    static LONG64 want = -2;
-    if (want == -2) want = getenv("HL_HDR_SHOT") ? atoll(getenv("HL_HDR_SHOT")) : -1;
-    if (g_hdr.frame != want || !g_sc_src || g_hdr_shot.buf) return;
+    static LONG64 want = -2, want2 = -1;
+    if (want == -2) { const char *e = getenv("HL_HDR_SHOT"); want = e ? atoll(e) : -1; if (e && strchr(e, ',')) want2 = atoll(strchr(e, ',') + 1); }
+    if ((g_hdr.frame != want && g_hdr.frame != want2) || !g_sc_src || g_hdr_shot.buf) return;
     VkBufferImageCopy c;
     const char *dir = getenv("HL_SHOT_DIR");
-    int bpp = V.hdr == 2 ? 8 : 4;
+    int bpp = V.hdr == 2 ? 8 : 4;      /* (also SDR with the deband, B8G8R8A8) */
     memset(&c, 0, sizeof c);
     c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1; c.imageExtent.width = V.extent.width; c.imageExtent.height = V.extent.height; c.imageExtent.depth = 1;
     g_hdr_shot.size = (uint64_t)V.extent.width * V.extent.height * (uint64_t)bpp;
     g_hdr_shot.buf = vbuf_new(g_hdr_shot.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &g_hdr_shot.mem);
-    snprintf(g_hdr_shot.path, sizeof g_hdr_shot.path, "%s%shdr_%lld_%ux%u_%d.raw", dir ? dir : "", dir ? "/" : "", (long long)want, V.extent.width, V.extent.height, (int)(V.hdr == 2 ? V.scrgb.format : V.hdr10.format));
+    snprintf(g_hdr_shot.path, sizeof g_hdr_shot.path, "%s%shdr_%lld_%ux%u_%d.raw", dir ? dir : "", dir ? "/" : "", (long long)g_hdr.frame, V.extent.width, V.extent.height, (int)(V.hdr == 2 ? V.scrgb.format : V.hdr ? V.hdr10.format : V.format.format));
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     vkCmdCopyImageToBuffer(R.cmd, V.images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g_hdr_shot.buf, 1, &c);
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
@@ -7283,13 +7439,13 @@ static void hdr_shot_write(void) {                 /* at the next present */
     if (f) { fwrite(g_hdr_shot.mem.map, 1, (size_t)g_hdr_shot.size, f); fclose(f); printf("nvn_vk_hdr: TEST: %s written\n", g_hdr_shot.path); }
     vkDestroyBuffer(V.device, g_hdr_shot.buf, NULL); vmem_free(g_hdr_shot.mem); g_hdr_shot.buf = NULL; g_hdr_shot.size = 0;
 }
-/* vk_present2 in HDR: the 8-bit picture (TRANSFER_DST, written this frame) into the swapchain image, left in PRESENT_SRC. */
+/* vk_present2 in HDR (or SDR with the deband): the 8-bit picture (TRANSFER_DST, written this frame) into the swapchain image, left in PRESENT_SRC. */
 static void hdr_pass(uint32_t index, VkImage pic) {
     const GfxOptions *o = gfx_options();
     VkImageView tm = hdr_tm_view();
     image_barrier(pic, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-    VkFormat sf = V.hdr == 2 ? V.scrgb.format : V.hdr10.format;
+    VkFormat sf = V.hdr == 2 ? V.scrgb.format : V.hdr ? V.hdr10.format : V.format.format;      /* [moonriver] issue 74: SDR with the deband */
     VkPipeline p = hdr_pipeline(sf);
     if (p && index < 16 && !V.views[index]) {      /* this swapchain image's view, at its first use */
         VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -7305,15 +7461,20 @@ static void hdr_pass(uint32_t index, VkImage pic) {
             vkUpdateDescriptorSets(V.device, 2, w, 0, NULL);
         }
         float white = hdr_white(), peak = hdr_peak();
-        if (white != g_hdr.white_said || peak != g_hdr.peak_said) {
+        if (V.hdr && (white != g_hdr.white_said || peak != g_hdr.peak_said)) {
             g_hdr.white_said = white; g_hdr.peak_said = peak;
             printf("nvn_vk_hdr: the game's white is %.0f nits (%s), its values read with %s; the scene's bright parts go up to %.0f nits (%s)\n", (double)white,
                    o->hdr_paper_white > 0 ? "hdr_paper_white" : "auto: the desktop's brightness of SDR programs", o->hdr_srgb ? "the sRGB curve" : "gamma 2.2",
                    (double)peak, o->hdr_peak > 0 ? "hdr_peak" : g_hdr_peak_mn > 0 ? "auto: the monitor's peak" : "auto: 1000");
             fflush(stdout);
         }
-        struct { float scale; int32_t pq, srgb; float top, rect[4]; } pc = {V.hdr == 2 ? white / 80.0f : white / 10000.0f, V.hdr != 2, o->hdr_srgb, V.hdr == 2 ? peak / 80.0f : peak / 10000.0f,
-                                                                           {g_hdr.rect[0], g_hdr.rect[1], tm ? g_hdr.rect[2] : 0.0f, g_hdr.rect[3]}};
+        struct { float scale; int32_t pq, srgb; float top, rect[4]; float deb_r, deb_t; int32_t sdr; uint32_t frame; int32_t tm; } pc = {V.hdr == 2 ? white / 80.0f : white / 10000.0f, V.hdr != 2, o->hdr_srgb, V.hdr == 2 ? peak / 80.0f : peak / 10000.0f,
+                                                                           {g_hdr.rect[0], g_hdr.rect[1], g_hdr.rect[2], g_hdr.rect[3]},
+                                                                           0.0f, DEBAND_THRESHOLD, V.hdr ? 0 : sf == VK_FORMAT_B8G8R8A8_SRGB ? 2 : 1, (uint32_t)g_hdr.frame, tm != NULL};
+        if (g_hdr.deband > 0) {      /* [moonriver] issue 74: the radius follows the game's picture on the screen (its height, else the window's) */
+            float h = g_hdr.rect[3] > 0.0f ? g_hdr.rect[3] : (float)V.extent.height;
+            pc.deb_r = DEBAND_RADIUS_2160 * h / 2160.0f; if (pc.deb_r < 2.0f) pc.deb_r = 2.0f;
+        }
         VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         ca.imageView = V.views[index]; ca.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; ca.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
@@ -7669,7 +7830,7 @@ swap: ;
     VkFormat want = vt && (vt->fmt == VK_FORMAT_R8G8B8A8_SRGB || vt->fmt == VK_FORMAT_B8G8R8A8_SRGB) ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM;
     if (want != V.format.format) { cmd_wait_all(); swapchain_destroy(); V.format.format = want; printf("nvn_vk: swapchain format %d (the window texture's colour class)\n", (int)want); }
     hdr_shot_write();                              /* TEST ONLY: HL_HDR_SHOT */
-    if (V.swapchain && hdr_mode_want() != V.hdr) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: Windows' HDR switch changed for this monitor */
+    if (V.swapchain && (hdr_mode_want() != V.hdr || swapchain_resized())) { cmd_wait_all(); swapchain_destroy(); InterlockedIncrement64(&g_vk_recreated); }      /* [Recomps#1] finding 147: HDR switch or window resize (Wayland never returns OUT_OF_DATE) */
     /* [witchtime] issue 119: with a generated picture (fg_make) the rest runs twice: first for that picture, presented as
      * the frame was until now (at its tick), then for the frame itself, kept for half a frame later (g_pend[1]) */
     VTex *vt_real = vt, *gen = !progress && vt && vt->samples == 1 ? fg_make(t, vt, t_present) : NULL;
@@ -7707,8 +7868,10 @@ swap: ;
         int fl_layout = vt ? (int)vt->layout : -1, fl_s4[4] = {0, 0, vt ? vt->w : 0, vt ? vt->h : 0};
         if (vt) vt_layout(vt, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         cmd_begin();
-        g_hdr.frame = frame; g_hdr.rect[2] = 0;
-        VkImage tgt = V.hdr ? hdr_picture(want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
+        g_hdr.frame = frame; g_hdr.rect[2] = 0; g_hdr.rect[3] = 0;
+        g_hdr.deband = deband_want(frame);
+        g_present_pic = V.hdr || (g_hdr.deband && !g_hdr.broken);      /* [moonriver] issue 74: SDR with the deband too */
+        VkImage tgt = g_present_pic ? hdr_picture(want) : V.images[index];      /* [Recomps#1] finding 147: in HDR the 8-bit picture, which hdr_pass writes into the swapchain image */
         image_barrier(tgt, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
         if (vt && vt->samples == 1 && !(progress && g_ovl.screen)) {      /* the first-run screen is ours: a dark picture, not the game's frame */
             VkImageBlit b;
@@ -7728,12 +7891,16 @@ swap: ;
             {   /* [Recomps#1] aspect = keep (graphics.ini, the default): in a window of another shape (an ultrawide monitor in
                  * borderless or fullscreen mode) the picture keeps its shape, centred, with black bars at the sides or at the
                  * top and bottom; stretch = it fills the window, as before. The shape is the game's crop (fl_s4, before rs_reduce). */
-                int W = (int)V.extent.width, H = (int)V.extent.height, pw = (int)((float)fl_s4[2] * rs_xstretch() + 0.5f), ph = fl_s4[3];      /* [lm3] aspect_ratio wider than 16:9: the 16:9 picture is drawn for a wider screen */
+                int W = (int)V.extent.width, H = (int)V.extent.height, pw = (int)((float)fl_s4[2] * rs_pic_xstretch() + 0.5f), ph = fl_s4[3];      /* [lm3] aspect_ratio other than 16:9: the 16:9 picture is drawn for a wider or narrower screen */
                 if (!gfx_options()->aspect_stretch && pw > 0 && ph > 0 && W > 0 && H > 0) {
                     long long ww = (long long)W * ph, hh = (long long)H * pw;      /* W/H against pw/ph, in integers */
                     int x0 = 0, y0 = 0, w = W, h = H;
                     if (ww > hh + ph) { w = (int)((long long)H * pw / ph); x0 = (W - w) / 2; }          /* wider: bars left and right */
                     else if (hh > ww + pw) { h = (int)((long long)W * ph / pw); y0 = (H - h) / 2; }     /* taller: bars top and bottom */
+                    {   static int said[4];      /* the picture's place in the window, once per change */
+                        int now[4] = {x0, y0, w, h};
+                        if (memcmp(now, said, sizeof now)) { memcpy(said, now, sizeof said); printf("nvn_vk: the picture (%dx%d, the game's shape %.3f) at %d,%d %dx%d in the %dx%d window (aspect = keep)\n", fl_s4[2], fl_s4[3], (double)pw / ph, x0, y0, w, h, W, H); }
+                    }
                     if (x0 > 0 || y0 > 0) {
                         VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f;
                         vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr);
@@ -7749,7 +7916,7 @@ swap: ;
         if (fgp && !(progress && g_ovl.screen)) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(tgt);
         pcm_vk_draw(tgt);                             /* [witchtime] the PC menu's panel (nvn_vk_pcmenu.c); nothing while it is closed */
-        if (V.hdr) hdr_pass(index, tgt);              /* [Recomps#1] finding 147: leaves the swapchain image in PRESENT_SRC */
+        if (g_present_pic) hdr_pass(index, tgt);      /* [Recomps#1] finding 147: leaves the swapchain image in PRESENT_SRC */
         else image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         InterlockedExchange(&g_hdr_var, hdr_var());   /* [witchtime] the tone map stages of the next frame */
         tp[3] = tk();
@@ -8227,18 +8394,22 @@ static void frstat_report(void) {
                (long long)g_fu_fight_frames, (long long)g_fu_fight_slow, (long long)g_fu_frames, (long long)g_fu_total, (long long)g_fu_linked, (long long)g_fu_made, (long long)g_fu_newsig, (double)g_fu_tk * 1000.0 / (double)fq.QuadPart, (long long)g_fu_slow, (long long)g_fu_slow_tex);
     }
     if (g_pt_on > 0 && g_pt_frames) {             /* HL_VK_PASSTIME */
-        double tot = 0;
-        for (int k = 0; k < g_pt_nkind; k++) tot += g_pt_ns[k];
+        double tot = 0, cmp = 0;
+        for (int k = 0; k < g_pt_nkind; k++) { tot += g_pt_ns[k]; if (g_pt_kind[k].what == 1 && !g_pt_kind[k].cf) cmp += g_pt_ns[k]; }
         printf("nvn_vk_pass: %lld frames with fighters, %.2f ms of GPU time per frame in marked segments; per kind (in the order of first use):\n", (long long)g_pt_frames, tot / 1e6 / (double)g_pt_frames);
         for (int k = 0; k < g_pt_nkind; k++) {
             PtKind *q = &g_pt_kind[k];
             char name[160];
             if (q->what == 1 && q->cf) snprintf(name, sizeof name, "compute dispatches, kind 0x%x (0x118 FSR, 0x11a.. ray tracing: nvn_vk_rt.c)", q->cf);
-            else if (q->what == 1) snprintf(name, sizeof name, "compute dispatches");
+            else if (q->what == 1) snprintf(name, sizeof name, "compute program #%d", q->w);
             else if (q->what == 2) snprintf(name, sizeof name, "present blit to the window %dx%d (and what follows it)", q->w, q->h);
             else snprintf(name, sizeof name, "pass %dx%d, %d colour (format 0x%x)%s%s", q->w, q->h, q->ncol, q->cf, q->depth ? " + depth" : "", q->win ? ", WINDOW TEXTURE" : "");
             printf("nvn_vk_pass:   %6.3f ms per frame (%4.1f %%), %5.1f segments and %6.1f draws per frame: %s\n", g_pt_ns[k] / 1e6 / (double)g_pt_frames, tot > 0 ? 100.0 * g_pt_ns[k] / tot : 0.0, (double)g_pt_cnt[k] / (double)g_pt_frames, (double)g_pt_draws[k] / (double)g_pt_frames, name);
+            printf("nvn_vk_pass:     longest segment %.3f ms", g_pt_maxns[k] / 1e6);
+            if (g_pt_hbuf) printf("; in the %lld command buffers over %.0f ms: %.3f ms per such buffer", (long long)g_pt_hbuf, PT_HEAVY_MS, g_pt_hns[k] / 1e6 / (double)g_pt_hbuf);
+            printf("\n");
         }
+        printf("nvn_vk_pass: the game's compute dispatches in all (without FSR and ray tracing): %.3f ms per frame\n", cmp / 1e6 / (double)g_pt_frames);
     }
 }
 static void vkd_shutdown(void) {

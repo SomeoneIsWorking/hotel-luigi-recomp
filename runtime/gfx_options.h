@@ -28,13 +28,14 @@ typedef struct {
                              * mip maps (nvn_vk_draw.c sampler_get); env HL_TEXTURE_LOD_BIAS wins */
     int model_lod_high;     /* [witchtime] model_lod = game (0) | highest (1); game_shim_eh.c h_model_lod through HL_MODEL_LOD */
     int no_film_grain;      /* [witchtime] film_grain = on (the game's own) | off; nvn_vk_m4.c stage_fx */
+    int no_deband;          /* [moonriver] issue 74: deband = on (default) | off; nvn_vk_draw.c deband_want (env HL_DEBAND wins) */
     float aspect_ratio;     /* [witchtime] aspect_ratio = 16:9 (0: the game's own) | auto (-1: the monitor's shape, gfx_aspect_window) | <w>:<h>: the shape of the game's screen, at the next start; handed on as
                              * RECOMPS_ASPECT (game_shim_eh.c, r2_imports.c, nvn_vk_draw.c rs_xstretch), which wins when set */
     int hud_centre;         /* [witchtime] hud_area = screen (0: wider than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);
                              * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c h_ui_element) */
     int hide_hud;           /* [lm3] hud = on | off (1: no health, money or map in story play; game_shim_eh.c hud_hidden through lm3_imports.c), live (#118) */
     int upscaler;           /* [witchtime] issue 118: upscaler = off (0) | 1..5 FSR 3.1 (native AA .. ultra performance) | 6..10 DLSS (DLAA .. ultra performance)
-                               | 11..15 FSR 4 (native AA .. ultra performance); env HL_UPSCALER wins */
+                               | 11..15 FSR 4 (native AA .. ultra performance) | 16..20 XeSS (native AA .. ultra performance); env HL_UPSCALER wins */
     float sharpness;        /* [witchtime] sharpness = 0 .. 100 (0 = off; RCAS after any upscaler, nvn_vk_fsr.c); env HL_SHARPNESS wins */
     int frame_gen_no_hud;   /* [witchtime] frame_generation_hud = on | off: off = generator is not given the picture without the HUD (nvn_vk_fg.c fg_draw) */
     int frame_gen_on, frame_gen_kind;      /* [witchtime] the file's frame_generation = off | on and frame_generator = fsr (1) | dlss (2) */
@@ -43,6 +44,7 @@ typedef struct {
     char language[16];      /* [lm3] language = auto ("") | en-US | en-GB | es | es-419 | fr | fr-CA | de | it | nl | ja | ko | zh-Hans | zh-Hant;
                              * env HL_LANGUAGE wins; read by nnmisc.c desired_language */
     int surround;           /* [lm3] #132 audio_output = stereo (0) | surround (1: the game's 6 channels go to the device, nnaudio.c); env HL_AUDIO_CHANNELS wins */
+    float volume;           /* volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
     int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
 } GfxOptions;

@@ -930,7 +930,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     for (unsigned n = 1, ib = 0; n < 18; n++) {    /* the vertex stage's buffers lead draw_prepare's list, in this order */
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
-        if (!b->zero && b->buf != R.ring) { H.left_out++; return; }
+        if (!b->zero && b->buf != R.ring && b->buf != R.ring_gpu) { H.left_out++; return; }      /* (ring_gpu: the ring's video-memory mirror, HL_VK_RING_DEV) */
         e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size; e->nb++;
         if (is_st && n != 3) {                     /* hash every non-c3 constant buffer's contents from cached system RAM */
             uint64_t bn = ((uint64_t)n << 32) | (b->zero ? 0u : (uint32_t)b->size);
@@ -1028,7 +1028,7 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
     if (!inst) inst = 1;
     count -= count % 3;
     uint64_t nv = (uint64_t)count * inst;
-    if (!count || (indexed && ib != R.ring && !ikept)) { H.left_out++; return; }
+    if (!count || (indexed && ib != R.ring && ib != R.ring_gpu && !ikept)) { H.left_out++; return; }
     if (((uint64_t)ls->verts + nv) * (RT_VF * 4) > (ls == &H.main ? H.geo.vb.size : 256ull << 20)) { H.over++; return; }
     if (ikept && ikept->busy < R.serial + 256) ikept->busy = R.serial + 256;
     RtDraw *rd = &ls->d[ls->n];

@@ -9,7 +9,7 @@
       "label": "Your copy of Luigi's Mansion 3 (0100DCA0064A6000): its .xci or .nsp, or an extracted 1.4.0 dump (the folder with exefs and romfs inside).",
       "formats": [
         { "type": "folder" },
-        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys"] }
+        { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys", "title-keys"] }
       ],
       "check": { "ids": ["0100DCA0064A6000"] }
     },
@@ -21,6 +21,7 @@
       "formats": [{ "type": "file", "extensions": ["nsp"] }]
     },
     { "id": "keys", "label": "Your console's prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
+    { "id": "title-keys", "label": "Your console's title.keys (only for a package with a personalised ticket)", "role": "key", "optional": true, "formats": [{ "type": "file", "extensions": ["keys"] }] },
     {
       "id": "dlss",
       "label": "NVIDIA DLSS library (nvngx_dlss.dll, optional; for DLAA / DLSS upscaling on Windows RTX GPUs)",
@@ -30,7 +31,7 @@
   ],
   "prepare": {
     "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
-    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}"],
+    "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
     "keeps_copy": true,
@@ -79,7 +80,7 @@
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save files.", "open": "saves" },
     { "id": "mods", "label": "Mods", "help": "Code mods (.pchtxt) and data mods. Changing a code mod rebuilds part of the game.", "open": "mods" },
-    { "id": "logs", "label": "Logs", "help": "The game's log, for bug reports.", "open": "logs" }
+    { "id": "logs", "label": "Logs", "help": "The game's logs from its last five runs, for a bug report.", "open": "logs" }
   ],
   "config": [
     { "id": "main", "format": "ini", "file": [{ "path": "{install}/config/graphics.ini" }] },
@@ -292,6 +293,15 @@
       "defaults": { "film_grain": "on" }
     },
     {
+      "id": "deband", "label": "Debanding", "group": "Graphics",
+      "help": "Smooths the colour bands of dark fog, glows and walls. Not on macOS yet.",
+      "choices": [
+        { "label": "On", "set": { "deband": "on" } },
+        { "label": "Off", "set": { "deband": "off" } }
+      ],
+      "defaults": { "deband": "on" }
+    },
+    {
       "id": "hdr", "label": "HDR", "group": "Graphics",
       "help": "Auto follows the desktop's HDR. Lights go above white.",
       "choices": [
@@ -300,6 +310,15 @@
         { "label": "On", "set": { "hdr": "on" } }
       ],
       "defaults": { "hdr": "auto" }
+    },
+    {
+      "id": "hdr_format", "label": "HDR format", "group": "Graphics", "advanced": true,
+      "help": "HDR10 (10-bit PQ) or scRGB (16-bit linear float).",
+      "choices": [
+        { "label": "HDR10", "set": { "hdr_format": "hdr10" } },
+        { "label": "scRGB", "set": { "hdr_format": "scrgb" } }
+      ],
+      "defaults": { "hdr_format": "hdr10" }
     },
     {
       "id": "hdr_paper_white", "label": "HDR white", "group": "Graphics", "advanced": true,
@@ -329,6 +348,15 @@
         { "label": "4000 nits", "set": { "hdr_peak": "4000" } }
       ],
       "defaults": { "hdr_peak": "auto" }
+    },
+    {
+      "id": "hdr_gamma", "label": "HDR gamma", "group": "Graphics", "advanced": true,
+      "help": "Gamma 2.2 (deep blacks) or sRGB (lighter darks).",
+      "choices": [
+        { "label": "Gamma 2.2", "set": { "hdr_gamma": "2.2" } },
+        { "label": "sRGB", "set": { "hdr_gamma": "srgb" } }
+      ],
+      "defaults": { "hdr_gamma": "2.2" }
     },
     {
       "id": "button_prompts", "label": "Button prompts", "group": "Controls", "in": "controllers",
@@ -417,6 +445,22 @@
         { "label": "5.1 surround", "set": { "audio_output": "surround" } }
       ],
       "defaults": { "audio_output": "stereo" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "General",
+      "help": "100 % is the game's own level. Above it the loudest passages can distort.",
+      "choices": [
+        { "label": "Muted", "set": { "volume": "0" } },
+        { "label": "25 %", "set": { "volume": "25" } },
+        { "label": "50 %", "set": { "volume": "50" } },
+        { "label": "75 %", "set": { "volume": "75" } },
+        { "label": "100 %", "set": { "volume": "100" } },
+        { "label": "125 %", "set": { "volume": "125" } },
+        { "label": "150 %", "set": { "volume": "150" } },
+        { "label": "175 %", "set": { "volume": "175" } },
+        { "label": "200 %", "set": { "volume": "200" } }
+      ],
+      "defaults": { "volume": "100" }
     }
   ]
 }

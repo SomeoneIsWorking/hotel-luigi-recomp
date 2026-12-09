@@ -70,11 +70,11 @@ struct SettingDef {
 	const char *file = "/graphics.ini", *section = "";
 };
 #if defined(_WIN32)
-#define UPSCALER_NOTE "FSR 3.1, DLSS or FSR 4 (DLSS and FSR 4 need their files, below)"
+#define UPSCALER_NOTE "FSR 3.1, DLSS, FSR 4 or XeSS (DLSS, FSR 4 and XeSS need their files, below)"
 #elif defined(__linux__) && defined(__x86_64__)
-#define UPSCALER_NOTE "FSR 3.1, DLSS or FSR 4 (DLSS needs its file, below; FSR 4: Windows)"
+#define UPSCALER_NOTE "FSR 3.1, DLSS, FSR 4 or XeSS (DLSS needs its file, below; FSR 4, XeSS: Windows)"
 #else
-#define UPSCALER_NOTE "FSR 3.1 (DLSS: Windows and Linux PCs; FSR 4: Windows)"
+#define UPSCALER_NOTE "FSR 3.1 (DLSS: Windows and Linux PCs; FSR 4, XeSS: Windows)"
 #endif
 // The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
 const std::vector<SettingDef>& setting_defs()
@@ -97,11 +97,14 @@ const std::vector<SettingDef>& setting_defs()
 			{{"1", "1x (Native)"}, {"2", "2x (High)"}, {"4", "4x (Ultra)"}}, 1, "1"},
 		{"ray_tracing", "Ray tracing (Experimental)", "Experimental Vulkan hardware ray tracing (Path tracing or Hybrid); press F6 in-game to cycle live",
 			{{"off", "Off"}, {"path_tracing", "Path tracing"}, {"hybrid", "Hybrid"}}, 1, "off"},
+		{"deband", "Debanding", "Smooths the colour bands of dark fog, glows and walls (not on macOS yet)", {{"on", "On"}, {"off", "Off"}}, 1},
 		{"hdr", "HDR", "Auto follows the desktop's HDR; lights go above white", {{"auto", "Auto"}, {"off", "Off"}, {"on", "On"}}, 1},
+		{"hdr_format", "HDR format", "HDR10 (10-bit PQ) or scRGB (16-bit linear float)", {{"hdr10", "HDR10"}, {"scrgb", "scRGB"}}, 1},
 		{"hdr_paper_white", "HDR white", "The game's white with HDR on; Auto is the desktop's",
 			{{"auto", "Auto"}, {"100", "100 nits"}, {"150", "150 nits"}, {"200", "200 nits"}, {"250", "250 nits"}, {"300", "300 nits"}, {"400", "400 nits"}}, 1},
 		{"hdr_peak", "HDR peak", "Your monitor's peak brightness, for the scene's lights",
 			{{"auto", "Auto"}, {"400", "400 nits"}, {"600", "600 nits"}, {"800", "800 nits"}, {"1000", "1000 nits"}, {"1500", "1500 nits"}, {"2000", "2000 nits"}, {"4000", "4000 nits"}}, 1},
+		{"hdr_gamma", "HDR gamma", "Gamma 2.2 (deep blacks) or sRGB (lighter darks)", {{"2.2", "Gamma 2.2"}, {"srgb", "sRGB"}}, 1},
 		{"aspect_ratio", "Picture shape", "Wider shows more at the sides; Auto is the screen's",
 			{{"16:9", "16:9"}, {"auto", "Auto"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
@@ -109,7 +112,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3 Native AA"}, {"fsr3_quality", "FSR 3 Quality"}, {"fsr3_balanced", "FSR 3 Balanced"}, {"fsr3_performance", "FSR 3 Performance"}, {"fsr3_ultra_performance", "FSR 3 Ultra Performance"},
 			 {"dlaa", "DLAA"}, {"dlss_quality", "DLSS Quality"}, {"dlss_balanced", "DLSS Balanced"}, {"dlss_performance", "DLSS Performance"}, {"dlss_ultra_performance", "DLSS Ultra Performance"},
-			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"}}, 2},
+			 {"fsr4", "FSR 4 Native AA"}, {"fsr4_quality", "FSR 4 Quality"}, {"fsr4_balanced", "FSR 4 Balanced"}, {"fsr4_performance", "FSR 4 Performance"}, {"fsr4_ultra_performance", "FSR 4 Ultra Performance"},
+			 {"xess", "XeSS Native AA"}, {"xess_quality", "XeSS Quality"}, {"xess_balanced", "XeSS Balanced"}, {"xess_performance", "XeSS Performance"}, {"xess_ultra_performance", "XeSS Ultra Performance"}}, 2},
 		{"sharpness", "Sharpness", "Sharpens the picture after the upscaler (needs Upscaling on)",
 			{{"0", "Off"}, {"20", "20 %"}, {"40", "40 %"}, {"60", "60 %"}, {"80", "80 %"}, {"100", "100 %"}}, 2},
 		{"frame_generation", "Frame generation", "Experimental, Windows; twice the frame rate (needs Upscaling and DLSS or FSR 4 files)", {{"off", "Off"}, {"on", "On"}}, 2},
@@ -132,6 +136,8 @@ const std::vector<SettingDef>& setting_defs()
 			 {"zh-Hans", "Chinese (Simp.)"}, {"zh-Hant", "Chinese (Trad.)"}},
 			4},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
+		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
+			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
 		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
@@ -229,7 +235,7 @@ const char* start_error(const std::string& repo)
 	return build_command(repo, "setup").empty() ? NO_BUILD_TOOL : "The build tool cannot be started.";
 }
 
-// The vendors' upscaler files: hlbuild runtimes downloads them, once the player pressed Get DLSS / Get FSR 4 under the
+// The vendors' upscaler files: hlbuild runtimes downloads them, once the player pressed Get DLSS / Get FSR 4 / Get XeSS under the
 // licence the Upscaling tab names, in the background; one download at a time. gen counts its changes for tick().
 struct VendorFetch {
 	std::mutex m;
@@ -244,7 +250,7 @@ VendorFetch& vendor_fetch()
 }
 #if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
 // A file the game takes, pinned or the player's own, where it looks: the folder above its build/, then build/
-// (runtime/nvn_vk_dlss.c dlss_find, nvn_vk_fsr4.c fsr4_find). prefix: any file whose name starts so.
+// (runtime/nvn_vk_dlss.c dlss_find, nvn_vk_fsr4.c fsr4_find, nvn_vk_xess.c xess_find). prefix: any file whose name starts so.
 bool game_has(const Paths& p, const std::string& name, bool prefix = false)
 {
 	for (const std::string& dir : {p.data, p.build})
@@ -318,7 +324,10 @@ int prepare_build(const char* argv0, const std::vector<std::string>& args)
 		return runner.exit_code;
 	}
 	std::ofstream(stamp, std::ios::binary) << HL_VERSION;
-	std::printf("progress 1 Built from your dump\n");
+	if (runner.runtimes_failed)                  // a good build all the same: say so, or the DLSS / FSR 4 ticks seem to have worked
+		std::printf("progress 1 Built from your dump, but the DLSS / FSR 4 files did not download (the game runs FSR 3.1). Prepare again to retry.\n");
+	else
+		std::printf("progress 1 Built from your dump\n");
 	return 0;
 }
 
@@ -491,6 +500,10 @@ bool App::create_window()
 		return false;
 	}
 	gpu_claimed = true;
+	// mailbox when there is one: KWin 6.8 gave a FIFO window 20 frames a second. Mailbox does not wait for the display,
+	// so run() keeps the frames to its refresh
+	if (SDL_WindowSupportsGPUPresentMode(gpu, window, SDL_GPU_PRESENTMODE_MAILBOX))
+		SDL_SetGPUSwapchainParameters(gpu, window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_MAILBOX);
 	return true;
 }
 
@@ -646,6 +659,7 @@ void App::bind_model()
 	c.Bind("vendor_why", &vendor_why);
 	c.Bind("get_dlss", &get_dlss);
 	c.Bind("get_fsr4", &get_fsr4);
+	c.Bind("get_xess", &get_xess);
 	c.Bind("vendor_row", &vendor_row);
 	// footer hints: by the label on the button, as confirm and back in handle() go
 	c.BindFunc("glyph_ok", [this](Rml::Variant& v) { v = Rml::String(prompts == 4 ? "gen:glyph?n=enter&c=ffffff" : prompts == 2 ? "gen:glyph?n=cross&c=ffffff" : "gen:glyph?n=a&c=ffffff"); });
@@ -690,6 +704,7 @@ void App::bind_model()
 	c.BindEventCallback("remove_textures", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { remove_textures(); });
 	c.BindEventCallback("get_dlss", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("nvidia"); });
 	c.BindEventCallback("get_fsr4", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("amd"); });
+	c.BindEventCallback("get_xess", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { get_runtimes("intel"); });
 	c.BindEventCallback("create_shortcut", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		// the release's own launcher at the top, which an update keeps in place; a checkout without one: this program
 		// started from an AppImage: the AppImage, as its mounted folder moves every time
@@ -734,12 +749,16 @@ void App::bind_model()
 
 int App::run()
 {
+	double drawn_at = 0;
 	while (running)
 	{
 		SDL_Event ev;
-		// while an animation plays RmlUi asks for the next frame at once; the swapchain's vsync paces it
+		// one frame per display refresh: an animation asks RmlUi for the next frame at once, and mailbox does not wait
+		const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+		const double frame = 1 / double(mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
+		const int due = std::max(0, int(std::ceil((drawn_at + frame - now_seconds()) * 1000)));
 		const bool animating = ctx->GetNextUpdateDelay() <= 0 || leaving || want_focus;
-		const int wait = animating ? 1 : runner.running() ? 30 : 100;
+		const int wait = animating || dirty ? due : runner.running() ? 30 : 100;
 		if (SDL_WaitEventTimeout(&ev, wait))
 		{
 			dirty = true;
@@ -755,9 +774,12 @@ int App::run()
 			play();
 			dirty = true;
 		}
+		if (now_seconds() < drawn_at + frame)
+			continue;                        // dirty stays set: drawn at the next refresh
 		if (dirty || animating || ctx->GetNextUpdateDelay() <= 0)
 		{
 			dirty = false;
+			drawn_at = now_seconds();
 			draw();
 		}
 	}
@@ -1465,7 +1487,7 @@ void App::refresh_settings()
 	for (const char* v : {"tex_note", "tex_action", "tex_remove", "tex_switch"})
 		model.DirtyVariable(v);
 
-	// DLSS on Windows and Linux, FSR 4 on Windows (hlbuild runtimes has their files), where the game looks (game_has)
+	// DLSS on Windows and Linux, FSR 4 and XeSS on Windows (hlbuild runtimes has their files), where the game looks (game_has)
 	VendorFetch& vf = vendor_fetch();
 	int gen;    // taken before the files are looked at: a download ending after that is shown at the next tick
 	{
@@ -1484,23 +1506,31 @@ void App::refresh_settings()
 #endif
 #ifdef _WIN32
 	const bool fsr4 = game_has(paths, "amd_fidelityfx_loader_vk.dll") && game_has(paths, "amd_fidelityfx_upscaler_vk.dll");
-	const char* ready = !dlss && !fsr4 ? "Not downloaded" : !fsr4 ? "DLSS is ready, FSR 4 not downloaded" : !dlss ? "FSR 4 is ready, DLSS not downloaded" : "DLSS and FSR 4 are ready";
+	const bool xess = game_has(paths, "libxess.dll");
+	std::string ready_s;
+	const std::pair<bool, const char*> have[3] = {{dlss, "DLSS"}, {fsr4, "FSR 4"}, {xess, "XeSS"}};
+	for (const auto& h : have)
+		if (h.first)
+			ready_s += (ready_s.empty() ? "" : ", ") + std::string(h.second);
+	ready_s = ready_s.empty() ? "Not downloaded" : ready_s + (dlss && fsr4 && xess ? ": all ready" : " ready; the rest not downloaded");
+	const char* ready = ready_s.c_str();
 #else
-	const bool fsr4 = true;
+	const bool fsr4 = true, xess = true;
 	const char* ready = dlss ? "DLSS is ready" : "Not downloaded";
 #endif
 	std::lock_guard<std::mutex> l(vf.m);
 	vendor_seen = gen;
 	get_dlss = !vf.busy && !dlss;
 	get_fsr4 = !vf.busy && !fsr4;
-	const bool failed = !vf.busy && !vf.said.empty() && (!dlss || !fsr4);
+	get_xess = !vf.busy && !xess;
+	const bool failed = !vf.busy && !vf.said.empty() && (!dlss || !fsr4 || !xess);
 	vendor_why = failed ? vf.said : "";        // the whole reason, on the line under the list; the row's note is one line
 	vendor_note = vf.busy ? "Downloading…" : failed ? "Not downloaded: the reason is below" : ready;
-	for (const char* v : {"vendor_note", "vendor_why", "get_dlss", "get_fsr4", "vendor_row"})
+	for (const char* v : {"vendor_note", "vendor_why", "get_dlss", "get_fsr4", "get_xess", "vendor_row"})
 		model.DirtyVariable(v);
 }
 
-// Get DLSS / Get FSR 4: the player accepted that vendor's licence (the Upscaling tab names it under the list)
+// Get DLSS / Get FSR 4 / Get XeSS: the player accepted that vendor's licence (the Upscaling tab names it under the list)
 void App::get_runtimes(const char* vendor)
 {
 	std::vector<std::string> argv = build_command(paths.repo, "runtimes");
@@ -1969,7 +1999,14 @@ void App::play()
 		close_log();
 		run_in_process(g, paths, window, !play_only);    // does not come back
 	}
+	// #162: the game opens the pads itself, and a Switch 2 pad's USB interface (libusb on WinUSB) opens in one program
+	// at a time: held here, the game got a raw, silent joystick. The pads come back (SDL_EVENT_GAMEPAD_ADDED) after it
+	for (SDL_Gamepad* p : pads)
+		SDL_CloseGamepad(p);
+	pads.clear();
+	SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 	returned_code = run_child(paths, window, program);
+	SDL_InitSubSystem(SDL_INIT_GAMEPAD);
 	program = 0, after_switch = false;
 	if (returned_code == PROGRAM_SWITCH_EXIT && (program = program_switch_target(paths)) >= 0)
 	{                                            // ExecuteProgram: the program it asked for, at once (tick() plays it)
