@@ -235,6 +235,22 @@ int main(int argc, char **argv) {
         assert(lit > 50 && !strcmp(g_perf, "60 fps  16.7 ms"));
         assert(gfx_option_set("frame_time_overlay", "off") && !pcmenu_kind());
     }
+    {   /* issue 189: the note (what F6 switched ray tracing to): shown without the overlay, beside it with it, gone when its time is over; every mode's words in the font's subset */
+        int r[4], W = 1280, H = 720, w0;
+        unsigned gen;
+        static const char *const k_modes[] = {"ray tracing: path tracing", "ray tracing: occlusion shadows bounce light reflections", "ray tracing: OFF"};
+        for (int m = 0; m < 3; m++) for (const char *c = k_modes[m]; *c; c++) assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_head, *c));
+        assert(stbtt_FindGlyphIndex(&g_f_head, '|'));
+        pcmenu_note(k_modes[2]);
+        assert(pcmenu_kind() == 2 && pcmenu_panel_size(W, H, r, &gen) && r[0] > W / 2 && r[0] + r[2] <= W);
+        w0 = r[2];
+        assert(gfx_option_set("frame_time_overlay", "on") && pcmenu_panel_size(W, H, r, &gen) && r[2] > w0);      /* "60 fps  16.7 ms  |  ray tracing: OFF" */
+        pcmenu_note(k_modes[1]);                           /* the longest one still fits the picture */
+        assert(pcmenu_panel_size(W, H, r, &gen) && r[0] >= 0 && r[0] + r[2] <= W);
+        g_note_until = 0;                                  /* its time is over: the overlay alone, drawn again */
+        assert(pcmenu_kind() == 2 && pcmenu_panel_size(W, H, r, &gen) && r[2] < w0);
+        assert(gfx_option_set("frame_time_overlay", "off") && !pcmenu_kind());
+    }
     {   /* language row: all 14 labels render in the embedded font subset, writes to graphics.ini, requires restart */
         int lr = row_of("language");
         assert(lr >= 0 && row_count(lr) == 14 && k_rows[lr].apply == A_RESTART);

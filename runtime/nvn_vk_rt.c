@@ -154,12 +154,13 @@ static float rt_env(const char *name, float def) {
 static int rt_on(void) { return H.ext && H.ok >= 0; }
 /* What runs now: bit 0 the occlusion, bit 1 the shadows, bit 2 the bounce light, bit 3 the reflections (only with the bounce light), bit 4 path
  * tracing (HL_RT_PT, on: with bits 2 and 3; the lamps' direct light is traced too and replaces the game's light image, so bits 0 and 1 are off). Else from
- * HL_RT_AO / HL_RT_SHADOWS / HL_RT_GI / HL_RT_REFL (all on); the F6 key steps through all, occlusion, shadows, bounce light, that with reflections, off, while the game runs (rt_present; the window's title says which).
+ * HL_RT_AO / HL_RT_SHADOWS / HL_RT_GI / HL_RT_REFL (all on); the F6 key steps through all, occlusion, shadows, bounce light, that with reflections, off, while the game runs (rt_present; the window's title says which, and a note at the top right of the picture for a few seconds: pcmenu_note).
  * F7 opens the light editor for the hand-placed lights (rt_edit, above rt_rooms_load).
  * TEST: HL_RT_ALT=<n>: off in every second run of n frames, so one run's pictures hold both.
  * Off is the game's own picture, but not a game that never had it on: a light stage translated for the mask stays, and reads
  * "keep the shadow map's answer" (H.none). */
 extern const char *display_title_note;             /* display.c */
+void pcmenu_note(const char *t);                   /* pcmenu.c: a few seconds at the top right of the picture */
 extern volatile LONG pcmenu_rt_key;                /* pcmenu.c pcmenu_gate: F6 presses, read on the pad's thread */
 static int g_rt_mode = -1, g_rt_alt;
 static int rt_mode(void) {
@@ -2263,12 +2264,14 @@ static void rt_present(void) {                     /* a frame ends (before fsr_p
     H.lights = H.lights_frame; H.lights_frame = 0;
     if (rt_on()) {                                 /* F6: the next of both, occlusion only, shadows only, off */
         static char name[96];
+        int key = InterlockedExchange(&pcmenu_rt_key, 0) != 0;
         rt_mode();
-        if (InterlockedExchange(&pcmenu_rt_key, 0)) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;      /* path tracing, the four effects on the game's lighting, occlusion, shadows, bounce light, that + reflections, off */
+        if (key) g_rt_mode = g_rt_mode == 28 ? 15 : g_rt_mode == 15 ? 1 : g_rt_mode == 1 ? 2 : g_rt_mode == 2 ? 4 : g_rt_mode == 4 ? 12 : g_rt_mode == 12 ? 0 : 28;      /* path tracing, the four effects on the game's lighting, occlusion, shadows, bounce light, that + reflections, off */
         else if (name[0]) goto named;
         if (g_rt_mode & 16) snprintf(name, sizeof name, " - ray tracing: path tracing");
         else snprintf(name, sizeof name, " - ray tracing:%s%s%s%s%s", g_rt_mode & 1 ? " occlusion" : "", g_rt_mode & 2 ? " shadows" : "", g_rt_mode & 4 ? " bounce light" : "", (g_rt_mode & 12) == 12 ? " reflections" : "", g_rt_mode & 7 ? "" : " OFF");
         printf("nvn_vk_rt: frame %lld:%s\n", (long long)F.frame, name + 2); fflush(stdout);
+        if (key) pcmenu_note(name + 3);            /* issue 189: on screen too, a fullscreen window has no title */
         named: display_title_note = name;
         rt_edit();
         rt_cmd();
