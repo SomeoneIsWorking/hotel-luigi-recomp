@@ -130,8 +130,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         };
         match k {
             "--dump" => a.dump = Some(val()?),
-            "--update" => a.update = Some(abspath(&val()?)),
-            "--keys" => a.keys = Some(abspath(&val()?)),
+            "--update" => a.update = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)), // empty: not given (a mounted AppImage's cwd changes each start, #184)
+            "--keys" => a.keys = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)),
             "--title-keys" => a.title_keys = Some(val()?).filter(|v| !v.is_empty()).map(|v| abspath(&v)), // empty: not given
             "--jobs" => a.jobs = Some(val()?.parse().map_err(|_| "argument --jobs: invalid int value".to_string())?),
             "--only" | "--from" => {
@@ -1368,5 +1368,14 @@ mod tests {
         assert_eq!(p(&["--title-keys", "title.keys"]), Some(abspath("title.keys")));
         assert_eq!(p(&["--title-keys="]), None); // RecompLauncher's input left empty
         assert_eq!(p(&[]), None);
+    }
+
+    #[test]
+    fn parse_empty_update_and_keys() {
+        // RecompLauncher passes optional inputs left empty as --update= (not the cwd: a mounted AppImage's changes each start)
+        let a = parse(&["--update=".to_string(), "--keys=".to_string()]).unwrap();
+        assert_eq!((a.update, a.keys), (None, None));
+        let a = parse(&["--update=u.nsp".to_string(), "--keys=prod.keys".to_string()]).unwrap();
+        assert_eq!((a.update, a.keys), (Some(abspath("u.nsp")), Some(abspath("prod.keys"))));
     }
 }
