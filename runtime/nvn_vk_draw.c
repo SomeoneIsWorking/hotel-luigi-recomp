@@ -3028,6 +3028,7 @@ static uint32_t stage_fnv(Stage *st) {
 }
 static int g_filter_draw;
 static int g_hud_mid_draw;
+static int g_vboo_3d_draw;         /* [lm3] the Virtual Boo's 3D menu, narrower than 16:9 (below) */
 #define UI_VS_FNV 0x0cb739e1u      /* [lm3] the vertex stage of the game's UI and HUD quads */
 /* [witchtime] The game's dither (objects near the camera fade through a screen-door pattern): the fragment stage samples a
  * small tiled texture at gl_FragCoord / its size and discards against it. On a scaled image gl_FragCoord is given in the
@@ -3259,7 +3260,11 @@ static void set_dynamic_state(void) {
     if (sw > R.pass_w - sx) sw = R.pass_w - sx; if (sh > R.pass_h - sy) sh = R.pass_h - sy;
     n.sc.offset.x = sx; n.sc.offset.y = sy; n.sc.extent.width = (uint32_t)(sw > 0 ? sw : 0); n.sc.extent.height = (uint32_t)(sh > 0 ? sh : 0);
     if (g_filter_draw) { float k = rs_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [witchtime] the screen filter (stage_fnv) */
-    if (g_hud_mid_draw) { float k = 1.0f / rs_xstretch(); n.vp.x -= n.vp.width * (k - 1.0f) * 0.5f; n.vp.width *= k; }      /* [lm3] the Virtual Boo's flat texts */
+    if (g_hud_mid_draw) {      /* [lm3] the Virtual Boo's flat texts in the middle 16:9 band, with its 3D menu (draw_prepare) */
+        float p = rs_pic_xstretch(), kx = p > 1.0f ? 1.0f / p : 1.0f, ky = p < 1.0f ? p : 1.0f;      /* wider: narrower; narrower: lower, as the 3D menu (vboo_ubo_ref) */
+        n.vp.x -= n.vp.width * (kx - 1.0f) * 0.5f; n.vp.width *= kx;
+        n.vp.y -= n.vp.height * (ky - 1.0f) * 0.5f; n.vp.height *= ky;      /* vp.height is negative (y up): the same centring */
+    }
     if (g_movie_draw && R.pass_w > 0 && R.pass_h > 0) {      /* [witchtime] the movie in a centred 16:9 box (resolve_sampler) */
         int bw = R.pass_w, bh = R.pass_h;
         if ((double)R.pass_w * 9 > (double)R.pass_h * 16) bw = (int)((double)R.pass_h * 16 / 9 + 0.5); else bh = (int)((double)R.pass_w * 9 / 16 + 0.5);
@@ -5282,6 +5287,17 @@ static void shadow_ubo_ref(uint64_t addr, uint64_t size, unsigned n, uint8_t wma
     g_rs_sh_ubo++;
     b->zero = 0; b->buf = R.ring_gpu; b->off = off; b->size = size;
 }
+/* [lm3] the Virtual Boo's 3D menu narrower than 16:9 (g_vboo_3d_draw, draw_prepare): a copy of the UI vertex stage's
+ * constants whose matrix (column-major: clip x from c[0] c[4] c[8] c[12], y from c[1] c[5] c[9] c[13]) gives x and y
+ * rs_pic_xstretch x as large. A smaller viewport would not do: the menu reaches past the clip volume and is cut there. */
+static void vboo_ubo_ref(uint64_t addr, uint64_t size, BufRef *b) {
+    static uint8_t tmp[4096];
+    if (size < 0x40 || size > sizeof tmp) { uint64_t sal = V.props.limits.minStorageBufferOffsetAlignment ? V.props.limits.minStorageBufferOffsetAlignment : 1; buf_ref(addr, size, sal, b); return; }
+    memcpy(tmp, P(addr), (size_t)size);
+    float *c = (float *)tmp, p = rs_pic_xstretch();
+    for (int i = 0; i < 4; i++) { c[i * 4] *= p; c[i * 4 + 1] *= p; }
+    b->zero = 0; b->buf = R.ring_gpu; b->off = ring_raw(tmp, size); b->size = size;
+}
 static int draw_prepare(unsigned prim) {
     g_dw_n = 0;
     g_dp_fs_stores = 0;
@@ -5398,16 +5414,24 @@ static int draw_prepare(unsigned prim) {
     {   /* [lm3] aspect_ratio wider than 16:9: the Virtual Boo's menu is 3D and draws itself in the middle 16:9 (a 3D matrix
          * of the UI's vertex stage, into its own RGBA16F image), but its red shadow texts are flat HUD draws, which fill the
          * screen's width: they landed beside their buttons. In a frame with that 3D menu, the flat ones go to the middle too.
-         * shortcut: any 3D UI drawn into an RGBA16F image counts as the Virtual Boo; tell them apart if another screen moves. */
+         * shortcut: any 3D UI drawn into an RGBA16F image counts as the Virtual Boo; tell them apart if another screen moves.
+         * Narrower than 16:9 (16:10, a 1920x1200 laptop screen): the 3D menu is drawn for that shape into the 16:9 window
+         * texture, so it spreads past the middle 16:9 (x 1.11), and the flat texts stayed 16:9 beside it ("MapMap" in the
+         * pause menu). And the 3D menu itself was cut off at the left and right edges. So narrower than 16:9 the menu is drawn
+         * in the middle 16:9 band, as it is wider than 16:9: its 3D draws rs_pic_xstretch x as large (vboo_ubo_ref: the full
+         * width, 0.9 x the height at 16:10; the paused scene shows above and below, as it shows at the sides at 21:9), and the
+         * flat texts with it (set_dynamic_state: the same height; their width already is the band's). */
         static long long vboo_frame = -1;
-        int m = 0;
-        if (rs_xstretch() != 1.0f && R.ncol > 0 && R.col[0].tex && R.ubo[0][0].addr && R.ubo[0][0].size >= 0x40 && stage_fnv(&R.prog[0]->st[0]) == UI_VS_FNV) {
+        int m = 0, m3 = 0;
+        if (rs_pic_xstretch() != 1.0f && R.ncol > 0 && R.col[0].tex && R.ubo[0][0].addr && R.ubo[0][0].size >= 0x40 && stage_fnv(&R.prog[0]->st[0]) == UI_VS_FNV) {
             const float *c = (const float *)P(R.ubo[0][0].addr);
             int offscreen = R.col[0].tex->b.format == 0x3f;
-            if (c[11] == -1.0f) { if (offscreen) vboo_frame = nvn_front_frame_next(); }
-            else m = !offscreen && c[3] == 0.0f && c[15] == 1.0f && vboo_frame == nvn_front_frame_next();
+            int persp = c[3] != 0.0f || c[7] != 0.0f || c[11] != 0.0f || c[15] != 1.0f;      /* the matrix's w row (column-major) is not (0 0 0 1): 3D; c[11] is -1 only for the parts not turned (the Current Objective box is) */
+            if (persp) { if (offscreen) { vboo_frame = nvn_front_frame_next(); m3 = rs_pic_xstretch() < 1.0f; } }
+            else m = !offscreen && vboo_frame == nvn_front_frame_next();
         }
-        if (m != g_hud_mid_draw) { g_hud_mid_draw = m; R.dyn_dirty = 1; } }
+        if (m != g_hud_mid_draw) { g_hud_mid_draw = m; R.dyn_dirty = 1; }
+        if (m3 != g_vboo_3d_draw) { g_vboo_3d_draw = m3; R.dyn_dirty = 1; } }
     watch_fs(fs);                                  /* [witchtime] TEST ONLY: HL_VK_WATCHFS */
     int stores = 0;                                /* [witchtime] storage images, after the samplers in g_dtex */
     for (int j = 0; j < nsv; j++) { uint32_t im = sv[j]->images; while (im) { int k = __builtin_ctz(im); im &= im - 1; if (!resolve_image(sx[j], sv[j], k)) return 0; stores = 1; } }
@@ -5428,6 +5452,7 @@ static int draw_prepare(unsigned prim) {
             else if (n == 1 && st->ctl[3] && st->ctl[4]) { b->size = st->ctl[3]; b->off = ring_put((uint64_t)(uintptr_t)(st->code - 0x30 + st->ctl[4]), b->size); }
             else if (n >= 3 && R.ubo[s][n - 3].addr && R.ubo[s][n - 3].size) {
                 if (s == 1 && g_fs_shadow_w && (n == 6 || n == 3)) shadow_ubo_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, n, g_fs_shadow_w, sal, b);
+                else if (s == 0 && n == 3 && g_vboo_3d_draw) vboo_ubo_ref(R.ubo[0][0].addr, R.ubo[0][0].size, b);
                 else buf_ref(R.ubo[s][n - 3].addr, R.ubo[s][n - 3].size, sal, b);
             }
             else { b->zero = 1; b->buf = R.zero; b->off = 0; b->size = 65536; }
