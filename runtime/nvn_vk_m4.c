@@ -1237,7 +1237,7 @@ whole:;
     memset(ba, 0, sizeof ba);
     for (int i = 0; i < k->ncolor; i++) {
         const uint8_t *b = k->blend[i];
-        ba[i].blendEnable = k->blend_on >> i & 1; ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
+        ba[i].blendEnable = (k->blend_on >> i & 1) && k->cfmt[i] && fmt_can_blend((VkFormat)k->cfmt[i]); ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
         ba[i].srcColorBlendFactor = blend_factor(b[0]); ba[i].dstColorBlendFactor = blend_factor(b[1]); ba[i].srcAlphaBlendFactor = blend_factor(b[2]); ba[i].dstAlphaBlendFactor = blend_factor(b[3]);
         ba[i].colorBlendOp = blend_op(b[4]); ba[i].alphaBlendOp = blend_op(b[5]);
     }
