@@ -146,6 +146,8 @@ static const Row k_rows[] = {
      {"keep", "stretch"}, {"Keep shape", "Stretch"}, 0, 0},
     {"hud", "HUD", "Off: no health, money or map on screen in the story, for a clean picture. Menus, button prompts and talk stay.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "HL_HUD_UPSCALE", "off", A_LIVE, 0,
+     {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, 0, 0},
     {"scarescraper_timer", "ScareScraper timer", "Off: the floor clock in ScareScraper stands still, for a run without time pressure. A floor still ends when its goal is met. Applies at once.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"scarescraper_traps", "ScareScraper traps", "Off: with one player on this PC, a ScareScraper trap lets you go at once. Two or more players on this PC keep the traps. Applies at once.", NULL, "on", A_LIVE, 0,
@@ -317,7 +319,7 @@ static void menu_init(void) {                              /* the first opening:
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband") || !strcmp(r->key, "hud_upscale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);

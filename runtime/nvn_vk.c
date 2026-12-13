@@ -705,3 +705,4 @@ int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu
 #include "nvn_vk_xess.c"                                   /* [hotelluigi] Intel XeSS Super Resolution (libxess.dll) in FSR 3.1's place */
 #include "nvn_vk_fg.c"                                     /* [hotelluigi] issue 119: frame generation (AMD FSR and DLSS-G) */
 #include "nvn_vk_rt.c"                                     /* [hotelluigi] HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) */
+#include "nvn_vk_hudup.c"                                  /* [hotelluigi] GPU neural/EASU HUD texture upscaler (from Moon River #107) */
