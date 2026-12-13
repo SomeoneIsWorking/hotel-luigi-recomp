@@ -89,6 +89,8 @@ int lm3_debug_tick(Ctx *c, uint64_t pad); void lm3_debug_boot(void); int lm3_deb
  * state of the GameStateManager (*(main+0x1cea920): count, +8 the stack). Paused: closing the menu asks anyway. */
 __declspec(dllimport) extern volatile int game_hide_hud;
 __declspec(dllimport) extern volatile uint64_t game_hud_obj;
+__declspec(dllimport) extern volatile int game_ss_timer_off;      /* graphics.ini scarescraper_timer = off (#188; game_shim_eh.c h_tt_update) */
+__declspec(dllimport) extern volatile int game_ss_traps_off;      /* graphics.ini scarescraper_traps = off (#188; game_shim_eh.c h_trap_release_secs) */
 static void hud_option_tick(Ctx *c) {
     static int was = -1;
     int now = gfx_options()->hide_hud;
@@ -108,6 +110,8 @@ static void hid_GetNpadState_tick(Ctx *c) {
     g_pad_state(c);
     if (id) return;
     hud_option_tick(c);
+    game_ss_timer_off = gfx_options()->ss_timer_off;
+    game_ss_traps_off = gfx_options()->ss_traps_off;
     lm3_presence_tick(c);
     if (lm3_debug_on() && lm3_debug_tick(c, *(uint64_t *)(uintptr_t)(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18);      /* buttons and sticks, as nnhid.c pad_gate */
 }

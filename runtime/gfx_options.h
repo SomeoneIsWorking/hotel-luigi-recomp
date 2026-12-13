@@ -34,6 +34,8 @@ typedef struct {
     int hud_centre;         /* [witchtime] hud_area = screen (0: wider than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);
                              * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c h_ui_element) */
     int hide_hud;           /* [lm3] hud = on | off (1: no health, money or map in story play; game_shim_eh.c hud_hidden through lm3_imports.c), live (#118) */
+    int ss_timer_off;       /* [lm3] scarescraper_timer = on | off (1: the ScareScraper floor clock stands still; game_shim_eh.c h_tt_update through lm3_imports.c), live (#188) */
+    int ss_traps_off;       /* [lm3] scarescraper_traps = on | off (1: with one player on this PC, ScareScraper traps let go at once; game_shim_eh.c h_trap_release_secs / h_mimic_spit), live (#188) */
     int upscaler;           /* [witchtime] issue 118: upscaler = off (0) | 1..5 FSR 3.1 (native AA .. ultra performance) | 6..10 DLSS (DLAA .. ultra performance)
                                | 11..15 FSR 4 (native AA .. ultra performance) | 16..20 XeSS (native AA .. ultra performance); env HL_UPSCALER wins */
     float sharpness;        /* [witchtime] sharpness = 0 .. 100 (0 = off; RCAS after any upscaler, nvn_vk_fsr.c); env HL_SHARPNESS wins */

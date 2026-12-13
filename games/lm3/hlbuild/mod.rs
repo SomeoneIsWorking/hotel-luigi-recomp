@@ -25,6 +25,8 @@ pub const EXPORTS: &[&str] = &[
     "game_cam_seq",
     "game_hide_hud",
     "game_hud_obj",
+    "game_ss_timer_off",
+    "game_ss_traps_off",
 ];
 
 // ---- the one version this port handles
@@ -75,6 +77,12 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     // to the state the game itself uses before the save's mbHUDUnlocked is set (#118)
     (0x71000cf8f0, "hud_state_a"),
     (0x71000cf9d0, "hud_state_b"),
+    // the ScareScraper floor manager's per-frame update (one direct call, from 0x710073cd28): graphics.ini
+    // scarescraper_timer = off gives back what its countdown takes, so the floor clock stands still (#188)
+    (0x71006a6f90, "tt_update"),
+    // scarescraper_traps = off: with one player on this PC, ScareScraper traps let go at once (#188)
+    (0x71003a65d0, "trap_release_secs"),
+    (0x7100207920, "mimic_spit"),
     // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
     // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
     (0x71007a91e0, "job_try"),

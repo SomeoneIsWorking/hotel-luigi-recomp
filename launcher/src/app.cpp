@@ -135,6 +135,8 @@ const std::vector<SettingDef>& setting_defs()
 			 {"it", "Italian"}, {"nl", "Dutch"}, {"ja", "Japanese"}, {"ko", "Korean"},
 			 {"zh-Hans", "Chinese (Simp.)"}, {"zh-Hant", "Chinese (Trad.)"}},
 			4},
+		{"scarescraper_timer", "ScareScraper timer", "Off stops the floor clock in ScareScraper", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
+		{"scarescraper_traps", "ScareScraper traps", "Off lets a solo player go from traps at once", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},

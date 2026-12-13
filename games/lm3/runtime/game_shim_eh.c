@@ -4,6 +4,7 @@
  * (nncxxrt.c), so an exe works with either kind of DLL. */
 #include "game_shim.c"
 #include <stdlib.h>
+#include "ss_timer.h"
 
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 extern const NroResume resume_table_main[];
@@ -61,6 +62,64 @@ static int hud_hidden(Ctx *c) {
 }
 void h_hud_state_a(Ctx *c) { game_hud_obj = c->x[0]; if (!hud_hidden(c)) f_71000cf8f0(c); }
 void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
+
+/* graphics.ini scarescraper_timer = off (#188; lm3_imports.c hands it over each pad read): the ScareScraper floor clock
+ * stands still. The ScareScraper ("TeamTerror") manager S = *(main+0x1c69c60), one per floor, keeps the floor's time left
+ * as a float at S+0xf4 (300 s, 120 s or 600 s by floor type, tables main+0x14810b0 / +0x14810e0). Its per-frame update
+ * (main+0x6a6f90, S in x0, dt in s0; one caller) counts it down while the floor runs, only on the session's host, as
+ * max(t - dt, 0), and copies ceil(t) to the whole seconds of cogNetGameRules (*(S+0x40), +0x28) when they change: that
+ * moves the HUD clock, the 30 / 10 s warnings and, at 0, time-up. Here t starts the update on a whole second and gets
+ * back what the countdown took, so the whole seconds never change. A clock picked up adds time only up to the start value
+ * (the cap table equals the start table), and on the 300 s and 600 s floors none drop while 240 s or more are left, so
+ * with the clock held they don't matter. The seconds the game would have counted go on to the floor's elapsed seconds (rules+0x2c), which time the
+ * floor's scheduled events, as the game adds them at main+0x6a7468. Hotel Luigi has no play between machines, so
+ * everyone in the run is on this PC. */
+__declspec(dllexport) volatile int game_ss_timer_off;
+void f_71006a6f90(Ctx *c);
+void h_tt_update(Ctx *c) {
+    static uint64_t last;
+    static float carry;
+    uint64_t s = c->x[0];
+    float dt = c->v[0].f[0], *t = (float *)(uintptr_t)(s + 0xf4);
+    if (s != last) { last = s; carry = 0.0f; }
+    if (!game_ss_timer_off || !s) { f_71006a6f90(c); return; }
+    float before = *t = ceilf(*t);
+    f_71006a6f90(c);
+    uint64_t rules = *(uint64_t *)(uintptr_t)(s + 0x40);
+    ss_timer_hold(t, before, dt, &carry, rules ? (uint32_t *)(uintptr_t)(rules + 0x2c) : NULL);
+}
+
+/* graphics.ini scarescraper_traps = off (#188; lm3_imports.c hands it over each pad read): in a ScareScraper run with
+ * one player on this PC, a trap lets go at once. The trick door, pull trap and searchable trap all wait out a release
+ * time from main+0x3a65d0 (script native 3240; 15 .. 45 s at random with one console, longer with more) and a wait of
+ * 0 s fires at once. The mimic chest holds its victim in state 7 until the struggle is won; native 4199
+ * (main+0x207920, the chew loop's "spit now?") answers once it has left state 7, so we first take it the game's own
+ * struggle-won way, SetState(comp, 8, 1) (main+0x201600, as at main+0x204f88). Players on this PC are the controller
+ * count the game keeps at *(main+0x1c69740) + 0x48 (1 .. 8, set from the controller applet's answer); two or more on
+ * one PC keep the traps, so a teammate frees you as usual. Grab animations still play. */
+__declspec(dllexport) volatile int game_ss_traps_off;
+static int ss_solo_traps_off(void) {
+    uint64_t mode = *(const uint64_t *)(uintptr_t)0x7101c69740ULL;
+    return game_ss_traps_off && *(const uint64_t *)(uintptr_t)0x7101c69c60ULL /* ScareScraper floor manager */
+        && mode && *(const uint32_t *)(uintptr_t)(mode + 0x48) <= 1;
+}
+void f_71003a65d0(Ctx *c);
+void h_trap_release_secs(Ctx *c) {
+    if (ss_solo_traps_off()) { vzero(&c->v[0]); return; }
+    f_71003a65d0(c);
+}
+void f_7100207920(Ctx *c);
+void f_7100201600(Ctx *c);
+void h_mimic_spit(Ctx *c) {
+    uint64_t comp = c->x[0];
+    if (comp && ss_solo_traps_off() && *(const uint32_t *)(uintptr_t)(comp + 0x10) == 3 /* mimic */
+        && *(const uint32_t *)(uintptr_t)(comp + 0x228) == 7) {
+        c->x[1] = 8; c->x[2] = 1;
+        f_7100201600(c);
+        c->x[0] = comp;
+    }
+    f_7100207920(c);
+}
 
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */
