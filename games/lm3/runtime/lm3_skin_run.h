@@ -1,11 +1,13 @@
-/* The loops of the CPU skinning job (lm3_imports.c, which includes this once per kind of CPU): SKIN_RUN is the function's
- * name, SKIN_ATTR its target attribute, SK_FMA(a, s, acc) the fused a * s + acc of four floats. */
-/* the four loops into out (the job's own buffer, or a copy for HL_SKIN_CHECK); the order of each line is the lifted one's */
-SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base) {
+/* The loops of the CPU skinning jobs (lm3_imports.c, which includes this once per kind of CPU): SKIN_RUN (main+0x5ae930,
+ * without AABB) and SKIN_AABB_RUN (main+0x4dae80, with AABB at job+112/+128 and counts at job+144). SKIN_ATTR is the
+ * target attribute, SK_FMA(a, s, acc) is the fused a * s + acc of four floats. */
+SKIN_ATTR static inline __attribute__((always_inline)) void SKIN_RUN_IMPL(uint64_t job, float *out_base, float *aabb_out, int with_aabb) {
     const float *bones = (const float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 0);
     const uint8_t *rec0 = (const uint8_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 8);
     const float *in0 = (const float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 16);
-    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 80);
+    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + (with_aabb ? 144 : 80));
+    __m128 bmin = _mm_castsi128_ps(_mm_set1_epi32(0x7f7fffff));
+    __m128 bmax = _mm_castsi128_ps(_mm_set1_epi32((int)0xff7fffffu));
     uint32_t j = 0, end;
     for (end = cnt[0]; j < end; j++) {                     /* one bone */
         const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12, *a = bones + (size_t)r[0] * 16;
@@ -18,6 +20,10 @@ SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base) {
         p = _mm_add_ps(p, a3);
         p = SK_FMA(a2, SK_S(2), p);
         skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+        if (with_aabb) {
+            __m128 pw = skin_with_w(p, fin + 3);
+            bmin = _mm_min_ps(pw, bmin); bmax = _mm_max_ps(pw, bmax);
+        }
     }
     for (end = j + cnt[1]; j < end; j++) {                 /* two */
         const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12, *A = bones + (size_t)r[0] * 16, *B = bones + (size_t)r[1] * 16;
@@ -34,6 +40,10 @@ SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base) {
         p = SK_FMA(m1, SK_S(1), p); p = SK_FMA(m2, SK_S(2), p);
         t = SK_FMA(m2, SK_S(10), t);
         skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+        if (with_aabb) {
+            __m128 pw = skin_with_w(p, fin + 3);
+            bmin = _mm_min_ps(pw, bmin); bmax = _mm_max_ps(pw, bmax);
+        }
     }
     for (end = j + cnt[2]; j < end; j++) {                 /* three */
         const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12;
@@ -55,6 +65,10 @@ SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base) {
         n = SK_FMA(m2, SK_S(6), n); t = SK_FMA(m2, SK_S(10), t);
         p = SK_FMA(m2, SK_S(2), p);
         skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+        if (with_aabb) {
+            __m128 pw = skin_with_w(p, fin + 3);
+            bmin = _mm_min_ps(pw, bmin); bmax = _mm_max_ps(pw, bmax);
+        }
     }
     for (end = j + cnt[3]; j < end; j++) {                 /* four */
         const uint8_t *r = rec0 + (size_t)j * 20; const float *fin = in0 + (size_t)j * 12;
@@ -79,5 +93,20 @@ SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base) {
         n = SK_FMA(m2, SK_S(6), n);
         p = SK_FMA(m2, SK_S(2), p);
         skin_store(out_base + (size_t)j * 12, p, n, t, (const uint32_t *)fin);
+        if (with_aabb) {
+            __m128 pw = skin_with_w(p, fin + 3);
+            bmin = _mm_min_ps(pw, bmin); bmax = _mm_max_ps(pw, bmax);
+        }
     }
+    if (with_aabb) {
+        _mm_storeu_ps(aabb_out, bmin);
+        _mm_storeu_ps(aabb_out + 4, bmax);
+    }
+}
+SKIN_ATTR static void SKIN_RUN(uint64_t job, float *out_base, float *aabb_out) {
+    (void)aabb_out;
+    SKIN_RUN_IMPL(job, out_base, NULL, 0);
+}
+SKIN_ATTR static void SKIN_AABB_RUN(uint64_t job, float *out_base, float *aabb_out) {
+    SKIN_RUN_IMPL(job, out_base, aabb_out, 1);
 }

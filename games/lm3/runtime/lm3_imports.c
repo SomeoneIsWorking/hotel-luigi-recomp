@@ -257,20 +257,30 @@ static void lm3_hook_flashlight_morph_job(void) {
     *slot = hostfn_address("lm3_skin_morph_job", lm3_skin_morph_job);
 }
 
-/* CPU skinning job (main+0x5ae930, reached only through its vtable slot main+0x16c0ba8): every frame, for each skinned
- * mesh, the vertices of 1, 2, 3 and 4 bones (counts u16[4] at *(job+80)) get position, normal and tangent from the bone
- * matrices blended by weight. In the lobby it was 15 % of the game's main thread (prof15, Arc B390, 2026-12-06): the
- * lifted NEON keeps the vector registers in the Ctx and reloads them around every guest store. This is the same job in
- * SSE + FMA: the same operations in the same order (every FMLA fused, every FMUL and FADD single), so every value is the
- * same bit for bit (HL_SKIN_CHECK=1 compares against the lifted function on every job; HL_SKIN_NATIVE=0: the lifted one).
- * The job:  +0 bone matrices (64 bytes, 4 columns), +8 records (20 bytes: u8 bone[4], float weight[4]), +16 vertices in
- * (48 bytes: position, normal, tangent; their 4th words are copied), +64 vertices out, +80 the counts; then its done
- * callback (a C++ member function pointer at +32/+40 on job+16), a flush of the written range when +60 is set, and the
- * atomic decrement of the job group's counter (*(arg+8))+8. A CPU without FMA3 gets the same loops with the fused
- * products through doubles (hl_fmadd_ps_soft, soft_fmaf.h): the same bits again. */
-#define LM3_SKIN_VTABLE_OFF 0x16c0ba8ULL
-#define LM3_SKIN_FN_OFF     0x5ae930ULL
-#if defined(__x86_64__) || defined(_M_X64)      /* the native job is SSE + FMA: Linux AArch64 and macOS keep the lifted one */
+/* CPU skinning jobs (reached only through their vtable slots):
+ *   - main+0x5ae930 (slot +0x16c0ba8): plain 1..4-bone skinning (counts at *(job+80))
+ *   - main+0x4dae80 (slot +0x16be7a8): plain 1..4-bone skinning + AABB (min/max at job+112/+128, counts at *(job+144))
+ *   - main+0x520aa0 (slot +0x16bf9a8): 1..4-bone skinning + 4x4x4 cubic Bezier FFD lattice + AABB (lattice at *(job+80),
+ *     min/max at job+128/+144, counts at *(job+160)) — Gooigi's squishy body deformation (issue #208)
+ *   - main+0x5f24f0 (slot +0x16c1d78): 1..4-bone skinning + 4x4x4 cubic Bezier FFD lattice, no AABB (lattice at *(job+72),
+ *     counts at *(job+80))
+ * Every frame, for each skinned mesh, the vertices of 1, 2, 3 and 4 bones get position, normal and tangent from the bone
+ * matrices blended by weight (and, for Gooigi's FFD meshes, evaluated through a 4x4x4 cubic Bezier lattice at both p and
+ * p + 0.01*n). The lifted NEON keeps the vector registers in Ctx and invokes scalar fmaf() four times per FMLA — over 400
+ * scalar calls per vertex in the FFD jobs, which stalls one worker core for 30+ ms on pre-FMA3 CPUs (and ~1.4 ms even on a
+ * 7800X3D) while the other threads spin on the job group. These native jobs run the same operations in the same order in
+ * SSE + FMA (or SSE2 with hl_fmadd_ps_soft through doubles on CPUs without FMA3, soft_fmaf.h), so every output word and
+ * AABB float matches bit for bit (HL_SKIN_CHECK=1 compares against the lifted functions on every job; HL_SKIN_NATIVE=0
+ * keeps the lifted ones). */
+#define LM3_SKIN_VTABLE_OFF          0x16c0ba8ULL
+#define LM3_SKIN_FN_OFF              0x5ae930ULL
+#define LM3_SKIN_AABB_VTABLE_OFF     0x16be7a8ULL
+#define LM3_SKIN_AABB_FN_OFF         0x4dae80ULL
+#define LM3_SKIN_FFD_AABB_VTABLE_OFF 0x16bf9a8ULL
+#define LM3_SKIN_FFD_AABB_FN_OFF     0x520aa0ULL
+#define LM3_SKIN_FFD_VTABLE_OFF      0x16c1d78ULL
+#define LM3_SKIN_FFD_FN_OFF          0x5f24f0ULL
+#if defined(__x86_64__) || defined(_M_X64)      /* the native jobs are SSE + FMA / SSE2: Linux AArch64 and macOS keep the lifted ones */
 #include <immintrin.h>
 #include "soft_fmaf.h"
 static int g_skin_check;
@@ -281,51 +291,93 @@ static inline void skin_store(float *o, __m128 p, __m128 n, __m128 t, const uint
     _mm_storeu_ps(f, n); o[4] = f[0]; o[5] = f[1]; o[6] = f[2]; u[7] = in[7];
     _mm_storeu_ps(f, t); o[8] = f[0]; o[9] = f[1]; o[10] = f[2]; u[11] = in[11];
 }
+static inline __m128 skin_with_w(__m128 p, const float *wptr) {
+    __m128 zw = _mm_unpacklo_ps(_mm_movehl_ps(p, p), _mm_load_ss(wptr));
+    return _mm_movelh_ps(p, zw);
+}
+static inline float ffd_hsum_add(__m128 v) {               /* (v0 + v2) + (v1 + v3): matches v_ext(..., 8) + F_ADD(2) + faddp */
+    __m128 s = _mm_add_ps(v, _mm_movehl_ps(v, v));
+    return _mm_cvtss_f32(_mm_add_ss(s, _mm_shuffle_ps(s, s, 1)));
+}
+static inline float ffd_hsum_addp(__m128 d) {              /* (d2 + d3) + (d0 + d1): matches v_ext(..., 8) + F_ADDP(2) + faddp */
+    __m128 p01 = _mm_add_ss(d, _mm_shuffle_ps(d, d, 1));
+    __m128 p23 = _mm_add_ss(_mm_movehl_ps(d, d), _mm_shuffle_ps(d, d, 3));
+    return _mm_cvtss_f32(_mm_add_ss(p23, p01));
+}
 #define SK_S(i) _mm_set1_ps(fin[i])
 #define SK_COL(m, k) _mm_loadu_ps((m) + 4 * (k))
-#define SKIN_RUN skin_run
-#define SKIN_ATTR __attribute__((target("fma")))
+#define SKIN_RUN_IMPL    skin_run_impl
+#define SKIN_RUN         skin_run
+#define SKIN_AABB_RUN    skin_aabb_run
+#define SKIN_FFD_EVAL    skin_ffd_eval
+#define SKIN_FFD_IMPL    skin_ffd_impl
+#define SKIN_FFD_RUN     skin_ffd_run
+#define SKIN_FFD_AABB_RUN skin_ffd_aabb_run
+#define SKIN_ATTR        __attribute__((target("fma")))
 #define SK_FMA(a, s, acc) _mm_fmadd_ps((a), (s), (acc))
 #include "lm3_skin_run.h"
+#include "lm3_skin_ffd_run.h"
+#undef SKIN_RUN_IMPL
 #undef SKIN_RUN
+#undef SKIN_AABB_RUN
+#undef SKIN_FFD_EVAL
+#undef SKIN_FFD_IMPL
+#undef SKIN_FFD_RUN
+#undef SKIN_FFD_AABB_RUN
 #undef SKIN_ATTR
 #undef SK_FMA
-/* the same for a CPU without FMA3 (before Intel Haswell and AMD Piledriver; issue 191): the fused products through doubles */
-#define SKIN_RUN skin_run_sse2
+/* the same for a CPU without FMA3 (before Intel Haswell and AMD Piledriver; issues #191, #208): fused products through doubles */
+#define SKIN_RUN_IMPL    skin_run_impl_sse2
+#define SKIN_RUN         skin_run_sse2
+#define SKIN_AABB_RUN    skin_aabb_run_sse2
+#define SKIN_FFD_EVAL    skin_ffd_eval_sse2
+#define SKIN_FFD_IMPL    skin_ffd_impl_sse2
+#define SKIN_FFD_RUN     skin_ffd_run_sse2
+#define SKIN_FFD_AABB_RUN skin_ffd_aabb_run_sse2
 #define SKIN_ATTR
 #define SK_FMA(a, s, acc) hl_fmadd_ps_soft((a), (s), (acc))
 #include "lm3_skin_run.h"
-static void (*g_skin_run)(uint64_t job, float *out_base) = skin_run_sse2;
-static void lm3_skin_job(Ctx *c) {
+#include "lm3_skin_ffd_run.h"
+typedef void (*SkinRunFn)(uint64_t job, float *out_base, float *aabb_out);
+static SkinRunFn g_skin_run          = skin_run_sse2;
+static SkinRunFn g_skin_aabb_run     = skin_aabb_run_sse2;
+static SkinRunFn g_skin_ffd_run      = skin_ffd_run_sse2;
+static SkinRunFn g_skin_ffd_aabb_run = skin_ffd_aabb_run_sse2;
+static void lm3_skin_exec(Ctx *c, const char *kind, SkinRunFn fn, uint64_t lifted_off, uint32_t cnt_off, uint32_t aabb_off, uint64_t done_ret, uint64_t flush_ret) {
     uint64_t arg = c->x[0], grp = *(const uint64_t *)(uintptr_t)(arg + 8), job = *(const uint64_t *)(uintptr_t)(arg + 16);
-    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 80);
+    const uint16_t *cnt = (const uint16_t *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + cnt_off);
     float *out = (float *)(uintptr_t)*(const uint64_t *)(uintptr_t)(job + 64);
+    float *aabb = aabb_off ? (float *)(uintptr_t)(job + aabb_off) : NULL;
     uint32_t nv = (uint32_t)cnt[0] + cnt[1] + cnt[2] + cnt[3];
     if (g_skin_check) {                                    /* TEST ONLY: ours into a copy, then the lifted function in full */
         static volatile LONG64 jobs, verts, bad;
         float *mine = (float *)malloc((size_t)nv * 48 + 16);
-        if (mine) g_skin_run(job, mine);
-        call_guest(c, GUEST_BASE + LM3_SKIN_FN_OFF);
+        float my_aabb[8];
+        if (mine) fn(job, mine, aabb ? my_aabb : NULL);
+        call_guest(c, GUEST_BASE + lifted_off);
         if (mine) {
-            LONG64 b = 0;
+            LONG64 b = 0, ab = 0;
             for (uint32_t i = 0; i < nv * 12; i++) if (memcmp(&mine[i], &out[i], 4)) b++;
-            if (b && InterlockedIncrement64(&bad) <= 5) printf("lm3: skinning check: job %llx, %u vertices: %lld words differ from the lifted function\n", (unsigned long long)job, nv, (long long)b);
+            if (aabb) for (int i = 0; i < 8; i++) if (memcmp(&my_aabb[i], &aabb[i], 4)) ab++;
+            if ((b || ab) && InterlockedIncrement64(&bad) <= 10)
+                printf("lm3: skinning check (%s): job %llx, %u vertices: %lld vert words, %lld aabb words differ from lifted\n",
+                       kind, (unsigned long long)job, nv, (long long)b, (long long)ab);
             LONG64 n = InterlockedIncrement64(&jobs); InterlockedAdd64(&verts, nv);
             if (n % 20000 == 0) printf("lm3: skinning check: %lld jobs, %lld vertices compared, %lld jobs with a difference\n", (long long)n, (long long)verts, (long long)bad);
             free(mine);
         }
         return;
     }
-    g_skin_run(job, out);
+    fn(job, out, aabb);
     {   /* the done callback: a member function pointer {fn, adj} at job+32 on job+16 (virtual when adj is odd) */
-        uint64_t fn = *(const uint64_t *)(uintptr_t)(job + 32), adj = *(const uint64_t *)(uintptr_t)(job + 40);
+        uint64_t cb = *(const uint64_t *)(uintptr_t)(job + 32), adj = *(const uint64_t *)(uintptr_t)(job + 40);
         uint64_t self = job + 16 + (uint64_t)((int64_t)adj >> 1);
         c->x[8] = job + 16; c->x[10] = adj;
-        if (adj & 1) { c->x[8] = *(const uint64_t *)(uintptr_t)self; fn = *(const uint64_t *)(uintptr_t)(c->x[8] + fn); }
-        c->x[9] = fn; c->x[0] = self; c->x[30] = GUEST_BASE + 0x5aede0ULL;
-        call_indirect(c, fn);
+        if (adj & 1) { c->x[8] = *(const uint64_t *)(uintptr_t)self; cb = *(const uint64_t *)(uintptr_t)(c->x[8] + cb); }
+        c->x[9] = cb; c->x[0] = self; c->x[30] = GUEST_BASE + done_ret;
+        call_indirect(c, cb);
     }
-    if (*(const uint8_t *)(uintptr_t)(job + 60)) {        /* the written range to the GPU's view (as at main+0x5aede8) */
+    if (*(const uint8_t *)(uintptr_t)(job + 60)) {        /* the written range to the GPU's view */
         uint64_t g = *(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1c68000ULL + 2936), o = *(const uint64_t *)(uintptr_t)(job + 64);
         uint32_t first = *(const uint32_t *)(uintptr_t)(job + 24);
         uint64_t start = o + (uint64_t)first * 48;
@@ -335,25 +387,44 @@ static void lm3_skin_job(Ctx *c) {
             uint64_t h = *(const uint64_t *)(uintptr_t)(*(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1ce2000ULL + 664) + 8);
             c->x[0] = h; c->x[1] = start - *(const uint64_t *)(uintptr_t)(h + 256); c->x[2] = (uint64_t)n * 48;
             uint64_t f = *(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x1cd4000ULL + 1896);
-            c->x[30] = GUEST_BASE + 0x5aee50ULL;
+            c->x[30] = GUEST_BASE + flush_ret;
             call_indirect(c, f);
         }
     }
-    InterlockedDecrement((volatile LONG *)(uintptr_t)(grp + 8));      /* the group's jobs left (ldxr / stxr at main+0x5aee54) */
+    InterlockedDecrement((volatile LONG *)(uintptr_t)(grp + 8));      /* the group's jobs left */
+}
+static void lm3_skin_job(Ctx *c)          { lm3_skin_exec(c, "plain",    g_skin_run,          LM3_SKIN_FN_OFF,          80,  0,   0x5aede0ULL, 0x5aee50ULL); }
+static void lm3_skin_aabb_job(Ctx *c)     { lm3_skin_exec(c, "aabb",     g_skin_aabb_run,     LM3_SKIN_AABB_FN_OFF,     144, 112, 0x4db384ULL, 0x4db3f4ULL); }
+static void lm3_skin_ffd_aabb_job(Ctx *c) { lm3_skin_exec(c, "ffd+aabb", g_skin_ffd_aabb_run, LM3_SKIN_FFD_AABB_FN_OFF, 160, 128, 0x521e24ULL, 0x521e94ULL); }
+static void lm3_skin_ffd_job(Ctx *c)      { lm3_skin_exec(c, "ffd",      g_skin_ffd_run,      LM3_SKIN_FFD_FN_OFF,      80,  0,   0x5f37d8ULL, 0x5f3848ULL); }
+static int lm3_patch_skin_slot(uint64_t vt_off, uint64_t fn_off, const char *name, ImportFn handler) {
+    uint64_t *slot = (uint64_t *)(uintptr_t)(GUEST_BASE + vt_off);
+    if (*slot != GUEST_BASE + fn_off) {
+        printf("lm3: CPU skinning (%s): main+0x%llx is 0x%llx, not main+0x%llx: left lifted\n",
+               name, (unsigned long long)vt_off, (unsigned long long)*slot, (unsigned long long)fn_off);
+        return 0;
+    }
+    *slot = hostfn_address(name, handler);
+    return 1;
 }
 static void lm3_hook_skin_job(void) {
     const char *e = getenv("HL_SKIN_NATIVE"), *k = getenv("HL_SKIN_CHECK");
     if (e && !atoi(e)) { printf("lm3: CPU skinning: the lifted function (HL_SKIN_NATIVE=0)\n"); return; }
     int fma = hl_has_fma3() && !getenv("HL_NO_FMA3") && !(e && atoi(e) == 2);     /* HL_SKIN_NATIVE=2 (test): the SSE2 job on a CPU with FMA3 */
-    uint64_t *slot = (uint64_t *)(uintptr_t)(GUEST_BASE + LM3_SKIN_VTABLE_OFF);
-    if (*slot != GUEST_BASE + LM3_SKIN_FN_OFF) {
-        printf("lm3: CPU skinning: main+0x%llx is 0x%llx, not main+0x%llx: the lifted function\n", (unsigned long long)LM3_SKIN_VTABLE_OFF, (unsigned long long)*slot, (unsigned long long)LM3_SKIN_FN_OFF);
-        return;
-    }
     g_skin_check = k && atoi(k);
-    *slot = hostfn_address("lm3_skin_job", lm3_skin_job);
-    if (fma) g_skin_run = skin_run;
-    printf("lm3: CPU skinning: native (%s)%s\n", fma ? "SSE + FMA" : "SSE2, this CPU has no FMA3", g_skin_check ? "; TEST: every job checked against the lifted function (HL_SKIN_CHECK)" : "");
+    if (fma) {
+        g_skin_run          = skin_run;
+        g_skin_aabb_run     = skin_aabb_run;
+        g_skin_ffd_run      = skin_ffd_run;
+        g_skin_ffd_aabb_run = skin_ffd_aabb_run;
+    }
+    int n = 0;
+    n += lm3_patch_skin_slot(LM3_SKIN_VTABLE_OFF,          LM3_SKIN_FN_OFF,          "lm3_skin_job",          lm3_skin_job);
+    n += lm3_patch_skin_slot(LM3_SKIN_AABB_VTABLE_OFF,     LM3_SKIN_AABB_FN_OFF,     "lm3_skin_aabb_job",     lm3_skin_aabb_job);
+    n += lm3_patch_skin_slot(LM3_SKIN_FFD_AABB_VTABLE_OFF, LM3_SKIN_FFD_AABB_FN_OFF, "lm3_skin_ffd_aabb_job", lm3_skin_ffd_aabb_job);
+    n += lm3_patch_skin_slot(LM3_SKIN_FFD_VTABLE_OFF,      LM3_SKIN_FFD_FN_OFF,      "lm3_skin_ffd_job",      lm3_skin_ffd_job);
+    if (n) printf("lm3: CPU skinning: %d native jobs (%s)%s\n", n, fma ? "SSE + FMA" : "SSE2, this CPU has no FMA3",
+                  g_skin_check ? "; TEST: every job checked against the lifted function (HL_SKIN_CHECK)" : "");
 }
 #else
 static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted function (the native one is SSE + FMA, x86-64 only)\n"); }
