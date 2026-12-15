@@ -50,6 +50,11 @@ typedef struct {
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
     int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
     int hud_upscale;        /* [hotelluigi] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env HL_HUD_UPSCALE wins) */
+    int multiplayer;        /* [hotelluigi] multiplayer = off (0) | steam (1, default) | lan (2); env HL_MULTIPLAYER wins */
+    int steam_lobby_privacy;/* [hotelluigi] steam_lobby_privacy = friends (0, default) | public (1) | private (2) */
+    int steam_appid;        /* [hotelluigi] steam_appid = 480 (Spacewar default); env HL_STEAM_APPID wins */
+    int lan_port;           /* [hotelluigi] lan_port = 39876 (default); env HL_LAN_PORT wins */
+    char lan_host[128];     /* [hotelluigi] lan_host = "" (optional direct LAN host ip[:port]); env HL_LAN_HOST wins */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (HL_PACE_120=0: 60 and the lifted limiter) */

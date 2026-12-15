@@ -40,6 +40,7 @@ menu):
 - **5.1 surround sound:** the game's own 5.1 mix on a 5.1 or 7.1 output (`audio_output = surround`, default `stereo`), in the launcher, `F1` settings menu, or `config/graphics.ini`
 - **ScareScraper timer:** stop the floor clock for a ScareScraper run without time pressure (`scarescraper_timer = off`, default `on`); floors still end when their goal is met
 - **ScareScraper traps:** with one player on this PC, traps (trick door, pull trap, searchable trap, mimic chest) let you go at once (`scarescraper_traps = off`, default `on`)
+- **Online & LAN ScareScraper multiplayer:** bridges ScareScraper Local Wireless (`nn::ldn` + PIA) over Steam Lobbies & Steam Networking Messages (Valve SDR relay, dynamically loaded `libsteam_api.so` / `steam_api64.dll`, default AppID 480) or local UDP LAN (`multiplayer = steam | lan | off`, configurable in `F1 → Multiplayer` and `config/graphics.ini`; see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md))
 - **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `F1` settings menu, `config/graphics.ini`, or `HL_LANGUAGE`
 - **Mods:** emulator-style code patches (`.pchtxt`, `.ips`) applied at build time and data mods (`romfs/` folders) loaded at startup
 - **Discord Rich Presence:** shows your current floor, room, and money when Discord is running (`HL_DISCORD=0` disables it; `HL_DISCORD_APP_ID=<id>` uses a custom Discord app)

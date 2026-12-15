@@ -15,6 +15,8 @@ int main(int argc, char** argv)
 			set_env("HL_DATA", argv[++i], true);
 		else if (!std::strncmp(argv[i], "--data=", 7))
 			set_env("HL_DATA", argv[i] + 7, true);
+		else if (!std::strcmp(argv[i], "+connect_lobby") && i + 1 < argc)
+			set_env("HL_JOIN_LOBBY", argv[++i], true);
 		else
 			args.push_back(argv[i]);
 	const int n = int(args.size());

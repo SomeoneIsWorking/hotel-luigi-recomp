@@ -477,6 +477,26 @@
       "defaults": { "scarescraper_traps": "on" }
     },
     {
+      "id": "multiplayer", "label": "Multiplayer", "group": "General",
+      "help": "Online ScareScraper through ScareScraper > Local Wireless. Steam uses Steam Lobbies and Valve SDR relay (needs libsteam_api beside the game); LAN uses local UDP broadcast.",
+      "choices": [
+        { "label": "Steam", "set": { "multiplayer": "steam" } },
+        { "label": "LAN", "set": { "multiplayer": "lan" } },
+        { "label": "Off", "set": { "multiplayer": "off" } }
+      ],
+      "defaults": { "multiplayer": "steam" }
+    },
+    {
+      "id": "steam_lobby_privacy", "label": "Steam lobby privacy", "group": "General",
+      "help": "Who can see and join your hosted Steam ScareScraper lobby.",
+      "choices": [
+        { "label": "Friends only", "set": { "steam_lobby_privacy": "friends" } },
+        { "label": "Public", "set": { "steam_lobby_privacy": "public" } },
+        { "label": "Private", "set": { "steam_lobby_privacy": "private" } }
+      ],
+      "defaults": { "steam_lobby_privacy": "friends" }
+    },
+    {
       "id": "audio_output", "label": "Audio output", "group": "General",
       "help": "5.1 surround sends the game's own 5.1 mix to a 5.1 or 7.1 output. Stereo lets the game mix down to two channels.",
       "choices": [

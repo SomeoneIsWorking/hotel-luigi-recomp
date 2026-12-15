@@ -138,6 +138,8 @@ const std::vector<SettingDef>& setting_defs()
 			4},
 		{"scarescraper_timer", "ScareScraper timer", "Off stops the floor clock in ScareScraper", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
 		{"scarescraper_traps", "ScareScraper traps", "Off lets a solo player go from traps at once", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
+		{"multiplayer", "Multiplayer", "ScareScraper online over Steam (needs libsteam_api) or LAN", {{"steam", "Steam"}, {"lan", "LAN"}, {"off", "Off"}}, 4, "steam"},
+		{"steam_lobby_privacy", "Steam lobby privacy", "Who can see and join your hosted Steam room", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},

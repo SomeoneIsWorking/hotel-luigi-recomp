@@ -270,7 +270,30 @@ static const char *const k_default_ini =
 "; volume = 100      (0 .. 200, percent)\r\n"
 ";   100: the game's own level. Below: quieter, 0 is silent. Above: louder, and the loudest passages can distort.\r\n"
 ";   Applies while the game runs.\r\n"
-"volume = 100\r\n";
+"volume = 100\r\n"
+"\r\n"
+"; multiplayer = off | steam | lan      (at once)\r\n"
+";   Online and LAN ScareScraper multiplayer (through ScareScraper > Local Wireless).\r\n"
+";   steam: bridges Local Wireless over Steam Lobbies and Steam Networking Sockets (Valve SDR relay, no port\r\n"
+";   forwarding). Requires libsteam_api.so (Linux) or steam_api64.dll (Windows) beside the executable and Steam\r\n"
+";   running; falls back to offline solo LDN when unavailable.\r\n"
+";   lan: UDP broadcast discovery on your local network (also discovers multiple instances on the same PC).\r\n"
+";   off: offline solo LDN (127.0.0.1). The environment variable HL_MULTIPLAYER overrides this key.\r\n"
+"multiplayer = steam\r\n"
+"\r\n"
+"; steam_lobby_privacy = friends | public | private      (at once)\r\n"
+";   Who can see and join your hosted Steam ScareScraper lobby. Friends: Steam friends and invites. Public: visible\r\n"
+";   in Join Room scans worldwide. Private: invite or lobby code only.\r\n"
+"steam_lobby_privacy = friends\r\n"
+"\r\n"
+"; steam_appid = 480\r\n"
+";   Steam AppID used when initializing Steamworks (480 = Spacewar, default). Applies at the next start.\r\n"
+";   The environment variable HL_STEAM_APPID overrides this key.\r\n"
+"steam_appid = 480\r\n"
+"\r\n"
+"; lan_port = 39876\r\n"
+";   Base UDP port for LAN multiplayer discovery and packet transport (env HL_LAN_PORT).\r\n"
+"lan_port = 39876\r\n";
 
 
 #define GFX_LOW_SCALE 0.5f
@@ -339,6 +362,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
     o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and HL_TEXTURE_LOD_BIAS still change them) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->multiplayer = 1; o->steam_lobby_privacy = 0; o->steam_appid = 480; o->lan_port = 39876;
     opt_path(o->path);
     if (!arg && !getenv("HL_GRAPHICS_CONFIG") && !getenv("HL_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -407,6 +431,11 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "scarescraper_traps")) o->ss_traps_off = !_stricmp(val, "off");      /* [lm3] #188 */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");      /* [lm3] #132 */
         else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
+        else if (!_stricmp(key, "multiplayer")) o->multiplayer = !_stricmp(val, "off") || !strcmp(val, "0") ? 0 : !_stricmp(val, "lan") ? 2 : 1;
+        else if (!_stricmp(key, "steam_lobby_privacy")) o->steam_lobby_privacy = !_stricmp(val, "public") ? 1 : !_stricmp(val, "private") ? 2 : 0;
+        else if (!_stricmp(key, "steam_appid")) { int v = atoi(val); if (v > 0) o->steam_appid = v; }
+        else if (!_stricmp(key, "lan_port")) { int v = atoi(val); if (v > 0 && v <= 65535) o->lan_port = v; }
+        else if (!_stricmp(key, "lan_host")) { snprintf(o->lan_host, sizeof o->lan_host, "%s", val); }
         else unknown++;
     }
     if (f) fclose(f);
@@ -671,6 +700,7 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy; g_opt.steam_appid = t.steam_appid; g_opt.lan_port = t.lan_port; snprintf(g_opt.lan_host, sizeof g_opt.lan_host, "%s", t.lan_host);
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;

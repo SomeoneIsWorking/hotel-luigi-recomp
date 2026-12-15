@@ -59,6 +59,14 @@ int display_window_apply(void);
 void display_quit(void);
 void display_mouse_want(int on);
 int display_mouse_wheel_take(void);
+int display_clipboard_set(const char *text);
+int display_clipboard_get(char *out, size_t cap);
+void mp_apply_options(void);                               /* mp_net.c */
+void mp_status_text(char *buf, size_t cap);
+int  mp_lobby_code(char *buf, size_t cap);
+int  mp_open_steam_invite(void);
+int  mp_join_by_code(const char *code, char *msg_out, size_t msg_cap);
+void mp_leave_lobby(void);
 int nnpad_mouse_cfg(float *sens, int *invert);             /* nnpad_sdl.c */
 int nnpad_mouse_cam_set(const char *val);
 int nnpad_mouse_sens_set(const char *val);
@@ -84,7 +92,7 @@ int nnpad_bind_set(const unsigned char *b);
 /* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens the page in slot.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 2 (Button bindings) rows. A_KB_RESET .. A_KB: page 3 (Rebind keys), [keyboard] of controllers.ini. */
 enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
-       A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB };
+       A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB, A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE };
 #define ROW_VALUES 21
 typedef struct {
     const char *key, *label, *help, *env, *dflt;           /* dflt: the reader's value when the key is not in the file */
@@ -152,6 +160,8 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"scarescraper_traps", "ScareScraper traps", "Off: with one player on this PC, a ScareScraper trap lets you go at once. Two or more players on this PC keep the traps. Applies at once.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
+    {"mp_menu", "Multiplayer", "Online ScareScraper over Steam Lobbies or LAN (through ScareScraper > Local Wireless). Invite friends, copy lobby codes or join a room.", NULL, "open", A_PAGE, 0,
+     {"open"}, {"Open"}, 4, 0},
     {"audio_output", "Audio output", "Surround: the game's own 5.1 mix for a 5.1 or 7.1 output. Stereo: the game mixes down to two channels itself. Applies at the next start.", "HL_AUDIO_CHANNELS", "stereo", A_RESTART, 0,
      {"stereo", "surround"}, {"Stereo", "5.1 surround"}, 0, 0},
     {"volume", "Volume", "The game's loudness. 100 % is the game's own level; above it the loudest passages can distort.", NULL, "100", A_LIVE, 0,
@@ -214,6 +224,21 @@ static const Row k_rows[] = {
     KB("kb_ddown", "D-Pad Down", RB_DOWN),
     KB("kb_move_u", "Move Up", 17), KB("kb_move_d", "Move Down", 19), KB("kb_move_l", "Move Left", 16), KB("kb_move_r", "Move Right", 18), KB("kb_walk", "Walk", 24),
     KB("kb_cam_u", "Camera Up", 21), KB("kb_cam_d", "Camera Down", 23), KB("kb_cam_l", "Camera Left", 20), KB("kb_cam_r", "Camera Right", 22),
+    /* ---- Sub-page 4: Multiplayer (Steam / LAN ScareScraper) ---- */
+    {"mp_status", "Status", "Current multiplayer transport and session status. Host or join through ScareScraper > Local Wireless.", NULL, "status", A_MP_STATUS, 0,
+     {"status"}, {"Checking"}, 0, 4},
+    {"multiplayer", "Online mode", "Steam: ScareScraper Local Wireless over Steam Lobbies and Valve relay (needs libsteam_api beside the game). LAN: local network UDP. Off: solo only.", "HL_MULTIPLAYER", "steam", A_MP_LIVE, 0,
+     {"steam", "lan", "off"}, {"Steam", "LAN", "Off"}, 0, 4},
+    {"steam_lobby_privacy", "Steam lobby privacy", "Who can see and join your hosted Steam room. Friends: Steam friends and invites. Public: listed in Join Room scans. Private: invite or code only.", NULL, "friends", A_MP_LIVE, 0,
+     {"friends", "public", "private"}, {"Friends only", "Public", "Private"}, 0, 4},
+    {"mp_invite", "Invite Steam friends", "Opens the Steam Friends invite overlay while you are hosting or inside a Steam ScareScraper room.", NULL, "invite", A_MP_INVITE, 0,
+     {"invite"}, {"Invite"}, 0, 4},
+    {"mp_copy_code", "Copy lobby code", "Copies your active Steam lobby code (or LAN address) to the clipboard so friends can paste it to join.", NULL, "copy", A_MP_COPY, 0,
+     {"copy"}, {"Copy"}, 0, 4},
+    {"mp_join_clip", "Join from clipboard", "Reads a Steam lobby code (or LAN host address) from the clipboard and queues it for ScareScraper > Local Wireless > Join Room.", NULL, "join", A_MP_JOIN, 0,
+     {"join"}, {"Paste"}, 0, 4},
+    {"mp_leave", "Leave lobby", "Disconnects from the current or queued Steam / LAN lobby.", NULL, "leave", A_MP_LEAVE, 0,
+     {"leave"}, {"Leave"}, 0, 4},
 };
 #define NROW ((int)(sizeof k_rows / sizeof k_rows[0]))
 
@@ -228,6 +253,7 @@ static char g_raw[NROW][32];                               /* a value of the fil
 static unsigned g_ver;
 static int g_env_set[NROW];
 static int g_quit_ask;                                     /* Quit confirm */
+static char g_mp_msg[96];                                  /* last Multiplayer action feedback */
 static int g_fam, g_letter;                                /* the button names of the hints */
 static int g_first;                                        /* the first of the page's rows in view (draw_panel_words) */
 static int g_page, g_cap = -1, g_cap_armed;                /* 0 = Graphics tab, 1 = Controls tab, 2 = Button bindings, 3 = Rebind keys; g_cap = row waiting for a pad button (or a key) */
@@ -289,12 +315,13 @@ static void binds_load(void) {
     kb_show();
     for (int i = 0; i < NROW; i++) if (k_rows[i].page == 3) g_start[i] = g_cur[i];
 }
-static void page_go(int page, int focus) {                 /* focus (on Controls): the page whose way in is chosen, 2 or 3 */
+static void page_go(int page, int focus) {                 /* focus (on Graphics / Controls): the page whose way in is chosen, 2, 3 or 4 */
     g_page = page;
     g_cap = -1;
     g_quit_ask = 0;
+    g_mp_msg[0] = '\0';
     g_kb_col = 0;
-    if (page == 1 && focus) {
+    if ((page == 0 || page == 1) && focus) {
         for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_PAGE && k_rows[i].slot == focus && row_on(i)) { g_sel = i; return; }
     }
     g_sel = 0;
@@ -306,7 +333,7 @@ static void menu_init(void) {                              /* the first opening:
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_BIND || r->page == 3) { g_shown[i] = 1; g_lock_why[i] = 0; continue; }      /* (binds_load fills them) */
-        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || gfx_ini_get(r->key, v, sizeof v);
+        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* HL_WINDOW included */
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
@@ -314,7 +341,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_INV_CAM_X) snprintf(v, sizeof v, "%s", nnpad_invert_camera_x_setting());
         else if (r->apply == A_INV_CAM_Y) snprintf(v, sizeof v, "%s", nnpad_invert_camera_y_setting());
-        else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET) snprintf(v, sizeof v, "%s", r->dflt);
+        else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply >= A_MP_STATUS) snprintf(v, sizeof v, "%s", r->dflt);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
@@ -535,6 +562,8 @@ static const char *val_name(int i) {
     if (k_rows[i].apply == A_KB_RESET) return g_quit_ask ? "Confirm?" : "Reset";
     if (k_rows[i].apply == A_BIND) return i == g_cap ? "Press a button..." : pad_name(g_cur[i] >= 0 && g_cur[i] < 16 ? g_cur[i] : 0);
     if (k_rows[i].apply == A_QUIT) return g_quit_ask ? "Confirm?" : "Quit";
+    if (k_rows[i].apply == A_MP_STATUS) { static char ms[64]; mp_status_text(ms, sizeof ms); return ms; }
+    if (k_rows[i].apply == A_MP_COPY) { static char mc[40]; return mp_lobby_code(mc, sizeof mc) ? mc : "No lobby"; }
     if (g_cur[i] >= 0 && !strcmp(k_rows[i].key, "resolution_scale")) {      /* issue 142: the height the running game renders at (handheld: 720p scenes) */
         static char b[32];
         snprintf(b, sizeof b, "%s (%dp)", k_rows[i].name[g_cur[i]], (int)(atof(k_rows[i].val[g_cur[i]]) * (gfx_options()->handheld ? 720 : 1080) + 0.5));
@@ -663,8 +692,10 @@ static void draw_panel_words(int W, int H, float s) {
         float hpx = 14 * s, hw = text_w(&g_f_ui, hint, hpx, 0);
         text_a(&g_f_ui, x1 - hw, (int)(ty + th * 0.5f + hpx * 0.36f), hint, hpx, C_PALE, 0, 0.85f);
     } else {
-        int pw = plate(x0, 22 * s, 42 * s, g_page == 3 ? "Rebind keys" : "Button bindings", s);
-        text(&g_f_ui, x0 + pw + 16 * s, (int)(22 * s + 21 * s + 14 * s * 0.36f), g_page == 3 ? "Keyboard and mouse, two keys each." : "Gameplay controller bindings.", 14 * s, C_PALE, 0);
+        const char *title = g_page == 4 ? "Multiplayer" : g_page == 3 ? "Rebind keys" : "Button bindings";
+        const char *sub = g_page == 4 ? "ScareScraper online (Steam) and LAN." : g_page == 3 ? "Keyboard and mouse, two keys each." : "Gameplay controller bindings.";
+        int pw = plate(x0, 22 * s, 42 * s, title, s);
+        text(&g_f_ui, x0 + pw + 16 * s, (int)(22 * s + 21 * s + 14 * s * 0.36f), sub, 14 * s, C_PALE, 0);
     }
     /* the rows, one size on every page; under them the chosen row's state and its help need 112. More rows than fit:
      * a window of them that follows the chosen row, with a scrollbar at the right */
@@ -714,7 +745,7 @@ static void draw_panel_words(int W, int H, float s) {
         float vw = text_w(&g_f_head, v, vpx, 0);
         if (vw > vx1 - vx0 - 28 * s && vw > 1) { vpx *= (vx1 - vx0 - 28 * s) / vw; vw = text_w(&g_f_head, v, vpx, 0); }
         text_a(&g_f_head, (vx0 + vx1) / 2 - vw / 2, y + (int)(rowh * 0.5f + vpx * 0.36f), v, vpx, i == g_cap ? C_YELLOW : tc, 0, ta);
-        if (!g_lock_why[i] && k_rows[i].apply != A_PAGE && k_rows[i].apply != A_QUIT && k_rows[i].apply != A_KB_RESET && !(k_rows[i].apply == A_PRESET && g_cur[i] == 0)) {
+        if (!g_lock_why[i] && k_rows[i].apply != A_PAGE && k_rows[i].apply != A_QUIT && k_rows[i].apply != A_KB_RESET && k_rows[i].apply < A_MP_STATUS && !(k_rows[i].apply == A_PRESET && g_cur[i] == 0)) {
             text(&g_f_head, vx0, base, "\xE2\x80\xB9", rpx * 1.25f, tc, 0);
             text(&g_f_head, vx1 - text_w(&g_f_head, "\xE2\x80\xBA", rpx * 1.25f, 0), base, "\xE2\x80\xBA", rpx * 1.25f, tc, 0);
         }
@@ -733,6 +764,7 @@ static void draw_panel_words(int W, int H, float s) {
     if (g_cap >= 0) snprintf(st_txt, sizeof st_txt, k_rows[g_cap].apply == A_KB ? "Press any key or mouse button (Esc cancels)" : "Press any controller button (Esc cancels)");
     else if (k_rows[g_sel].apply == A_QUIT && g_quit_ask) snprintf(st_txt, sizeof st_txt, "Press again to quit");
     else if (k_rows[g_sel].apply == A_KB_RESET && g_quit_ask) snprintf(st_txt, sizeof st_txt, "Press again to reset");
+    else if (g_page == 4 && g_mp_msg[0]) snprintf(st_txt, sizeof st_txt, "%s", g_mp_msg);
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sa = 0.6f; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sa = 0.6f; }
     else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sa = 0.6f; }
@@ -757,7 +789,8 @@ static void draw_panel_words(int W, int H, float s) {
     float fpx = 22 * s;
     text_a(&g_f_ui, x0, fb - (int)(2 * s), "F1  \xC2\xB7  Start + Select", 14 * s, C_WHITE, 0, 0.6f);
     const char *ok_lbl = k_rows[g_sel].apply == A_PAGE ? "Open" : k_rows[g_sel].apply == A_QUIT ? (g_quit_ask ? "Confirm" : "Quit") :
-                         k_rows[g_sel].apply == A_KB_RESET ? (g_quit_ask ? "Confirm" : "Reset") : k_rows[g_sel].apply == A_BIND || k_rows[g_sel].apply == A_KB ? "Rebind" : "Change";
+                         k_rows[g_sel].apply == A_KB_RESET ? (g_quit_ask ? "Confirm" : "Reset") : k_rows[g_sel].apply == A_BIND || k_rows[g_sel].apply == A_KB ? "Rebind" :
+                         k_rows[g_sel].apply >= A_MP_INVITE ? "Select" : "Change";
     const char *close = g_page >= 2 ? "Back" : "Close";
     float wc = hint_btn(0, fb, fpx, 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 0), wb = hint_btn(0, fb, fpx, 1, close, C_WHITE, C_DARK, C_WHITE, 0), x = x1 - wc - 26 * s - wb;
     hint_btn(x, fb, fpx, 0, ok_lbl, C_WHITE, C_DARK, C_WHITE, 1);
@@ -1030,7 +1063,7 @@ static void kb_assign(int slot, int col, int vk) {
 static void set_value(int i, int k) {                    /* value k of row i: written, and applied where it can be */
     const Row *r = &k_rows[i];
     if (g_lock_why[i] || k < 0 || k >= row_count(i)) return;
-    if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_KB_RESET || r->apply == A_KB) return;
+    if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_KB_RESET || r->apply == A_KB || r->apply >= A_MP_STATUS) return;
     if (r->apply == A_BIND) {
         if (k == g_cur[i] && g_b_on) return;
         uint8_t next[16];
@@ -1073,6 +1106,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         /* fallthrough */
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
     case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
+    case A_MP_LIVE: mp_apply_options(); g_mp_msg[0] = '\0'; break;
     default: break;
     }
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
@@ -1115,6 +1149,29 @@ static int activate(int i, int dir) {                      /* A or a click on a 
         if (!g_quit_ask) { g_quit_ask = 1; return 1; }
         printf("pcmenu: Quit to desktop chosen\n");
         display_quit();
+        return 1;
+    }
+    if (k_rows[i].apply == A_MP_STATUS) return 1;
+    if (k_rows[i].apply == A_MP_INVITE) {
+        if (mp_open_steam_invite()) snprintf(g_mp_msg, sizeof g_mp_msg, "Steam invite overlay opened");
+        else snprintf(g_mp_msg, sizeof g_mp_msg, "Host or join a Steam room first");
+        return 1;
+    }
+    if (k_rows[i].apply == A_MP_COPY) {
+        char code[64];
+        if (mp_lobby_code(code, sizeof code) && display_clipboard_set(code)) snprintf(g_mp_msg, sizeof g_mp_msg, "Copied %s", code);
+        else snprintf(g_mp_msg, sizeof g_mp_msg, "No active lobby code to copy");
+        return 1;
+    }
+    if (k_rows[i].apply == A_MP_JOIN) {
+        char clip[128];
+        if (!display_clipboard_get(clip, sizeof clip)) snprintf(g_mp_msg, sizeof g_mp_msg, "Clipboard is empty");
+        else mp_join_by_code(clip, g_mp_msg, sizeof g_mp_msg);
+        return 1;
+    }
+    if (k_rows[i].apply == A_MP_LEAVE) {
+        mp_leave_lobby();
+        snprintf(g_mp_msg, sizeof g_mp_msg, "Left lobby");
         return 1;
     }
     g_quit_ask = 0;
@@ -1238,7 +1295,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         if (g_sel != was_sel || g_page != was_page || g_kb_col != was_col || memcmp(was_cur, g_cur, sizeof g_cur)) g_ver++;
         int do_back = back && !prev_back && !g_close_at;
         if (do_back) {
-            if (g_page >= 2 && !close_now) { page_go(1, g_page); g_ver++; }
+            if (g_page >= 2 && !close_now) { page_go(g_page == 4 ? 0 : 1, g_page); g_ver++; }
             else { g_close_at = now; g_ver++; }            /* the closing plays (PCM_CLOSE_MS); the game goes on after it */
         }
         ReleaseSRWLockExclusive(&g_lock);
