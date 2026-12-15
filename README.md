@@ -91,7 +91,9 @@ and `lld`), so no compiler or Python installation is required.
 2. Point the launcher at your extracted dump folder and start the build. The build has five stages (compiling is the
    longest) and is resumable—closing the launcher keeps completed work.
 3. Once built, play directly from the launcher (or pass `--play` to skip the launcher screens, e.g. for Steam or
-   Playnite shortcuts). Settings, mods, and self-updates are available in the launcher.
+   Playnite shortcuts). Settings, mods, and self-updates are available in the launcher (turn off *Settings → General →
+   Check for updates*, or set `check_updates = off` in `config/launcher.ini`, to skip update checks and launch
+   straight into the game with `--play`).
 
 > **Building from `.xci` / `.nsp` packages without RecompLauncher:** the launcher's setup screen currently takes an
 > extracted dump folder. To build from packages, run the headless prepare step once from a terminal in the release

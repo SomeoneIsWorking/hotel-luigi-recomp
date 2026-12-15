@@ -143,8 +143,9 @@ const std::vector<SettingDef>& setting_defs()
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+		{"check_updates", "Check for updates", "Check GitHub for newer releases on start; off skips update prompts", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -1596,6 +1597,13 @@ void App::step_setting(int index, int dir)
 	bump_row = index;                      // the other rows go back to none, so a later refresh does not replay theirs
 	refresh_settings();
 	prompts_read();
+	if (!std::strcmp(d.key, "check_updates"))
+	{
+		if (update::enabled(paths))
+			update::check(paths);
+		else
+			update::cancel();
+	}
 	sound(0);                              // (after the write: switching the sounds on ticks, off does not)
 }
 
