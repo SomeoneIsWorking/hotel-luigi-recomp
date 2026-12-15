@@ -430,6 +430,58 @@ static void lm3_hook_skin_job(void) {
 static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted function (the native one is SSE + FMA, x86-64 only)\n"); }
 #endif
 
+/* Ultrawide NIS cutscene camera Hor+ fix (issue #212):
+ * Animated NIS cutscene camera evaluator (main+0x7a5f30, only called via vtable slot main+0x16cf270):
+ * when [provider + 0xb4] != 1 (0 in cutscenes, from bit 7 of the NIS camera asset flags at main+0x82e8bc),
+ * main+0x7a6908..0x7a694c converts the authored vertical FOV via
+ *   fov_y' = 2 * atan(authored_aspect * tan(fov_y / 2) / screen_aspect),
+ * locking horizontal FOV to 16:9 and zooming/cropping vertically (Vert-) on ultrawide displays (1.33x at 21:9,
+ * 2x at 32:9). When screen_aspect > authored_aspect, forcing mode 1 (Hor+) preserves the authored vertical FOV
+ * and expands horizontally like gameplay, then restores the saved mode. Narrower displays (e.g. 16:10) keep
+ * mode 0 so they expand vertically (Vert+) instead of cropping the sides. */
+#define LM3_NIS_CAM_EVAL_VTABLE_OFF  0x16cf270ULL
+#define LM3_NIS_CAM_EVAL_FN_OFF      0x7a5f30ULL
+
+static void lm3_nis_cam_eval(Ctx *c) {
+    uint64_t prov = c->x[0], params = c->x[2];
+    uint32_t saved_mode = 0;
+    int forced = 0;
+    if (prov && params) {
+        float screen_aspect = *(const float *)(uintptr_t)(params + 4);
+        uint32_t handle = *(const uint32_t *)(uintptr_t)(prov + 0xb0);
+        uint64_t asset = *(const uint64_t *)(uintptr_t)(GUEST_BASE + 0x18868e0ULL + (uint64_t)(handle & 0x1ffffu) * 8ULL);
+        float authored_aspect = asset ? *(const float *)(uintptr_t)(asset + 4) : (16.0f / 9.0f);
+        if (authored_aspect > 0.1f && screen_aspect > authored_aspect + 0.001f) {
+            uint32_t *mode = (uint32_t *)(uintptr_t)(prov + 0xb4);
+            saved_mode = *mode;
+            if (saved_mode != 1u) {
+                static int logged;
+                if (!logged) {
+                    logged = 1;
+                    printf("lm3: NIS cutscene camera Hor+: authored %.4f, screen %.4f (mode %u -> 1)\n",
+                           authored_aspect, screen_aspect, saved_mode);
+                }
+                *mode = 1u;
+                forced = 1;
+            }
+        }
+    }
+    call_guest(c, GUEST_BASE + LM3_NIS_CAM_EVAL_FN_OFF);
+    if (forced) *(uint32_t *)(uintptr_t)(prov + 0xb4) = saved_mode;
+}
+
+static void lm3_hook_nis_camera(float aspect) {
+    if (aspect <= (16.0f / 9.0f) + 0.001f) return;
+    uint64_t *slot = (uint64_t *)(uintptr_t)(GUEST_BASE + LM3_NIS_CAM_EVAL_VTABLE_OFF);
+    if (*slot != GUEST_BASE + LM3_NIS_CAM_EVAL_FN_OFF) {
+        printf("lm3: NIS camera Hor+: main+0x%llx is 0x%llx, not main+0x%llx: left alone\n",
+               (unsigned long long)LM3_NIS_CAM_EVAL_VTABLE_OFF, (unsigned long long)*slot,
+               (unsigned long long)LM3_NIS_CAM_EVAL_FN_OFF);
+        return;
+    }
+    *slot = hostfn_address("lm3_nis_cam_eval", lm3_nis_cam_eval);
+}
+
 void lm3_image_options(void) {
     const char *e = getenv("RECOMPS_ASPECT");      /* gfx_options.c: aspect_ratio, when it is not 16:9 */
     float a = e ? (float)atof(e) : 0.0f;
@@ -437,6 +489,7 @@ void lm3_image_options(void) {
     if (ft || gfx_options()->frame_rate > 30) set_const(0x13c94dc, 100.0f / 3.0f, ft ? (float)atof(ft) : 1000.0f / (float)gfx_options()->frame_rate, "frame_rate, the frame time in ms");
     if (gfx_options()->frame_rate > 30 && !getenv("LM3_KEEP_LIMITER")) set_const(0x13c8e64, 350.0f, 0.0f, "frame_rate, the longest wait of the game's own limiter in ms");
     if (a > 0.0f) set_const(0x13c96fc, 16.0f / 9.0f, a, "aspect_ratio, the screen's width / height");
+    lm3_hook_nis_camera(a);
     lm3_hook_flashlight_morph_job();
     lm3_hook_skin_job();
     lm3_debug_boot();
