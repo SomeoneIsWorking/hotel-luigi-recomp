@@ -685,7 +685,7 @@ static void fsr_dof_end(void);
  * synchronous VK_ERROR_DEVICE_LOST in vkQueueSubmit previously printed nothing about what the GPU was executing.
  * Each pass boundary, dispatch, blit and command-buffer boundary writes its monotonic sequence id to its own 4-byte slot
  * in a HOST_VISIBLE | HOST_COHERENT ring buffer via vkCmdUpdateBuffer (outside render passes; distinct offsets avoid WAW
- * hazards without extra barriers). On VK_ERROR_DEVICE_LOST, bc_dump() scans the ring to report the exact last command
+ * hazards without extra barriers). On VK_ERROR_DEVICE_LOST or VK_TIMEOUT, bc_dump() scans the ring to report the exact last command
  * the GPU retired and the window of recorded passes/dispatches around it. */
 #define BC_RING 4096
 enum { BC_NONE, BC_CMD_BEGIN, BC_PASS_BEGIN, BC_PASS_END, BC_DISP_BEGIN, BC_DISP_END, BC_BLIT, BC_CMD_END };
@@ -907,7 +907,7 @@ static void slot_wait(Slot *s) {
     LONG64 t0 = tk();
     VkResult r = ck_wait(s, 20000000000ull);
     g_tm[0] += tk() - t0;
-    if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) { fault_dump(); bc_dump(); } ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [issue 163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait */
+    if (r != VK_SUCCESS) { if (r == VK_ERROR_DEVICE_LOST) fault_dump(); if (r == VK_ERROR_DEVICE_LOST || r == VK_TIMEOUT) bc_dump(); ckpt_dump(); vkd_fail(r == VK_TIMEOUT ? "a submitted command buffer did not finish within 20 s (%s): the GPU is stuck" : "the wait for a submitted command buffer ended with %s (no 20 s passed): the GPU hung or faulted and the driver or the system reset it", vk_result_name(r)); }      /* [issue 163] a lost device ends the wait at once: "within 20 s" was read as a 20 s wait; [issue 216] dump GPU breadcrumbs on VK_TIMEOUT too */
     VKC(vkResetFences(V.device, 1, &s->fence));
     if (g_bc_on > 0 && s->bc1 > s->bc0 && g_bc_seq - s->bc1 < BC_RING && g_bc_mem.map) {      /* [Witch Time issue 398] catch silent WDDM reset where fence signals without executing the command buffer */
         const volatile uint32_t *m = (const volatile uint32_t *)g_bc_mem.map;
@@ -7294,7 +7294,8 @@ static void vk_sync_wait(void *arg) {
         LONG64 tw0 = tk();
         VkResult r = ck_wait(s, j->timeout);
         if (g_tl_t0 && j->timeout && !j->flags) { LONG64 now = tk(); g_tl_sum[3]++; g_tl_sum[4] += now - tw0; g_tl_sum[5] += now - g_tl_t0; }
-        if (r == VK_SUCCESS) { slot_wait(s); j->result = 1; cb_poll(); }      /* [Recomps#1] slot_wait: older slots and counter reports land first */ else j->result = r == VK_TIMEOUT ? 2 : 3;
+        if (r == VK_SUCCESS) { slot_wait(s); j->result = 1; cb_poll(); }      /* [Recomps#1] slot_wait: older slots and counter reports land first */
+        else { if (r == VK_ERROR_DEVICE_LOST || (r == VK_TIMEOUT && j->timeout >= 1000000000ull)) bc_dump(); j->result = r == VK_TIMEOUT ? 2 : 3; }
         return;
     }
     j->result = 0;                                  /* its command buffer was reused: finished long ago */
