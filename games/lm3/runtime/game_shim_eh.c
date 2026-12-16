@@ -72,8 +72,8 @@ void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
  * back what the countdown took, so the whole seconds never change. A clock picked up adds time only up to the start value
  * (the cap table equals the start table), and on the 300 s and 600 s floors none drop while 240 s or more are left, so
  * with the clock held they don't matter. The seconds the game would have counted go on to the floor's elapsed seconds (rules+0x2c), which time the
- * floor's scheduled events, as the game adds them at main+0x6a7468. Hotel Luigi has no play between machines, so
- * everyone in the run is on this PC. */
+ * floor's scheduled events, as the game adds them at main+0x6a7468. lm3_imports.c clears the flag while another PC is in
+ * the room (mp_node_count, online or LAN ScareScraper), so everyone in a held run is on this PC. */
 __declspec(dllexport) volatile int game_ss_timer_off;
 void f_71006a6f90(Ctx *c);
 void h_tt_update(Ctx *c) {
@@ -96,7 +96,8 @@ void h_tt_update(Ctx *c) {
  * (main+0x207920, the chew loop's "spit now?") answers once it has left state 7, so we first take it the game's own
  * struggle-won way, SetState(comp, 8, 1) (main+0x201600, as at main+0x204f88). Players on this PC are the controller
  * count the game keeps at *(main+0x1c69740) + 0x48 (1 .. 8, set from the controller applet's answer); two or more on
- * one PC keep the traps, so a teammate frees you as usual. Grab animations still play. */
+ * one PC keep the traps, so a teammate frees you as usual, and lm3_imports.c clears the flag while another PC is in
+ * the room. Grab animations still play. */
 __declspec(dllexport) volatile int game_ss_traps_off;
 static int ss_solo_traps_off(void) {
     uint64_t mode = *(const uint64_t *)(uintptr_t)0x7101c69740ULL;

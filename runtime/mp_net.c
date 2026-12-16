@@ -2632,6 +2632,10 @@ void mp_disconnect(void) {
 }
 
 /* ================================================================== F1 PC menu helpers */
+int mp_node_count(void) {      /* no lock: read on each pad read, and the lock is held across Steam calls; a byte read is atomic */
+    return *(volatile int *)&g_role ? *(volatile uint8_t *)&g_net_info[0x67] : 0;
+}
+
 void mp_status_text(char *buf, size_t cap) {
     if (!buf || !cap) return;
     AcquireSRWLockExclusive(&g_mp_lock);

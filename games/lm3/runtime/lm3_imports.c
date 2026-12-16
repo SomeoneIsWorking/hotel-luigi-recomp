@@ -10,6 +10,7 @@
 #include "hostrt.h"
 #include "gfx_options.h"
 #include "plat.h"
+#include "mp_net.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -110,8 +111,9 @@ static void hid_GetNpadState_tick(Ctx *c) {
     g_pad_state(c);
     if (id) return;
     hud_option_tick(c);
-    game_ss_timer_off = gfx_options()->ss_timer_off;
-    game_ss_traps_off = gfx_options()->ss_traps_off;
+    int alone = mp_node_count() < 2;      /* the ScareScraper options only for a room of this PC alone: they'd change the run for others */
+    game_ss_timer_off = gfx_options()->ss_timer_off && alone;
+    game_ss_traps_off = gfx_options()->ss_traps_off && alone;
     lm3_presence_tick(c);
     if (lm3_debug_on() && lm3_debug_tick(c, *(uint64_t *)(uintptr_t)(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18);      /* buttons and sticks, as nnhid.c pad_gate */
 }

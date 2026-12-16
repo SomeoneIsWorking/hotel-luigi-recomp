@@ -8,7 +8,7 @@
  *   5. Real two-process Host <-> Station LAN LDN session:
  *      Scan discovery -> wrong-passphrase rejection -> Connect handshake -> NodeInfo sync ->
  *      unicast & broadcast virtual UDP datagrams -> live AdvertiseData update notification ->
- *      clean Disconnect notification.
+ *      clean Disconnect notification; mp_node_count on both sides.
  *
  * Build & run (Linux):
  *   clang -O2 -Wall -Wextra -D_GNU_SOURCE -DMP_NET_STANDALONE -D'__declspec(x)=' \
@@ -207,6 +207,7 @@ static void test_two_process_lan_session(void) {
         mp_test_configure_lan(cli_port, "127.0.0.1", host_port);
         mp_init();
         assert(mp_active_mode() == MP_MODE_LAN);
+        assert(mp_node_count() == 0);      /* not in a room: the ScareScraper options apply (#188) */
 
         /* 1. Scan & discover Host */
         uint8_t found[MP_LDN_INFO_SIZE * 4];
@@ -239,6 +240,7 @@ static void test_two_process_lan_session(void) {
         assert(my_ip == MP_LDN_NODE_IP(1));
         assert(mp_local_ip() == MP_LDN_NODE_IP(1));
         assert(joined_info[0x67] == 2); /* 2 nodes connected */
+        assert(mp_node_count() == 2);      /* the ScareScraper options stand down (#188) */
         assert(joined_info[0x68 + 0x40 + 0xb] == 1);
         assert(rd_le32(joined_info + 0x68 + 0x40) == MP_LDN_NODE_IP(1));
         assert(strcmp((char *)joined_info + 0x68 + 0x40 + 0xc, "JoinGooigi") == 0);
@@ -267,6 +269,7 @@ static void test_two_process_lan_session(void) {
         /* 6. Clean disconnect */
         mp_vudp_unbind(1);
         mp_disconnect();
+        assert(mp_node_count() == 0);
         usleep(100000);
         mp_shutdown();
         _exit(0);
@@ -283,6 +286,7 @@ static void test_two_process_lan_session(void) {
     build_host_network(info, cfg, sec, user);
     assert(mp_host_start(info, cfg, sec, user));
     assert(mp_local_ip() == MP_LDN_HOST_IP);
+    assert(mp_node_count() == 1);          /* a room of this PC alone */
 
     uint16_t port = 7000;
     assert(mp_vudp_bind(1, MP_LDN_HOST_IP, &port) && port == 7000);
@@ -296,6 +300,7 @@ static void test_two_process_lan_session(void) {
     for (int t = 0; t < 400 && __atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) == 0; t++) usleep(10000);
     assert(__atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) >= 1);
     assert(g_last_notify_info[0x67] == 2);
+    assert(mp_node_count() == 2);
 
     /* Receive client's unicast UDP packet */
     char rbuf[128] = {0};
@@ -319,6 +324,7 @@ static void test_two_process_lan_session(void) {
     for (int t = 0; t < 400 && g_last_notify_info[0x67] != 1; t++) usleep(10000);
     assert(__atomic_load_n(&g_notify_count, __ATOMIC_SEQ_CST) > before_disc);
     assert(g_last_notify_info[0x67] == 1);
+    assert(mp_node_count() == 1);
 
     int st = 0;
     assert(waitpid(child, &st, 0) == child);

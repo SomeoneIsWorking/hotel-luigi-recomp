@@ -460,7 +460,7 @@
     },
     {
       "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
-      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met.",
+      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. Not while another PC is in the room.",
       "choices": [
         { "label": "On", "set": { "scarescraper_timer": "on" } },
         { "label": "Off", "set": { "scarescraper_timer": "off" } }
@@ -469,7 +469,7 @@
     },
     {
       "id": "scarescraper_traps", "label": "ScareScraper traps", "group": "General",
-      "help": "Off: with one player on this PC, a ScareScraper trap (trick door, pull trap, searchable trap or mimic chest) lets you go at once. Two or more players on this PC keep the traps.",
+      "help": "Off: with one player on this PC, a ScareScraper trap (trick door, pull trap, searchable trap or mimic chest) lets you go at once. Two or more players on this PC, or another PC in the room, keep the traps.",
       "choices": [
         { "label": "On", "set": { "scarescraper_traps": "on" } },
         { "label": "Off", "set": { "scarescraper_traps": "off" } }
