@@ -865,6 +865,14 @@ static int rt_watch_hash(uint64_t addr, uint64_t size, uint64_t *out_hash) {
     *out_hash = nh;
     return 1;
 }
+static inline int rt_ring_is(VkBuffer buf) { return buf == R.ring_gpu || buf == R.ring; }
+static inline int rt_ring_stale(uint32_t gen) { return ring_half_on() ? (uint32_t)(R.ring_gen - gen) > 1u : gen != (uint32_t)R.ring_gen; }
+static inline uint32_t rt_ring_gen_for(VkBuffer buf, uint64_t off, uint32_t cur_gen) {
+    if (!ring_half_on() || !rt_ring_is(buf)) return cur_gen;
+    int half = off >= (R.ring_size >> 1) ? 1 : 0;
+    return half != R.ring_half ? cur_gen - 1u : cur_gen;
+}
+static inline void rt_ring_mark(VkBuffer buf, uint64_t off) { if (rt_ring_is(buf)) ring_mark_off(R.ring_gpu, off); }
 /* draw_prepare, after the game's vertex buffers are bound (as fsr_mv_record): the draw's state as the command buffer has it now */
 static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                       const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb) {
@@ -887,7 +895,8 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     if (ls->n == ls->cap) { ls->cap = ls->cap ? ls->cap * 2 : 256; ls->d = realloc(ls->d, (size_t)ls->cap * sizeof *ls->d); }
     RtDraw *rd = &ls->d[ls->n];
     MvDraw *e = &rd->d;
-    e->gen = (uint32_t)R.ring_gen; e->p = p; e->nb = 0;
+    uint32_t rgen = (uint32_t)R.ring_gen;
+    e->gen = rgen; e->p = p; e->nb = 0;
     const float *cm = H.cam.m;
     int cam_ok = kind == 1 && R.cam_seq && cm[28] == 0.0f && cm[29] == 0.0f && cm[30] < -0.5f && cm[31] == 0.0f;
     uint8_t is_st = (cam_ok && R.ubo[0][0].addr && R.ubo[0][0].size >= 128 && R.ubo[0][0].size <= 8192) ? 1 : 0;
@@ -933,6 +942,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
         if (!(vs->cbufs >> n & 1)) continue;
         const BufRef *b = &bufs[ib++];
         if (!b->zero && b->buf != R.ring && b->buf != R.ring_gpu) { H.left_out++; return; }      /* (ring_gpu: the ring's video-memory mirror, HL_VK_RING_DEV) */
+        if (!b->zero && rt_ring_gen_for(b->buf, b->off, rgen) != rgen) e->gen = rgen - 1u;
         e->b[e->nb].binding = n; e->b[e->nb].buf = b->zero ? R.zero : b->buf; e->b[e->nb].off = b->zero ? 0 : b->off; e->b[e->nb].range = b->zero ? 65536 : b->size; e->nb++;
         if (is_st && n != 3) {                     /* hash every non-c3 constant buffer's contents from cached system RAM */
             uint64_t bn = ((uint64_t)n << 32) | (b->zero ? 0u : (uint32_t)b->size);
@@ -949,6 +959,7 @@ static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, co
     }
     e->vnb = vnb; e->vna = vna;
     memcpy(e->vbd, vbd, vnb * sizeof *vbd); memcpy(e->vad, vad, vna * sizeof *vad); memcpy(e->vb, vb, vnb * sizeof *vb); memcpy(e->vo, vo, vnb * sizeof *vo);
+    for (uint32_t i = 0; i < vnb; i++) if (rt_ring_gen_for(vb[i], vo[i], rgen) != rgen) e->gen = rgen - 1u;
     for (int i = 0; i < 16; i++) if (vkept[i] && vkept[i]->busy < R.serial + 256) vkept[i]->busy = R.serial + 256;      /* a kept buffer dropped before the capture stays until it has run */
     e->cull = g_dsh.cull; e->ff = g_dsh.ff;
     e->pc[0] = (uint32_t)R.alpha_func; memcpy(&e->pc[1], &R.alpha_ref, 4); memcpy(&e->pc[2], &R.point_size, 4);
@@ -1062,6 +1073,7 @@ static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType 
         }
     }
     MvDraw *e = &ls->d[ls->n++].d;
+    if (indexed && rt_ring_gen_for(ib, iboff, (uint32_t)R.ring_gen) != (uint32_t)R.ring_gen && e->gen == (uint32_t)R.ring_gen) e->gen = (uint32_t)R.ring_gen - 1u;
     e->indexed = indexed; e->ib = ib; e->iboff = iboff; e->it = it; e->count = count; e->inst = inst; e->first = first; e->base = base; e->first_inst = first_inst;
     ls->verts += (uint32_t)nv;
 }
@@ -1097,7 +1109,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) {
             if (filter == 1 && !ls->d[i].is_static) continue;
             if (filter == 2 && ls->d[i].is_static) continue;
-            if (ls->d[i].d.gen != (uint32_t)R.ring_gen) { H.stale++; cmd_begin(); return ~0u; }      /* (after the uploads: they may wrap the ring) */
+            if (rt_ring_stale(ls->d[i].d.gen)) { H.stale++; cmd_begin(); return ~0u; }      /* (after the uploads: they may wrap the ring) */
         }
         if (!sel_n) { b_off[0] = b_off[1] = at0 / 3; b_cnt[0] = b_cnt[1] = 0; return 0; }
         int bp[2] = {0, bn[0]};
@@ -1128,7 +1140,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         for (int i = 0; i < ls->n; i++) ord[i] = i;
     }
     cmd_begin();                                   /* (an upload that wrapped the ring gave the command buffer to the GPU) */
-    if (ip) fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
+    fsr_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT, VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT);
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea.extent.width = ri.renderArea.extent.height = 1; ri.layerCount = 1;
     vkCmdBeginRendering(R.cmd, &ri);
@@ -1148,7 +1160,7 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
         VkWriteDescriptorSet wr[20]; VkDescriptorBufferInfo bi[20];
         int k;
         RtLight *l = ip ? NULL : ls->d[i].l;
-        if (e->gen != (uint32_t)R.ring_gen) { H.left_out++; continue; }
+        if (rt_ring_stale(e->gen)) { H.left_out++; if (l) l->skip = 1; continue; }
         if (l) {
             if (l->skip) continue;
             if (l != xfb_l) {
@@ -1162,17 +1174,22 @@ static uint32_t rt_capture(RtList *ls, VkBuffer dst, uint32_t at, const float *i
             l->verts += e->count * e->inst;
         }
         for (k = 0; k < e->nb; k++) {
+            rt_ring_mark(e->b[k].buf, e->b[k].off);
             bi[k].buffer = e->b[k].buf; bi[k].offset = e->b[k].off; bi[k].range = e->b[k].range;
             wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, e->b[k].binding, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL};
         }
-        bi[k].buffer = R.ring; bi[k].offset = off[i]; bi[k].range = 80;
+        rt_ring_mark(R.ring_gpu, off[i]);
+        bi[k].buffer = R.ring_gpu; bi[k].offset = off[i]; bi[k].range = 80;
         wr[k] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, NULL, 60, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi[k], NULL}; k++;
         if (e->p != bound) { vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, e->p); bound = e->p; }
         vkCmdSetVertexInputEXT(R.cmd, e->vnb, e->vbd, e->vna, e->vad);
-        if (e->vnb) vkCmdBindVertexBuffers(R.cmd, 0, e->vnb, e->vb, e->vo);
+        if (e->vnb) {
+            for (uint32_t vi = 0; vi < e->vnb; vi++) rt_ring_mark(e->vb[vi], e->vo[vi]);
+            vkCmdBindVertexBuffers(R.cmd, 0, e->vnb, e->vb, e->vo);
+        }
         vkCmdPushDescriptorSetKHR(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, H.cap_pl, 0, (uint32_t)k, wr);
         vkCmdPushConstants(R.cmd, H.cap_pl, VK_SHADER_STAGE_VERTEX_BIT, 0, 12, e->pc);
-        if (e->indexed) vkCmdBindIndexBuffer(R.cmd, e->ib, e->iboff, e->it);
+        if (e->indexed) { rt_ring_mark(e->ib, e->iboff); vkCmdBindIndexBuffer(R.cmd, e->ib, e->iboff, e->it); }
         if (e->indexed) vkCmdDrawIndexed(R.cmd, e->count, e->inst, e->first, e->base, e->first_inst);
         else vkCmdDraw(R.cmd, e->count, e->inst, e->first, e->first_inst);
         at += e->count * e->inst;
@@ -1420,7 +1437,8 @@ static VkImageView g_rt_ta; static VkSampler g_rt_s1;      /* the bounce light's
 /* one pass (0 trace, 1 blur, 2 a light's shadow, 3 .. 6 the bounce light) into `out` of w x h; kn bytes of constants */
 static void rt_dispatch(int p, VkImageView dep, VkImageLayout dl, VkImageView gao, VkImageLayout gl, VkImageView gb, VkImageLayout gbl, VkImageView out, int ow, int oh, const float *k, uint32_t kn, const uint32_t *rect) {      /* rect: groups x, y, across, down (a light's shadow); NULL: all of it */
     VkWriteDescriptorSet w[9];
-    VkDescriptorBufferInfo li = {H.lb_n ? R.ring : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};      /* the lights (rt_gi's upload; none: any buffer, its count is not read as lights) */
+    if (H.lb_n) rt_ring_mark(R.ring_gpu, H.lb_off);
+    VkDescriptorBufferInfo li = {H.lb_n ? R.ring_gpu : H.geo.vb.buf, H.lb_n ? H.lb_off : 0, H.lb_n ? 16 + (uint64_t)H.lb_n * RT_LF * 4 : 16};      /* the lights (rt_gi's upload; none: any buffer, its count is not read as lights) */
     VkImageView ta = g_rt_ta ? g_rt_ta : H.img[RT_A].vt ? H.img[RT_A].all : out;      /* (a light's shadow before the first occlusion run: any image of ours) */
     VkDescriptorImageInfo ii[5] = {{H.smp, dep, dl}, {g_rt_s1 ? g_rt_s1 : H.smp, gao, gl}, {H.smp, ta, VK_IMAGE_LAYOUT_GENERAL}, {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL}, {H.smp, gb, gbl}};
     VkDescriptorBufferInfo bi = {H.geo.vb.buf, 0, VK_WHOLE_SIZE}, ei = {H.em_buf.buf, 0, VK_WHOLE_SIZE};
@@ -2134,6 +2152,14 @@ static void rt_light(VStage *fs) {
  *    then on each of its draws gets its light's shadow traced first (rt_light);
  *  - the game's occlusion pass names its image; the first draw into the scene that samples it runs rt_run.
  * potential: a draw the GPU may cull (only the bindings are set). */
+static void rt_shadow_copy(Tex *src_tex, Tex *dst_tex) {
+    if (!rt_on() || !src_tex || !dst_tex || src_tex == dst_tex) return;
+    RtLight *src = rt_light_of(src_tex, 0);
+    if (!src) return;
+    RtLight *dst = rt_light_of(dst_tex, 1);
+    src->alive = F.frame;                          /* the still part of a light's shadow: drawn once, copied every frame */
+    if (dst) { if (memcmp(dst->vp, src->vp, 64)) { memcpy(dst->vp, src->vp, 64); dst->near_ok = 0; } dst->src = src_tex; }
+}
 static void rt_draw(VStage *fs, int potential) {
     g_rt_mask_view = VK_NULL_HANDLE; H.mat_pending = NULL;
     if (!rt_on()) return;
@@ -2148,11 +2174,9 @@ static void rt_draw(VStage *fs, int potential) {
     if (!fs) return;
     if (R.ncol == 1 && !R.depth.tex && c && c->b.format == 0x32) {
         for (int i = 0; i < fs->nsmp; i++) {
-            Tex *t = NULL; View view; SamplerParams sp; RtLight *src;
-            if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && t != c && t->b.format == 0x32 && (src = rt_light_of(t, 0)) != NULL) {
-                RtLight *dst = rt_light_of(c, 1);
-                src->alive = F.frame;              /* the still part of a light's shadow: drawn once, copied every frame */
-                if (dst) { if (memcmp(dst->vp, src->vp, 64)) { memcpy(dst->vp, src->vp, 64); dst->near_ok = 0; } dst->src = t; }
+            Tex *t = NULL; View view; SamplerParams sp;
+            if (fs->smp[i].unit < 32 && (nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) && t && t != c && t->b.format == 0x32 && rt_light_of(t, 0)) {
+                rt_shadow_copy(t, c);
                 break;
             }
         }

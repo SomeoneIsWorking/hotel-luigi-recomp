@@ -5567,6 +5567,7 @@ static void fsr_mv_record(const MvPrep *q, VStage *vs, const BufRef *bufs, uint3
 static void fsr_mv_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept);
 /* [hotelluigi] HL_RAY_TRACING=1 (nvn_vk_rt.c): the pre-pass draws are noted the same way, for the ray tracing geometry */
 static int rt_wants(VStage *fs, int other_stages); static void rt_draw(VStage *fs, int potential);
+static void rt_shadow_copy(Tex *src_tex, Tex *dst_tex);
 static void rt_record(int kind, VStage *vs, const BufRef *bufs, uint32_t vnb, const VkVertexInputBindingDescription2EXT *vbd, uint32_t vna, const VkVertexInputAttributeDescription2EXT *vad,
                       const VkBuffer *vb, const VkDeviceSize *vo, VRes **vkept, int from_cb);
 static void rt_commit(int indexed, VkBuffer ib, VkDeviceSize iboff, VkIndexType it, uint32_t count, uint32_t inst, uint32_t first, int32_t base, uint32_t first_inst, VRes *ikept, uint64_t ib_addr);
@@ -6659,6 +6660,7 @@ static int twin_fast_copy(unsigned prim, uint32_t first, uint32_t count, uint32_
     ic.extent.width = (uint32_t)dw; ic.extent.height = (uint32_t)dh; ic.extent.depth = 1;
     vkCmdCopyImage(R.cmd, vt_src->img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vt_dst->img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &ic);
     dst->gpu_written = 1; vt_dst->gw = 1; vt_dst->wstamp = ++g_wstamp; vt_dst->drawn = 1; vt_dst->fb_dirty = 1; vt_dst->touch_gen++;
+    rt_shadow_copy(st, dst);
     R.frame_draws++; g_cmd_draws++; nvn_front_count(0, 1); g_twin_fast++;
     return 1;
 }
