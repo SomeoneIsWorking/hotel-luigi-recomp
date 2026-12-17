@@ -18,10 +18,11 @@ int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
 void display_mouse_want(int on) { (void)on; }
 static char g_clip[128];
-static int g_mp_applied, g_mp_invited, g_mp_left;
+static int g_mp_inited_stub, g_mp_applied, g_mp_invited, g_mp_left;
 static char g_mp_code_stub[32] = "HL-TEST1234";
 int display_clipboard_set(const char *t) { snprintf(g_clip, sizeof g_clip, "%s", t ? t : ""); return 1; }
 int display_clipboard_get(char *out, size_t cap) { snprintf(out, cap, "%s", g_clip); return g_clip[0] != 0; }
+void mp_init(void) { g_mp_inited_stub++; }
 void mp_apply_options(void) { g_mp_applied++; }
 void mp_status_text(char *buf, size_t cap) { snprintf(buf, cap, "Steam ready (Tester)"); }
 int  mp_lobby_code(char *buf, size_t cap) { snprintf(buf, cap, "%s", g_mp_code_stub); return g_mp_code_stub[0] != 0; }
@@ -476,7 +477,9 @@ int main(int argc, char **argv) {
         menu_open("mp_test");
         AcquireSRWLockExclusive(&g_lock);
         page_go(0, 0);
+        assert(g_mp_inited_stub == 0);                          /* #219: opening F1 must not init Steamworks until Multiplayer page is opened */
         assert(row_on(mpp) && activate(mpp, 1) && g_page == 4);
+        assert(g_mp_inited_stub == 1);
         int prev_app = g_mp_applied;
         change(mpm, 1, 0); assert(g_mp_applied == prev_app + 1);
         change(mppv, 1, 0); assert(g_mp_applied == prev_app + 2);

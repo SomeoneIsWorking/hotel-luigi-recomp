@@ -1235,6 +1235,19 @@ int nnpad_init(void) {
     SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_WARN);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+#ifdef _WIN32
+    /* #219: Steam / gameoverlayrenderer64.dll can set SDL_GAMECONTROLLER_IGNORE_DEVICES(_EXCEPT) when Spacewar
+     * (AppID 480) or Steam Input attaches; override them to empty so SDL keeps reading physical pads on Windows
+     * (ignore = in controllers.ini still works; Linux / Steam Deck Gaming Mode keeps Steam's list for #108/#160). */
+    {
+        const char *ig = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+        const char *ex = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+        if ((ig && ig[0]) || (ex && ex[0]))
+            say("nn::pad: clearing Steam SDL device ignore list (IGNORE=%s, EXCEPT=%s)\n", ig ? ig : "", ex ? ex : "");
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "", SDL_HINT_OVERRIDE);
+    }
+#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, true);                    /* #108: keep sensor-update events so Switch IMU stalls are detected */

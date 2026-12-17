@@ -802,6 +802,7 @@ enum { LDN_NONE, LDN_INIT, LDN_AP_OPEN, LDN_AP_CREATED, LDN_ST_OPEN, LDN_ST_CONN
 #define LDN_MASK 0xff000000u
 static CRITICAL_SECTION g_ldn_cs; static INIT_ONCE g_ldn_once = INIT_ONCE_STATIC_INIT;
 static uint32_t g_ldn_state;
+static int g_ldn_selftest;
 static uint32_t g_ldn_disc_reason;
 static uint64_t g_ldn_event;                              /* the game's SystemEventType, 0 = none attached */
 static uint8_t g_ldn_info[0x480], g_ldn_config[0x20];     /* NetworkInfo, NetworkConfig of the active session */
@@ -828,6 +829,7 @@ static void ldn_move(Ctx *c, unsigned from_mask, uint32_t to) {
 }
 #define ANY_UP 0x3eu                                      /* every state but None */
 static void ldn_Initialize(Ctx *c) {
+    if (!g_ldn_selftest) mp_init();                        /* #219: lazy-start Steamworks / LAN when entering ScareScraper Local Wireless */
     mp_set_ldn_notify(ldn_mp_notify);
     ldn_lock();
     g_ldn_disc_reason = 0;
@@ -1022,6 +1024,7 @@ int nnnet_ldn_selftest(void) {
     Ctx c; static uint8_t ev[0x40], net[0x20], sec[0x44], user[0x30], info[0x480]; uint32_t ip = 0, mask = 0; int32_t n = -1;
     memset(&c, 0, sizeof c);
     #define P(x) ((uint64_t)(uintptr_t)(x))
+    g_ldn_selftest = 1;
     uint32_t want_ip = mp_local_ip(), want_mask = mp_local_mask();
     int ok = 1;
     ldn_Initialize(&c); ok &= (uint32_t)c.x[0] == 0; ldn_GetState(&c); ok &= c.x[0] == LDN_INIT;
@@ -1040,6 +1043,7 @@ int nnnet_ldn_selftest(void) {
     ldn_Connect(&c); ok &= (uint32_t)c.x[0] == LDN_CONNECTION_FAILED;
     c.x[0] = LDN_ADDRESS; c.x[1] = LDN_MASK; ldn_MakeBroadcastAddress(&c); ok &= (uint32_t)c.x[0] == 0x7fffffffu;
     ldn_Finalize(&c); ldn_GetState(&c); ok &= c.x[0] == LDN_NONE;
+    g_ldn_selftest = 0;
     #undef P
     printf("  ldn: wireless on, nobody nearby: host alone, scan finds nobody, back to None: %s\n", ok ? "ok" : "FAILED");
     return !ok;

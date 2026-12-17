@@ -355,6 +355,7 @@ typedef struct {
 } VudpSock;
 
 static SRWLOCK g_mp_lock = SRWLOCK_INIT;
+static SRWLOCK g_mp_init_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_mp_cv = CONDITION_VARIABLE_INIT;
 static SRWLOCK g_vudp_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE g_vudp_cv = CONDITION_VARIABLE_INIT;
@@ -2137,7 +2138,7 @@ void mp_test_configure_lan(uint16_t listen_port, const char *direct_peer_host, u
     }
 }
 
-void mp_apply_options(void) {
+static void mp_apply_options_locked(void) {
     mp_read_config();
     int want = g_cfg_mode;
 
@@ -2174,14 +2175,37 @@ void mp_apply_options(void) {
     }
 }
 
-void mp_init(void) {
-    if (g_mp_inited) return;
+void mp_apply_options(void) {
+    AcquireSRWLockExclusive(&g_mp_init_lock);
+    mp_apply_options_locked();
     g_mp_inited = 1;
-    mp_apply_options();
+    ReleaseSRWLockExclusive(&g_mp_init_lock);
+}
+
+void mp_boot_init(void) {
+    AcquireSRWLockExclusive(&g_mp_init_lock);
+    if (g_mp_inited) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
+    mp_read_config();
+    if (g_steam_pending_invite_lobby) {
+        mp_apply_options_locked();
+        g_mp_inited = 1;
+    } else if (g_cfg_mode == MP_MODE_STEAM) {
+        printf("mp_net: Steam multiplayer armed (deferred until ScareScraper or F1 > Multiplayer)\n");
+    }
+    ReleaseSRWLockExclusive(&g_mp_init_lock);
+}
+
+void mp_init(void) {
+    AcquireSRWLockExclusive(&g_mp_init_lock);
+    if (g_mp_inited) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
+    mp_apply_options_locked();
+    g_mp_inited = 1;
+    ReleaseSRWLockExclusive(&g_mp_init_lock);
 }
 
 void mp_shutdown(void) {
-    if (!g_mp_inited) return;
+    AcquireSRWLockExclusive(&g_mp_init_lock);
+    if (!g_mp_inited) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
     mp_host_stop(MP_DISC_DESTROYED_BY_USER);
     mp_disconnect();
     mp_pump_stop();
@@ -2193,6 +2217,7 @@ void mp_shutdown(void) {
     }
     g_active_mode = MP_MODE_OFF;
     g_mp_inited = 0;
+    ReleaseSRWLockExclusive(&g_mp_init_lock);
 }
 
 int mp_is_active(void) { return g_active_mode != MP_MODE_OFF; }
@@ -2641,6 +2666,8 @@ void mp_status_text(char *buf, size_t cap) {
     AcquireSRWLockExclusive(&g_mp_lock);
     if (g_cfg_mode == MP_MODE_OFF) {
         snprintf(buf, cap, "Offline (solo)");
+    } else if (!g_mp_inited) {
+        snprintf(buf, cap, g_cfg_mode == MP_MODE_STEAM ? "Steam (starts in ScareScraper)" : "LAN (starts in ScareScraper)");
     } else if (g_active_mode == MP_MODE_STEAM) {
         if (g_role == 1 && g_steam_lobby_id) {
             snprintf(buf, cap, "Steam host (%u/%u)", g_net_info[0x67], g_net_info[0x66]);
@@ -2681,6 +2708,7 @@ int mp_lobby_code(char *buf, size_t cap) {
 }
 
 int mp_open_steam_invite(void) {
+    if (!g_mp_inited) mp_init();
     if (g_active_mode != MP_MODE_STEAM || !g_steam.initialized || !g_steam_lobby_id) return 0;
     if (!g_steam.GetFriends || !g_steam.Friends_ActivateGameOverlayInviteDialog) return 0;
     ISteamFriends *f = g_steam.GetFriends();
@@ -2694,6 +2722,7 @@ int mp_join_by_code(const char *code, char *msg_out, size_t msg_cap) {
         if (msg_out) snprintf(msg_out, msg_cap, "Clipboard empty");
         return 0;
     }
+    if (!g_mp_inited) mp_init();
     uint64_t lid = 0;
     if (mp_lobby_code_decode(code, &lid)) {
         if (g_active_mode != MP_MODE_STEAM || !g_steam.initialized) {

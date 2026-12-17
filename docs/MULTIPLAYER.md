@@ -28,6 +28,8 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 2. Hotel-Luigi **automatically discovers** Valve's 64-bit Steamworks library (`steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib`, SDK 1.50+) from your local Steam library folders (`libraryfolders.vdf` -> `steamapps/common`) and caches the path for fast startup.
    - If you have no 64-bit Steam games installed yet, you can either install Spacewar (`steam://install/480`) or drop `steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib` manually into your main Hotel-Luigi folder (beside `hotel-luigi-game.exe` / `hotel-luigi-game`, or inside `build/`, or set `HL_STEAM_API=/path/to/lib`).
 3. Ensure `multiplayer = steam` in `config/graphics.ini` (the default; you can also switch live in the **F1 → Multiplayer** menu).
+   - Steamworks initializes lazily when you enter **ScareScraper → Local Wireless**, open **F1 → Multiplayer**, or launch with a Steam invite (`+connect_lobby` / `HL_JOIN_LOBBY`), so Steam does not attach during normal Story Mode play.
+   - **Windows controllers & Steam Input:** Once Steam attaches on AppID `480` (Spacewar), Valve's Spacewar Steam Input profile can intercept Xbox or other controllers on Windows. If your controller stops responding in ScareScraper while `multiplayer = steam` is active, open **Spacewar → Properties → Controller** in Steam (run `steam://install/480` if Spacewar is not in your library) and set **Override for Spacewar** to **Disable Steam Input**.
 
 ### Hosting and Joining ScareScraper
 

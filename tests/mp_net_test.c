@@ -362,6 +362,44 @@ static void test_vdf_library_parser(void) {
     printf("  mp_net_test: libraryfolders.vdf parser ok\n");
 }
 
+static void test_deferred_boot_init(void) {
+#ifndef _WIN32
+    char st[64] = {0};
+    unsetenv("HL_JOIN_LOBBY");
+    setenv("HL_MULTIPLAYER", "steam", 1);
+    mp_boot_init();
+    assert(mp_active_mode() == MP_MODE_OFF);
+    assert(!mp_steam_ready());
+    mp_status_text(st, sizeof st);
+    assert(strcmp(st, "Steam (starts in ScareScraper)") == 0);
+
+    setenv("HL_MULTIPLAYER", "lan", 1);
+    mp_boot_init();
+    assert(mp_active_mode() == MP_MODE_OFF);
+    mp_status_text(st, sizeof st);
+    assert(strcmp(st, "LAN (starts in ScareScraper)") == 0);
+
+    mp_test_configure_lan(42510, NULL, 0);
+    mp_init();
+    assert(mp_active_mode() == MP_MODE_LAN);
+    mp_shutdown();
+    assert(mp_active_mode() == MP_MODE_OFF);
+
+    /* +connect_lobby at boot should initialize eagerly instead of deferring */
+    char code[32];
+    assert(mp_lobby_code_encode(109775241012345678ULL, code, sizeof code));
+    char *argv[] = {"hotel-luigi-runtime", "+connect_lobby", code};
+    mp_boot_args(3, argv);
+    mp_test_configure_lan(42511, NULL, 0);
+    mp_boot_init();
+    assert(mp_active_mode() == MP_MODE_LAN);
+    mp_leave_lobby();
+    mp_shutdown();
+    unsetenv("HL_MULTIPLAYER");
+    printf("  mp_net_test: deferred boot init & eager +connect_lobby ok\n");
+#endif
+}
+
 int main(void) {
     printf("mp_net standalone test\n");
     char pn[64] = "sentinel";
@@ -370,6 +408,7 @@ int main(void) {
     test_compact_netinfo_and_b64();
     test_scan_filter();
     test_vdf_library_parser();
+    test_deferred_boot_init();
 #ifndef _WIN32
     test_two_process_lan_session();
 #endif

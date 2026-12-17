@@ -61,7 +61,8 @@ void display_mouse_want(int on);
 int display_mouse_wheel_take(void);
 int display_clipboard_set(const char *text);
 int display_clipboard_get(char *out, size_t cap);
-void mp_apply_options(void);                               /* mp_net.c */
+void mp_init(void);                                        /* mp_net.c */
+void mp_apply_options(void);
 void mp_status_text(char *buf, size_t cap);
 int  mp_lobby_code(char *buf, size_t cap);
 int  mp_open_steam_invite(void);
@@ -321,6 +322,7 @@ static void page_go(int page, int focus) {                 /* focus (on Graphics
     g_quit_ask = 0;
     g_mp_msg[0] = '\0';
     g_kb_col = 0;
+    if (page == 4) mp_init();                              /* #219: opening F1 > Multiplayer brings Steamworks / LAN up on demand */
     if ((page == 0 || page == 1) && focus) {
         for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_PAGE && k_rows[i].slot == focus && row_on(i)) { g_sel = i; return; }
     }
