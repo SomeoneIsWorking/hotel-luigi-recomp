@@ -449,6 +449,15 @@
       "defaults": { "general/invert_camera_y": "off" }
     },
     {
+      "id": "hd_rumble", "label": "HD Rumble", "group": "Controls", "in": "controllers",
+      "help": "DualSense HD Rumble translation via RenHDrum (USB and Bluetooth). Off falls back to standard rumble.",
+      "choices": [
+        { "label": "On", "set": { "general/hd_rumble": "on" } },
+        { "label": "Off", "set": { "general/hd_rumble": "off" } }
+      ],
+      "defaults": { "general/hd_rumble": "on" }
+    },
+    {
       "id": "language", "label": "Language", "group": "General",
       "help": "The game's language. Auto follows your system display language.",
       "choices": [

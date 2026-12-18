@@ -938,12 +938,21 @@ static int vib_slot(uint32_t handle, uint32_t *id, uint32_t *dev) {
     *id = (handle >> 8) & 0xff; *dev = (handle >> 16) & 0xff;
     return (handle & 0xff) == 3 && *id < 8 && *dev < 2;
 }
-static void vib_apply(uint32_t id) {
+static void vib_apply_dev(uint32_t id, int changed_dev) {
     int slot = g_source[id];
-    if (sdl_on()) {                                         /* SDL: the low band to the low-frequency (large) motor, the high band to the high-frequency one */
+    if (sdl_on()) {                                         /* SDL: full HD Rumble per actuator when RenHDrum claims the pad, else low/high max to standard motors */
+        int live = devices_live();
+        if (!live) {
+            int hd = nnpad_rumble_hd((int)id, 0, 0.0f, 160.0f, 0.0f, 320.0f);
+            hd |= nnpad_rumble_hd((int)id, 1, 0.0f, 160.0f, 0.0f, 320.0f);
+            if (hd) return;
+        } else if (changed_dev >= 0 && changed_dev < 2 && g_vib[id][changed_dev].set) {
+            const float *v = g_vib[id][changed_dev].v;
+            if (nnpad_rumble_hd((int)id, changed_dev, v[0], v[1], v[2], v[3])) return;
+        }
         float lo = 0, hi = 0;
         for (int d = 0; d < 2; d++) if (g_vib[id][d].set) { if (g_vib[id][d].v[0] > lo) lo = g_vib[id][d].v[0]; if (g_vib[id][d].v[2] > hi) hi = g_vib[id][d].v[2]; }
-        if (!devices_live()) lo = hi = 0;
+        if (!live) lo = hi = 0;
         nnpad_rumble((int)id, lo, hi);
         return;
     }
@@ -968,7 +977,7 @@ static void hid_SendVibrationValue(Ctx *c) {                /* (handle, const Vi
     if (!vib_slot(rd32(A0), &id, &dev)) return;
     memcpy(g_vib[id][dev].v, (void *)(uintptr_t)A1, 16);
     g_vib[id][dev].set = 1;
-    vib_apply(id);
+    vib_apply_dev(id, (int)dev);
 }
 static void hid_GetActualVibrationValue(Ctx *c) {           /* (VibrationValue *out, handle): what the actuator is playing */
     uint32_t id, dev;

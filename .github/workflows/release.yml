@@ -57,6 +57,7 @@ env:
   VULKAN_HEADERS_TAG: vulkan-sdk-1.4.341.0
   FREETYPE_TAG: VER-2-13-3
   LIBUSB_VERSION: 1.0.30
+  RENHDRUM_TAG: v0.8.0
   APPIMAGETOOL_TAG: '1.9.1'
   APPIMAGE_RUNTIME_TAG: '20251108'
 
@@ -182,10 +183,25 @@ jobs:
       - name: Vulkan-Headers
         run: git clone --depth 1 --branch "$VULKAN_HEADERS_TAG" https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vulkan-headers"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded dynamically at run time (#224)
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          if [[ "${{ matrix.arch }}" == x86_64 ]]; then
+            f=librenhdrum-linux-x64.so
+            sha=2806b99e308a6124488f89142e9e865ccd864ebac07cbcf4ed354a3e61debc5a
+          else
+            f=librenhdrum-linux-arm64.so
+            sha=30d5ed08ca85c3c377eb02161a081ea009c443a73f0340e606bd61b467bfa5cb
+          fi
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/librenhdrum.so" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/$f"
+          echo "$sha  $RUNNER_TEMP/renhdrum/librenhdrum.so" | sha256sum -c -
+
       # the runtime, with the bundled clang, against the SDL3, FFmpeg, Vulkan headers and glslang above and the runner's GL
       - name: Runtime
         run: |
           mkdir -p prebuilt
+          cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" prebuilt/
           for l in avformat avcodec swscale swresample avutil; do
             so=$(readelf -d "$RUNNER_TEMP/ffmpeg/lib/lib$l.so" | sed -n 's/.*SONAME.*\[\(.*\)\]/\1/p')
             cp -L "$RUNNER_TEMP/ffmpeg/lib/$so" prebuilt/
@@ -213,10 +229,12 @@ jobs:
           cp build/hotel-luigi-game "dist/$name/build/"
           cp tools/hlbuild/target/release/hlbuild "dist/$name/build/"
           cp -L "$RUNNER_TEMP/sdl3/lib/libSDL3.so.0" "dist/$name/build/"
+          cp "$RUNNER_TEMP/renhdrum/librenhdrum.so" "dist/$name/build/"
           strip "dist/$name/build/hotel-luigi-game" "dist/$name/build/libSDL3.so.0"
           cp -a prebuilt "dist/$name/prebuilt"
           cp -a deps/llvm "dist/$name/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "dist/$name/licenses/SDL3.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "dist/$name/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "dist/$name/licenses/glslang.txt"
           cp deps/llvm/LICENSE.TXT "dist/$name/licenses/LLVM.txt"
@@ -446,11 +464,19 @@ jobs:
           make install
           cp COPYING.LGPLv2.1 "$RUNNER_TEMP/ffmpeg/"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded dynamically at run time (#224)
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/renhdrum.dll" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/renhdrum.dll"
+          echo "cbacf4eae2527bda6835b155c5d03da519723dfef4aa0b61d61ac796645c7338  $RUNNER_TEMP/renhdrum/renhdrum.dll" | sha256sum -c -
+
       # the runtime, with llvm-mingw, against the SDL3, FFmpeg, Vulkan headers and glslang above
       - name: Runtime
         run: |
           # the libraries it ships with, listed in its manifest
           mkdir -p prebuilt
+          cp "$RUNNER_TEMP/renhdrum/renhdrum.dll" prebuilt/
           cp "$RUNNER_TEMP"/ffmpeg/bin/*.dll prebuilt/
           export LLVM_ROOT="$RUNNER_TEMP/llvm-mingw"
           export CPATH="$RUNNER_TEMP/sdl3/include:$RUNNER_TEMP/ffmpeg/include:$RUNNER_TEMP/vulkan-headers/include:$RUNNER_TEMP/glslang/include"
@@ -470,13 +496,14 @@ jobs:
           (cd "$p" && rm -rf $TRIM)
           test -f "$p/recomplauncher.json"              # RecompLauncher reads it at the top of the archive
           cp hotel-luigi-game.exe "$p/"
-          cp build/hotel-luigi-game.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$p/build/"
+          cp build/hotel-luigi-game.exe "$RUNNER_TEMP/sdl3/bin/SDL3.dll" "$RUNNER_TEMP/libusb/bin/libusb-1.0.dll" "$RUNNER_TEMP/renhdrum/renhdrum.dll" "$p/build/"
           cp tools/hlbuild/target/x86_64-pc-windows-gnullvm/release/hlbuild.exe "$p/build/"
           llvm-strip "$p/build/hotel-luigi-game.exe" "$p/build/SDL3.dll" "$p/build/libusb-1.0.dll" "$p/hotel-luigi-game.exe"
           cp -a prebuilt "$p/prebuilt"
           cp -a "$RUNNER_TEMP/llvm-win" "$p/deps/llvm"
           cp "$RUNNER_TEMP/sdl3/LICENSE.txt" "$p/licenses/SDL3.txt"
           cp "$RUNNER_TEMP/libusb/COPYING" "$p/licenses/libusb-LGPL-2.1.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "$p/licenses/RenHDrum-MIT.txt"
           cp "$RUNNER_TEMP/glslang/LICENSE.txt" "$p/licenses/glslang.txt"
           cp "$RUNNER_TEMP/ffmpeg/COPYING.LGPLv2.1" "$p/licenses/FFmpeg-LGPL-2.1.txt"
           cp "$RUNNER_TEMP/llvm-win/LICENSE.TXT" "$p/licenses/LLVM.txt"
@@ -567,6 +594,13 @@ jobs:
           otool -L build/hotel-luigi-game
           codesign --verify --verbose "build/Hotel Luigi.app"
 
+      # RenHDrum (DualSense HD Rumble translation, MIT OR Apache-2.0), loaded dynamically at run time (#224)
+      - name: RenHDrum
+        run: |
+          mkdir -p "$RUNNER_TEMP/renhdrum"
+          curl -sSfL -o "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "https://github.com/trzz1214/RenHDrum/releases/download/$RENHDRUM_TAG/librenhdrum.dylib"
+          echo "0295a2b1d437c58c3f70fffeac71c762a55b67caaf6ea7dff18be579e7c18306  $RUNNER_TEMP/renhdrum/librenhdrum.dylib" | shasum -a 256 -c -
+
       # nothing is stripped: that would break the ad hoc signatures, without which Apple silicon starts no program
       - name: Package
         run: |
@@ -575,9 +609,10 @@ jobs:
           git archive HEAD | tar -x -C "dist/$name"
           (cd "dist/$name" && rm -rf $TRIM)
           test -f "dist/$name/recomplauncher.json"
-          cp build/hotel-luigi-game tools/hlbuild/target/release/hlbuild "dist/$name/build/"
+          cp build/hotel-luigi-game tools/hlbuild/target/release/hlbuild "$RUNNER_TEMP/renhdrum/librenhdrum.dylib" "dist/$name/build/"
           cp -R "build/Hotel Luigi.app" "dist/$name/build/"
           cp build/launcher/_deps/rmlui-src/LICENSE.txt "dist/$name/licenses/RmlUi.txt"
+          cp runtime/third_party/LICENSE-RenHDrum-MIT.txt "dist/$name/licenses/RenHDrum-MIT.txt"
           ln -s build/hotel-luigi-game "dist/$name/hotel-luigi-game"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -la dist

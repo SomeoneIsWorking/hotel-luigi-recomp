@@ -54,11 +54,13 @@ int nnpad_layout_set(const char *val) { g_layout = val; return 1; }
 static const char *g_deadzone = "0.10";
 const char *nnpad_deadzone_setting(void) { return g_deadzone; }
 int nnpad_deadzone_set(const char *val) { g_deadzone = val; return 1; }
-static const char *g_inv_cam_x = "off", *g_inv_cam_y = "off";
+static const char *g_inv_cam_x = "off", *g_inv_cam_y = "off", *g_hd_rumble = "on";
 const char *nnpad_invert_camera_x_setting(void) { return g_inv_cam_x; }
 int nnpad_invert_camera_x_set(const char *val) { g_inv_cam_x = val; return 1; }
 const char *nnpad_invert_camera_y_setting(void) { return g_inv_cam_y; }
 int nnpad_invert_camera_y_set(const char *val) { g_inv_cam_y = val; return 1; }
+const char *nnpad_hd_rumble_setting(void) { return g_hd_rumble; }
+int nnpad_hd_rumble_set(const char *val) { g_hd_rumble = val; return 1; }
 int nnpad_button_prompts(void) { return 3; }
 int nnpad_prompts_by_letter(void) { return 1; }
 static int g_bind_on;
@@ -385,6 +387,22 @@ int main(int argc, char **argv) {
         assert(!strcmp(k_rows[iy].val[g_cur[iy]], "on") && !strcmp(g_inv_cam_y, "on") && !row_restart(iy));
         change(ix, -1, 0); change(iy, -1, 0);
         assert(!strcmp(g_inv_cam_x, "off") && !strcmp(g_inv_cam_y, "off"));
+    }
+    {   /* hd_rumble row (#224): label + values + help render in embedded font subsets, defaults on, applies live */
+        int hr = row_of("hd_rumble");
+        assert(hr >= 0 && row_count(hr) == 2 && k_rows[hr].apply == A_HD_RUMBLE);
+        for (const char *c = k_rows[hr].label; *c; c++)
+            assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_head, *c));
+        for (int k = 0; k < row_count(hr); k++)
+            for (const char *c = k_rows[hr].name[k]; *c; c++)
+                assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_head, *c));
+        for (const char *c = k_rows[hr].help; *c; c++)
+            assert(*c == ' ' || stbtt_FindGlyphIndex(&g_f_ui, *c));
+        assert(g_cur[hr] == 0 && !strcmp(k_rows[hr].val[g_cur[hr]], "on") && !row_restart(hr));
+        change(hr, 1, 0);
+        assert(!strcmp(k_rows[hr].val[g_cur[hr]], "off") && !strcmp(g_hd_rumble, "off") && !row_restart(hr));
+        change(hr, -1, 0);
+        assert(!strcmp(g_hd_rumble, "on"));
     }
     {   /* shadow_scale: 1x / 2x / 4x, glyphs in embedded font subsets, applies when panel closes (A_SCALE) */
         int shr = row_of("shadow_scale");
