@@ -90,6 +90,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 0},
 		{"console_mode", "Console mode", "Docked renders at 1080p; Handheld at 720p, lighter on the GPU",
 			{{"docked", "Docked (1080p)"}, {"handheld", "Handheld (720p)"}}, 1, "docked"},
+		{"graphics_preset", "Graphics preset", "Sets internal resolution, shadow resolution, HUD upscaling and debanding together; each can still be changed after",
+			{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 1, "medium"},
 		{"resolution_scale", "Internal resolution", "What the game renders at, times its own (1080p docked, 720p handheld)",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}},
 			1, "1.0"},
@@ -189,12 +191,33 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 			best = k, b0 = o0, b1 = o1;
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
+// Moon River #133: the keys a preset sets, as runtime/gfx_options.c's gfx_presets (Medium is the file's defaults)
+static const char* const k_preset_keys[4] = {"resolution_scale", "shadow_scale", "hud_upscale", "deband"};
+static const char* const k_preset_defaults[4] = {"1.0", "1", "off", "on"};
+static const struct { const char *id, *val[4]; } k_presets[] = {
+	{"low", {"0.5", "1", "off", "off"}},
+	{"medium", {"1.0", "1", "off", "on"}},
+	{"high", {"1.6", "2", "2x", "on"}},
+	{"ultra", {"2.0", "4", "4x", "on"}},
+};
 // a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same)
 std::string read_setting(const std::string& config, const SettingDef& d)
 {
 	const std::string ini = config + d.file;
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
+	if (!std::strcmp(d.key, "graphics_preset"))       // not a key of the file: the preset the keys match, else Custom
+	{
+		for (const auto& p : k_presets)
+		{
+			int k = 0;
+			while (k < 4 && same_value(ini_get(ini, "", k_preset_keys[k], k_preset_defaults[k]), p.val[k]))
+				k++;
+			if (k == 4)
+				return p.id;
+		}
+		return "Custom";
+	}
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
@@ -205,6 +228,14 @@ bool setting_off(const std::string& config, const SettingDef& d)
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
 	const std::string ini = config + d.file;
+	if (!std::strcmp(d.key, "graphics_preset"))
+	{
+		for (const auto& p : k_presets)
+			if (same_value(value, p.id))
+				for (int k = 0; k < 4; k++)
+					ini_set(ini, "", k_preset_keys[k], p.val[k]);
+		return;
+	}
 	if (const size_t x = value.find('x'); !std::strcmp(d.key, "size") && x != std::string::npos)
 	{
 		ini_set(ini, "", "width", value.substr(0, x));

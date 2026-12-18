@@ -91,8 +91,9 @@ int nnpad_bind_get(unsigned char *out);
 int nnpad_bind_set(const unsigned char *b);
 
 /* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens the page in slot.
+ * A_GFX_PRESET: [moonriver] #133, writes a preset's keys of graphics.ini (gfx_presets); shows Custom when they match none.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 2 (Button bindings) rows. A_KB_RESET .. A_KB: page 3 (Rebind keys), [keyboard] of controllers.ini. */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
+enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_GFX_PRESET, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
        A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB, A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE };
 #define ROW_VALUES 21
 typedef struct {
@@ -117,6 +118,8 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, 0, 0},
     {"console_mode", "Console mode", "Docked: the game renders at 1920 \xC3\x97 1080, as on a TV. Handheld: at 1280 \xC3\x97 720, lighter on the GPU (the Steam Deck starts with it). Applies at the next start.", NULL, "docked", A_RESTART, 0,
      {"docked", "handheld"}, {"Docked (1080p)", "Handheld (720p)"}, 0, 0},
+    {"graphics_preset", "Graphics preset", "Sets internal resolution, shadow resolution, HUD upscaling and debanding together. Each can still be changed on its own afterward.", NULL, "medium", A_GFX_PRESET, 0,
+     {"low", "medium", "high", "ultra"}, {"Low", "Medium", "High", "Ultra"}, 0, 0},
     {"resolution_scale", "Internal resolution", "The size the game renders at, times its own: 1080p docked, 720p handheld (Console mode). Applies when this panel closes. The first time away from 1.0 the game may stop for a while as its shaders are prepared.", "HL_VK_SCALE", "1.0", A_SCALE, 0,
      {"0.4", "0.5", "0.6", "0.75", "0.8", "1.0", "1.2", "1.6", "2.0", "2.4", "3.0"},
      {"0.4 \xC3\x97", "0.5 \xC3\x97", "0.6 \xC3\x97", "0.75 \xC3\x97", "0.8 \xC3\x97", "1.0 \xC3\x97", "1.2 \xC3\x97", "1.6 \xC3\x97", "2.0 \xC3\x97", "2.4 \xC3\x97", "3.0 \xC3\x97"}, 0, 0},
@@ -307,6 +310,10 @@ static void kb_show(void) {                                /* the keys' page fro
         else if (r->apply == A_KB_RESET) g_cur[i] = 0;
     }
 }
+static void gfx_preset_sync(void) {                      /* [moonriver] #133: the preset row follows the keys it sets (Custom when they match none) */
+    for (int i = 0; i < NROW; i++)
+        if (k_rows[i].apply == A_GFX_PRESET && (g_cur[i] = gfx_preset_match(gfx_options())) < 0) snprintf(g_raw[i], sizeof g_raw[i], "Custom");
+}
 static void binds_load(void) {
     g_b_on = nnpad_bind_get(g_b) && rb_valid(g_b);
     if (!g_b_on) rb_default(g_b);
@@ -335,7 +342,7 @@ static void menu_init(void) {                              /* the first opening:
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_BIND || r->page == 3) { g_shown[i] = 1; g_lock_why[i] = 0; continue; }      /* (binds_load fills them) */
-        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
+        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* HL_WINDOW included */
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
@@ -343,13 +350,15 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_INV_CAM_X) snprintf(v, sizeof v, "%s", nnpad_invert_camera_x_setting());
         else if (r->apply == A_INV_CAM_Y) snprintf(v, sizeof v, "%s", nnpad_invert_camera_y_setting());
-        else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply >= A_MP_STATUS) snprintf(v, sizeof v, "%s", r->dflt);
+        else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS) snprintf(v, sizeof v, "%s", r->dflt);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_lock_why[i] = g_env_set[i] ? 1 : o->profile == 1 && (!strcmp(r->key, "vsync") || !strcmp(r->key, "resolution_scale") || !strcmp(r->key, "shadow_scale") || !strcmp(r->key, "ray_tracing") || !strcmp(r->key, "deband") || !strcmp(r->key, "hud_upscale")) ? 2 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
+        g_lock_why[i] = g_env_set[i] ? 1 : r->apply == A_SIZE && g_cur[i - 1] ? 3 : 0;   /* 3: not windowed (the window row is the one above) */
     }
+    gfx_preset_sync();
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     binds_load();
     if (!row_on(g_sel)) page_go(0, 0);
     g_inited = 1;
@@ -574,6 +583,10 @@ static const char *val_name(int i) {
     return g_cur[i] >= 0 ? k_rows[i].name[g_cur[i]] : g_raw[i];
 }
 static int row_restart(int i) {                            /* a value that is not the running one yet */
+    if (k_rows[i].apply == A_GFX_PRESET) {                 /* [moonriver] #133: while the scale rows it set wait for the panel to close */
+        for (int j = 0; j < NROW; j++) if ((!strcmp(k_rows[j].key, "resolution_scale") || !strcmp(k_rows[j].key, "shadow_scale")) && row_restart(j)) return 1;
+        return 0;
+    }
     if (g_cur[i] == g_start[i]) return 0;
     return k_rows[i].apply == A_RESTART || (k_rows[i].apply == A_SCALE && g_open) || ((k_rows[i].apply == A_WINDOW || k_rows[i].apply == A_SIZE) && g_nowin);
 }
@@ -769,8 +782,7 @@ static void draw_panel_words(int W, int H, float s) {
     else if (g_page == 4 && g_mp_msg[0]) snprintf(st_txt, sizeof st_txt, "%s", g_mp_msg);
     else if (g_lock_why[g_sel] == 1) { snprintf(st_txt, sizeof st_txt, "Set by the environment variable %s", k_rows[g_sel].env); sa = 0.6f; }
     else if (g_lock_why[g_sel] == 3) { snprintf(st_txt, sizeof st_txt, "Borderless and fullscreen use the monitor's size"); sa = 0.6f; }
-    else if (g_lock_why[g_sel] == 2) { snprintf(st_txt, sizeof st_txt, "Set by profile = low in graphics.ini"); sa = 0.6f; }
-    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE ? "when this panel closes" : "at the next start"); dot = 1; }
+    else if (row_restart(g_sel)) { snprintf(st_txt, sizeof st_txt, "Saved; applies %s", k_rows[g_sel].apply == A_SCALE || k_rows[g_sel].apply == A_GFX_PRESET ? "when this panel closes" : "at the next start"); dot = 1; }
     else if (g_cur[g_sel] != g_start[g_sel]) snprintf(st_txt, sizeof st_txt, "Applied and saved");
     if (st_txt[0]) {
         float px = 14 * s, w = text_w(&g_f_ui, st_txt, px, 0);
@@ -1088,6 +1100,18 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
         printf("pcmenu: bind_preset = default (applied)\n");
         return;
     }
+    if (r->apply == A_GFX_PRESET) {
+        if (k == g_cur[i] || !gfx_preset_apply(k)) return;
+        const GfxPreset *p = &gfx_presets[k];
+        const char *const kv[4][2] = {{"resolution_scale", p->resolution_scale}, {"shadow_scale", p->shadow_scale}, {"hud_upscale", p->hud_upscale}, {"deband", p->deband}};
+        for (int j = 0; j < NROW; j++)                     /* the rows it set show their new values (not one an environment variable locks) */
+            for (int m = 0; m < 4 && g_lock_why[j] != 1; m++)
+                if (!strcmp(k_rows[j].key, kv[m][0]) && (g_cur[j] = find_val(j, kv[m][1])) < 0) snprintf(g_raw[j], sizeof g_raw[j], "%s", kv[m][1]);
+        gfx_preset_sync();
+        if (!g_open) add_work(4);
+        printf("pcmenu: graphics_preset = %s (%s)\n", r->val[k], row_restart(i) ? "applies when the panel closes" : "applied");
+        return;
+    }
     if (k == g_cur[i]) return;
     int ok;
     if (r->apply == A_SIZE) { char w[16], h[16]; sscanf(r->val[k], "%15[0-9]x%15[0-9]", w, h); ok = gfx_option_set("width", w) && gfx_option_set("height", h); }
@@ -1111,6 +1135,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_MP_LIVE: mp_apply_options(); g_mp_msg[0] = '\0'; break;
     default: break;
     }
+    gfx_preset_sync();                                     /* a key of a preset changed by hand: Custom, or the preset it now matches */
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
 }
 /* a value's first two numbers (1.4; 1366x768; 16:10); 0 when it starts with none (auto, game) */
@@ -1310,7 +1335,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     }
     InterlockedExchange(&g_release, 0xff);                 /* each player reads an idle pad until it has let go of everything */
     AcquireSRWLockExclusive(&g_lock);
-    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE) g_start[i] = g_cur[i];
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE || k_rows[i].apply == A_GFX_PRESET) g_start[i] = g_cur[i];
     InterlockedExchange(&g_open, 0);
     ReleaseSRWLockExclusive(&g_lock);
     if (!g_display_close) { add_work(4); nvn_front_post_pcmenu(); }      /* before the game goes on: its next commands come after the job */

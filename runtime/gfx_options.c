@@ -110,12 +110,6 @@ static const char *const k_default_ini =
 ";   background or off: no screen, prepared while the game runs at low priority (HL_VK_PREP=0 skips it).\r\n"
 "shader_prepare = first_run\r\n"
 "\r\n"
-"; profile = custom | low\r\n"
-";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
-";   integrated: 4.2 ms of GPU time per fight frame instead of 9.0): resolution_scale = 0.5, the game's own texture\r\n"
-";   filtering, vsync = clock, deband = off; those keys of the file are then not used. The log says which profile is active.\r\n"
-"profile = custom\r\n"
-"\r\n"
 "; aspect = keep | stretch      (Vulkan)\r\n"
 ";   [Recomps#1] keep: the game's 16:9 picture keeps its shape; a wider or taller window (an ultrawide monitor in\r\n"
 ";   borderless or fullscreen mode) gets black bars at the sides or at the top and bottom. stretch: the picture fills\r\n"
@@ -296,8 +290,22 @@ static const char *const k_default_ini =
 "lan_port = 39876\r\n";
 
 
-#define GFX_LOW_SCALE 0.5f
-#define GFX_LOW_SCALE_TEXT "0.50"
+/* [moonriver] #133: Medium is the file's defaults, so a new graphics.ini reads as Medium; Low is the old profile = low's scale */
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {
+    {"low",    "Low",    "0.5", "1", "off", "off"},
+    {"medium", "Medium", "1.0", "1", "off", "on"},
+    {"high",   "High",   "1.6", "2", "2x",  "on"},
+    {"ultra",  "Ultra",  "2.0", "4", "4x",  "on"},
+};
+int gfx_preset_match(const GfxOptions *o) {
+    for (int i = 0; i < GFX_PRESET_COUNT; i++) {
+        const GfxPreset *p = &gfx_presets[i];
+        if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && fabsf(o->shadow_scale - (float)atof(p->shadow_scale)) < 1e-4f &&
+            o->hud_upscale == atoi(p->hud_upscale) && o->no_deband == !strcmp(p->deband, "off"))
+            return i;
+    }
+    return -1;
+}
 static GfxOptions g_opt;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -357,10 +365,10 @@ static int g_bigpicture = -1;
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
-    int written = 0, unknown = 0;
+    int written = 0, unknown = 0, legacy_low = 0;
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
-    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and HL_TEXTURE_LOD_BIAS still change them) */
+    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (HL_TEXTURE_LOD_BIAS still changes the bias) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
     o->multiplayer = 1; o->steam_lobby_privacy = 0; o->steam_appid = 480; o->lan_port = 39876;
     opt_path(o->path);
@@ -401,7 +409,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [hotelluigi] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
-        else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
+        else if (!_stricmp(key, "profile")) legacy_low = !_stricmp(val, "low");      /* [moonriver] #133: a key of older files, replaced by the presets that never force */
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
@@ -483,11 +491,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         printf("graphics options: frame_rate=%d: %s %d fps\n", o->frame_rate,
                paced ? "the game released and its pictures presented on a steady tick of" : "not paced at", o->frame_rate);
     }
-    if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
-        o->scale = GFX_LOW_SCALE; o->shadow_scale = 1.0f; o->hud_upscale = 0; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
-        if (!getenv("HL_RAY_TRACING")) o->ray_tracing = 0;
-        if (!getenv("HL_DEBAND")) o->no_deband = 1;      /* [moonriver] the deband is a full-screen pass more: never timed on an integrated GPU */
-    }
     {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, release.yml); the file is the
          * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than that
          * after unpacking an archive over an install means Rebuild was not pressed */
@@ -499,8 +502,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
         printf("version: runtime %s; the game's code was last built by launcher %s\n", HL_VERSION, built[0] ? built : "(not recorded)");
     }
-    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock, deband=off; these keys of the file are not used"
-                                                     : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
+    if (!arg && legacy_low) printf("graphics options: profile = low in graphics.ini is not used any more and sets nothing; pick the Low preset in the settings or set the keys\n");
+    {   int p = gfx_preset_match(o); printf("graphics preset: %s\n", p >= 0 ? gfx_presets[p].label : "Custom"); }
     static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"}, *const k_rt[3] = {"off", "path_tracing", "hybrid"};
     printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f shadow_scale=%.2f ray_tracing=%s anisotropic_filtering=%d frame_time_overlay=%s aspect=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
@@ -704,4 +707,12 @@ int gfx_option_set(const char *key, const char *val) {
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;
+}
+int gfx_preset_apply(int preset) {
+    if (preset < 0 || preset >= GFX_PRESET_COUNT) return 0;
+    const GfxPreset *p = &gfx_presets[preset];
+    /* a key whose environment variable is set is left as it is (the variable wins, its F1 row is locked).
+     * shortcut: one write per key; a failed write leaves the keys before it set (Custom), fine for 4 keys of a local file */
+    return (getenv("HL_VK_SCALE") || gfx_option_set("resolution_scale", p->resolution_scale)) && (getenv("HL_SHADOW_SCALE") || gfx_option_set("shadow_scale", p->shadow_scale)) &&
+           (getenv("HL_HUD_UPSCALE") || gfx_option_set("hud_upscale", p->hud_upscale)) && (getenv("HL_DEBAND") || gfx_option_set("deband", p->deband));
 }

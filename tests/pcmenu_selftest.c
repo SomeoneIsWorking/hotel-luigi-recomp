@@ -302,6 +302,39 @@ int main(int argc, char **argv) {
         assert(gfx_option_set("hud_upscale", "bogus") && gfx_options()->hud_upscale == 0);
         set_value(hur, 0); assert(gfx_options()->hud_upscale == 0 && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "off"));
     }
+    {   /* Moon River #133: graphics_preset Low / Medium / High / Ultra set keys, never lock them; Custom when the keys match none */
+        int gp = row_of("graphics_preset"), rsr = row_of("resolution_scale"), shr = row_of("shadow_scale"), hur = row_of("hud_upscale"), dbr = row_of("deband");
+        const GfxOptions *o = gfx_options();
+        const int pv = o->present;
+        assert(gp >= 0 && row_count(gp) == GFX_PRESET_COUNT && shr >= 0 && dbr >= 0);
+        assert(!g_lock_why[gp] && !g_lock_why[rsr] && !g_lock_why[shr] && !g_lock_why[hur] && !g_lock_why[dbr]);
+        assert(g_cur[gp] == gfx_preset_match(o));
+        set_value(gp, 0);                                  /* Low */
+        assert(g_cur[gp] == 0 && !strcmp(val_name(gp), "Low") && fabsf(o->scale - 0.5f) < 1e-4f && o->shadow_scale == 1.0f && o->hud_upscale == 0 && o->no_deband);
+        assert(!strcmp(k_rows[rsr].val[g_cur[rsr]], "0.5") && !strcmp(k_rows[dbr].val[g_cur[dbr]], "off") && o->aniso == 16 && o->present == pv);      /* vsync and filtering untouched */
+        set_value(dbr, 0);                                 /* a key changed by hand: Custom, back again: Low */
+        assert(g_cur[gp] == -1 && !strcmp(val_name(gp), "Custom"));
+        set_value(dbr, 1);
+        assert(g_cur[gp] == 0);
+        change(gp, 1, 0);                                  /* Medium: the file's defaults */
+        assert(g_cur[gp] == 1 && fabsf(o->scale - 1.0f) < 1e-4f && !o->no_deband && o->hud_upscale == 0);
+        set_value(gp, 2);
+        assert(g_cur[gp] == 2 && fabsf(o->scale - 1.6f) < 1e-4f && o->shadow_scale == 2.0f && o->hud_upscale == 2 && !strcmp(k_rows[hur].val[g_cur[hur]], "2x"));
+        set_value(gp, 3);
+        assert(g_cur[gp] == 3 && !strcmp(val_name(gp), "Ultra") && fabsf(o->scale - 2.0f) < 1e-4f && o->shadow_scale == 4.0f && o->hud_upscale == 4);
+        set_value(rsr, 0);                                 /* 0.4: Custom; left / right from Custom go to Low / Ultra */
+        assert(g_cur[gp] == -1 && nearest(gp, 1, 0) == 0 && nearest(gp, -1, 0) == 3);
+        /* an older file's profile = low sets nothing any more */
+        assert(gfx_option_set("profile", "low") && fabsf(o->scale - 0.4f) < 1e-4f && o->aniso == 16 && o->present == pv);
+        set_value(gp, 1);                                  /* back to Medium for the rest */
+        assert(g_cur[gp] == 1 && fabsf(o->scale - 1.0f) < 1e-4f);
+        /* a key an environment variable sets is left as it is in the file, and its locked row is not moved */
+        setenv("HL_SHADOW_SCALE", "2", 1); g_lock_why[shr] = 1;
+        set_value(gp, 3);
+        assert(gfx_ini_get("shadow_scale", buf, sizeof buf) && !strcmp(buf, "1") && !strcmp(k_rows[shr].val[g_cur[shr]], "1") && gfx_ini_get("hud_upscale", buf, sizeof buf) && !strcmp(buf, "4x"));
+        set_value(gp, 1);
+        unsetenv("HL_SHADOW_SCALE"); g_lock_why[shr] = 0;
+    }
     {   /* upscaling, frame generation, Controls page, and Quit to desktop */
         int up = row_of("upscaler"), sh = row_of("sharpness"), fg = row_of("frame_generation"), ctl = row_of("controls"), qt = row_of("quit"), b0 = row_of("bind_strobulb"), bp = row_of("bind_preset");
         assert(up >= 0 && row_count(up) == 21 && sh >= 0 && fg >= 0 && ctl >= 0 && qt >= 0 && b0 >= 0 && bp >= 0);
