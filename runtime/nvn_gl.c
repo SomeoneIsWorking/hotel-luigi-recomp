@@ -4790,12 +4790,22 @@ static void tex_retire(Tex *t, uint64_t header) {      /* header: the NVNtexture
 }
 static void tex_initialize(Ctx *c) {                   /* (texture, builder) */
     Tex *t = calloc(1, sizeof *t);
-    uint64_t mem = 0, size = 0;
+    uint64_t guest = A0, mem = 0, size = 0;
     memcpy(&t->b, P(A1), sizeof t->b);
     if (t->b.pool && nvn_pool_range(t->b.pool, &mem, &size) && mem) { t->mem = (uint8_t *)P(mem) + t->b.offset; t->limit = (uint8_t *)P(mem) + size; }
     t->storage = tex_storage_size2(&t->b, &t->data_size);
-    t->guest = A0;
-    wr64(A0, (uint64_t)(uintptr_t)t); wr32(A0 + 8, K_TEX);
+    /* Use the SDK's own storage size for pool-backed textures (issue #226): the game packs static textures in its
+     * pools using nvnTextureBuilderGetStorageSize, whereas tex_storage_size2 rounds a single-layer mip chain up to a
+     * full block boundary (0x200..0xe00+ bytes larger), causing adjacent static textures to falsely overlap in
+     * nvn_front_tex_overlapping() and nvn_gl_memory_written() and cascade-evict each other during camera movement. */
+    if (t->mem && !t->b.glname && nvn_sdk_format_known((uint32_t)t->b.format)) {
+        NvnSdkTexBuilder r;
+        texb_sdk(&t->b, &r);
+        uint64_t real = nvn_sdk_texture_storage_size(c, &r);
+        if (real) t->storage = (size_t)real;
+    }
+    t->guest = guest;
+    wr64(guest, (uint64_t)(uintptr_t)t); wr32(guest + 8, K_TEX);
     {   /* TEST ONLY (HL_TEXLIVE=1): what the live textures add up to, every 500 initializations */
         static int on = -1; static LONG n;
         if (on < 0) on = getenv("HL_TEXLIVE") != NULL;
