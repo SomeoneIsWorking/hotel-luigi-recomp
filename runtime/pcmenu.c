@@ -85,6 +85,8 @@ const char *nnpad_invert_camera_x_setting(void);
 int nnpad_invert_camera_x_set(const char *val);
 const char *nnpad_invert_camera_y_setting(void);
 int nnpad_invert_camera_y_set(const char *val);
+const char *nnpad_hd_rumble_setting(void);
+int nnpad_hd_rumble_set(const char *val);
 int nnpad_button_prompts(void);
 int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(unsigned char *out);
@@ -93,7 +95,7 @@ int nnpad_bind_set(const unsigned char *b);
 /* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens the page in slot.
  * A_GFX_PRESET: [moonriver] #133, writes a preset's keys of graphics.ini (gfx_presets); shows Custom when they match none.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 2 (Button bindings) rows. A_KB_RESET .. A_KB: page 3 (Rebind keys), [keyboard] of controllers.ini. */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_GFX_PRESET, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_PAGE, A_QUIT, A_PRESET, A_BIND,
+enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_GFX_PRESET, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_HD_RUMBLE, A_PAGE, A_QUIT, A_PRESET, A_BIND,
        A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB, A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE };
 #define ROW_VALUES 21
 typedef struct {
@@ -187,6 +189,8 @@ static const Row k_rows[] = {
      {"off", "on"}, {"Off", "On"}, 0, 1},
     {"invert_camera_y", "Invert camera Y", "Flip the controller's right stick up and down for camera and aiming.", NULL, "off", A_INV_CAM_Y, 0,
      {"off", "on"}, {"Off", "On"}, 0, 1},
+    {"hd_rumble", "HD Rumble", "DualSense HD Rumble translation via RenHDrum (USB and Bluetooth). Off falls back to standard rumble.", NULL, "on", A_HD_RUMBLE, 0,
+     {"on", "off"}, {"On", "Off"}, 0, 1},
     {"controls", "Button bindings", "Rebind every button of gameplay for controllers. Menus keep their own buttons, and the game's prompts follow yours.", NULL, "open", A_PAGE, 0,
      {"open"}, {"Open"}, 2, 1},
     {"kb_controls", "Rebind keys", "Rebind the keyboard and the mouse buttons, two keys for each action, and set the mouse camera. The game's prompts show the first key.", NULL, "open", A_PAGE, 0,
@@ -342,7 +346,7 @@ static void menu_init(void) {                              /* the first opening:
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_BIND || r->page == 3) { g_shown[i] = 1; g_lock_why[i] = 0; continue; }      /* (binds_load fills them) */
-        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
+        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_HD_RUMBLE || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* HL_WINDOW included */
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
@@ -350,6 +354,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_DEADZONE) snprintf(v, sizeof v, "%s", nnpad_deadzone_setting());
         else if (r->apply == A_INV_CAM_X) snprintf(v, sizeof v, "%s", nnpad_invert_camera_x_setting());
         else if (r->apply == A_INV_CAM_Y) snprintf(v, sizeof v, "%s", nnpad_invert_camera_y_setting());
+        else if (r->apply == A_HD_RUMBLE) snprintf(v, sizeof v, "%s", nnpad_hd_rumble_setting());
         else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS) snprintf(v, sizeof v, "%s", r->dflt);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
@@ -1120,6 +1125,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_DEADZONE) ok = nnpad_deadzone_set(r->val[k]);
     else if (r->apply == A_INV_CAM_X) ok = nnpad_invert_camera_x_set(r->val[k]);
     else if (r->apply == A_INV_CAM_Y) ok = nnpad_invert_camera_y_set(r->val[k]);
+    else if (r->apply == A_HD_RUMBLE) ok = nnpad_hd_rumble_set(r->val[k]);
     else if (r->apply == A_MOUSE_CAM) ok = nnpad_mouse_cam_set(r->val[k]);
     else if (r->apply == A_MOUSE_SENS) ok = nnpad_mouse_sens_set(r->val[k]);
     else if (r->apply == A_MOUSE_INV) ok = nnpad_mouse_inv_set(r->val[k]);

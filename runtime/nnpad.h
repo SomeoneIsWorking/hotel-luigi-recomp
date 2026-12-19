@@ -26,12 +26,15 @@ const char *nnpad_invert_camera_x_setting(void);/* [lm3] [general] invert_camera
 int  nnpad_invert_camera_x_set(const char *val);/* [lm3] write [general] invert_camera_x to controllers.ini and apply live */
 const char *nnpad_invert_camera_y_setting(void);/* [lm3] [general] invert_camera_y ("on" / "off") */
 int  nnpad_invert_camera_y_set(const char *val);/* [lm3] write [general] invert_camera_y to controllers.ini and apply live */
+const char *nnpad_hd_rumble_setting(void);      /* [lm3] [general] hd_rumble ("on" / "off", DualSense via RenHDrum) */
+int  nnpad_hd_rumble_set(const char *val);      /* [lm3] write [general] hd_rumble to controllers.ini and apply live */
 int  nnpad_init(void);                           /* SDL up (no video, no window); 0 = failed. Also loads controllers.ini. */
 void nnpad_shutdown(void);                       /* stop rumble and close open pads on exit */
 void nnpad_poll(int force);                      /* hot-plug, config reload; cheap when called often (at most once per ms) */
 int  nnpad_present(int player);                  /* a device is assigned to this player slot */
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
+int  nnpad_rumble_hd(int player, int dev, float amp_low, float freq_low, float amp_high, float freq_high); /* 1 = handled by RenHDrum HD Rumble */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
 int  nnpad_pick(int mode, char names[8][64]);   /* #160 controller applet: 1 open, 2 ask, 0 close and apply the L + R order, -1 close unchanged; returns how many joined */
 int  nnpad_mouse_cfg(float *sens, int *invert);  /* [Recomps#1] mouse_camera on? (+ sensitivity, invert-y) */
