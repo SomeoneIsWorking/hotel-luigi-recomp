@@ -27,8 +27,8 @@
  *  casters:  what a shadow can come from is what the game's own shadow maps hold: every shadow map's draws are noted like the
  *            pre-pass's and captured in world space (inverse of the draw's c3) into that map's own triangles and bottom level,
  *            placed in the top level by the camera's view matrix. So a caster outside the picture counts. A map's still part,
- *            which the game draws once and then copies, keeps its structure. The shadows' rays see these and the pre-pass
- *            (ray mask 0xff); the occlusion's rays see the pre-pass only (mask 1).
+ *            which the game draws once and then copies, keeps its structure. A light's shadow rays see the pre-pass and its own
+ *            map's casters (each map has a mask bit of its own, rt_tlas / rt_cast_mask); the occlusion's rays see the pre-pass only (mask 1).
  *  cost:     a light's mask is traced only in the light's part of the picture (its frustum's corners), only where the surface
  *            faces the light, 2 rays a pixel; the light's stage reads it through a 3 x 3 tent, which takes the rays' dither
  *            out of the soft edge. All bottom levels of a frame are built in one call. Measured on an RX 9070 XT at 1080p,
@@ -113,7 +113,7 @@ static RtVbCache g_rtvb[4096];                     /* write-stamp + dirty-cooldo
 typedef struct { RtDraw *d; int n, cap; uint32_t verts; } RtList;
 /* a shadow map: the view-projection it was drawn with (the game's c3 of that pass: row vectors), the map it is a copy of, and
  * its casters: what its own draws drew, in world space. drawn / alive: the frame it was last drawn in / last drawn, copied from or looked up by a light */
-typedef struct RtLight { Tex *t, *src; float vp[16]; float near_d; RtGeo geo; uint32_t verts, pend; int dirty, skip, steady, fast_trace, near_ok; LONG64 drawn, alive; } RtLight;
+typedef struct RtLight { Tex *t, *src; float vp[16]; float near_d; RtGeo geo; uint32_t verts, pend; int dirty, skip, steady, fast_trace, near_ok; uint32_t bit; LONG64 drawn, alive; } RtLight;
 static RtLight g_rtl[64];                          /* shortcut: by the texture's address, never emptied (64 shadow maps a session); a texture made again at the same address keeps the old camera and casters until its shadow pass runs */
 static struct {
     int ext, ok;                                   /* ext: the device was made with the extensions; ok: 0 not set up, 1 ready, -1 cannot run */
@@ -215,7 +215,7 @@ static const char k_rt_head[] =
     "layout(set = 0, binding = 4) uniform accelerationStructureEXT tlas;\nlayout(std430, set = 0, binding = 5) readonly buffer VB { vec4 vb[]; };\nlayout(set = 0, binding = 6) uniform usampler2D gb;\nlayout(set = 1, binding = 0) uniform sampler2D mats[256];\n"
     "layout(std430, set = 0, binding = 7) readonly buffer LB { vec4 lhdr; vec4 lt[]; };\n"      /* lhdr.x: how many; ten vec4 a light (rt_light_note) */
     "layout(std430, set = 0, binding = 8) buffer EM { uint em_cnt, em_p0, em_p1, em_p2; vec4 em[]; };\n"      /* compacted active emissive tiles from k_em */
-    /* pr: P00, P11, P02, P12; ab: P22, P23, frame, mode; sz: w, h, rays, 0; k: radius, power, 0, 0 */
+    /* pr: P00, P11, P02, P12; ab: P22, P23, frame (a light's shadow: + 64 x its ray mask), mode; sz: w, h, rays, 0; k: radius, power, 0, 0 */
     "layout(push_constant) uniform U { vec4 pr; vec4 ab; vec4 sz; @ } u;\n"
     /* Every ray starts through RT_TRACE: NaN/Inf fail the strict < / >= range tests in IEEE-754 so bad rays become zero-length. */
     "bool rt_bad(vec3 o, vec3 d, float t0, float t1) { float dd = dot(d, d); return !(dot(o, o) < 1e12 && dd > 0.25 && dd < 4.0 && t0 >= 0.0 && t1 >= t0 && t1 < 1e6); }\n"
@@ -256,21 +256,23 @@ static const char k_rt_head[] =
     "    col *= pc.w > 0.0 && pu.x > 0.0 && pu.y > 0.0 && pu.x < 1.0 && pu.y < 1.0 ? textureLod(mats[nonuniformEXT(int(lf.z))], pu, 0.0).rgb : vec3(0.0);\n"
     "    if (max(col.r, max(col.g, col.b)) < 1e-4) return vec3(0.0);\n  }\n"
     "  ov = v; od = d; otm = d - lm.w; osh = lm.w;\n  return col;\n}\n"
+    /* the ray mask of a lamp's shadow rays (rt_light_note): the pre-pass and its own shadow map's casters; 0 (a hand-placed lamp): every caster */
+    "uint lamp_mask(int i) { uint m = uint(lt[i * 10 + 5].x); return m == 0u ? 0xfbu : m; }\n"
     "vec3 lamps(vec3 P, vec3 n) {\n  vec3 s = vec3(0.0);\n  int nl = int(clamp(lhdr.x, 0.0, 128.0));\n"
     "  for (int i = 0; i < nl; i++) {\n    vec3 v; float d, tm, sh;\n    vec3 col = lamp_eval(i, P, n, v, d, tm, sh);\n"
     "    if (col == vec3(0.0)) continue;\n"
-    "    if (sh >= 0.0 && tm > 0.0) {\n      rayQueryEXT q;\n      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, P + n * 0.01, 0.0, normalize(v * d + rt_jit), tm);\n"
+    "    if (sh >= 0.0 && tm > 0.0) {\n      rayQueryEXT q;\n      RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lamp_mask(i), P + n * 0.01, 0.0, normalize(v * d + rt_jit), tm);\n"
     "      if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) continue;\n    }\n"
     "    s += col;\n  }\n  return s;\n}\n"
     /* Secondary bounce/reflection lighting: unshadowed fill lights accumulated directly, shadowed lights reservoir-sampled to at most 1 shadow ray. */
-    "vec3 lamps_one(vec3 P, vec3 n, float rng) {\n  vec3 unsh = vec3(0.0), bcol = vec3(0.0), bv = vec3(0.0);\n  float wsum = 0.0, bw = 0.0, btm = 0.0;\n"
+    "vec3 lamps_one(vec3 P, vec3 n, float rng) {\n  vec3 unsh = vec3(0.0), bcol = vec3(0.0), bv = vec3(0.0);\n  float wsum = 0.0, bw = 0.0, btm = 0.0;\n  int bi = 0;\n"
     "  int nl = int(clamp(lhdr.x, 0.0, 128.0));\n"
     "  for (int i = 0; i < nl; i++) {\n    vec3 v; float d, tm, sh;\n    vec3 col = lamp_eval(i, P, n, v, d, tm, sh);\n"
     "    if (col == vec3(0.0)) continue;\n"
     "    if (sh < 0.0 || tm <= 0.0) { unsh += col; continue; }\n"
     "    float w = dot(col, vec3(0.3, 0.6, 0.1));\n    wsum += w;\n"
-    "    if (fract(rng + float(i) * 0.6180339) * wsum < w) { bw = w; bcol = col; bv = v; btm = tm; }\n  }\n"
-    "  if (bw > 0.0) {\n    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, P + n * 0.01, 0.0, bv, btm);\n"
+    "    if (fract(rng + float(i) * 0.6180339) * wsum < w) { bw = w; bcol = col; bv = v; btm = tm; bi = i; }\n  }\n"
+    "  if (bw > 0.0) {\n    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lamp_mask(bi), P + n * 0.01, 0.0, bv, btm);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) unsh += bcol * (wsum / bw);\n  }\n  return unsh;\n}\n"
     "vec3 albedo(int prim, vec2 w, float f) {\n  int i = prim * 6;\n  vec4 ua = vb[i + 1];\n  int m = int(ua.z);\n  if (m <= 0) return vec3(0.5);\n  if (f < 0.0) w = w.yx;\n"
     "  vec2 t = ua.xy * (1.0 - w.x - w.y) + vb[i + 3].xy * w.x + vb[i + 5].xy * w.y;\n"
@@ -331,13 +333,13 @@ static const char k_rt_shadow[] =
     "  vec3 o = P + n * (0.004 * L + 0.003), ld = normalize(u.lp.xyz - o);\n"
     "  if (dot(n, ld) <= 0.0) { imageStore(o0, p, vec4(0.0)); return; }\n"                     /* it faces away: its own body is in the way */
     "  vec3 tx = normalize(abs(ld.y) < 0.99 ? cross(ld, vec3(0.0, 1.0, 0.0)) : cross(ld, vec3(1.0, 0.0, 0.0))), ty = cross(ld, tx);\n"
-    "  float fr = u.ab.z, r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
+    "  uint lmk = uint(u.ab.z) >> 6u;\n  float fr = mod(u.ab.z, 64.0), r0 = fract(52.9829189 * fract(dot(vec2(p) + 5.588238 * fr, vec2(0.06711056, 0.00583715))));\n"
     "  int N = int(u.sz.z);\n  float vis = 0.0;\n"
     "  for (int s = 0; s < N; s++) {\n"
     "    float a = 6.2831853 * fract(r0 + float(s) * 0.618034), rr = u.sz.w * sqrt((float(s) + fract(r0 * 7.0 + 0.5)) / float(N));\n"
     "    vec3 t2 = u.lp.xyz + (tx * cos(a) + ty * sin(a)) * rr - o;\n    float d2 = length(t2), tm = d2 - u.lp.w;\n"
     "    if (tm <= 0.0) { vis += 1.0; continue; }\n"
-    "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, o, 0.0, t2 / d2, tm);\n"
+    "    rayQueryEXT q;\n    RT_TRACE(q, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, lmk, o, 0.0, t2 / d2, tm);\n"
     "    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT) vis += 1.0;\n"
     "    if (s == 1 && N > 2 && (vis == 0.0 || vis == 2.0)) { vis *= 0.5 * float(N); break; }\n"      /* the first two agree: not a shadow's edge, the rest would say the same */
     "  }\n  imageStore(o0, p, vec4(vis / float(N)));\n}\n";
@@ -416,7 +418,7 @@ static const char k_gi_trace[] =
     "      float ce = 0.5 + 0.5 * max(dot(em[i * 3u + 2u].xyz, -v), 0.0);\n"
     "      float g = e.a * cr * ce / max(d2, e.a), w = dot(e.rgb, vec3(0.3, 0.6, 0.1)) * g;\n      wsum += w;\n"
     "      if (fract(r0 * 31.0 + float(i) * 0.6180339) * wsum < w) { wp = w; ec = e.rgb * g; ev = v; ed = dd; }\n    }\n"
-    "    if (wp > 0.0) {\n      rayQueryEXT q2;\n      RT_TRACE(q2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0x03u, o, 0.0, ev, max(ed - 0.2, 0.0));\n"
+    "    if (wp > 0.0) {\n      rayQueryEXT q2;\n      RT_TRACE(q2, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xfbu, o, 0.0, ev, max(ed - 0.2, 0.0));\n"
     "      if (rayQueryGetIntersectionTypeEXT(q2, true) == gl_RayQueryCommittedIntersectionNoneEXT) nee = ec * (wsum / wp) * (lhdr.z / 3.14159265);\n    }\n  }\n"
     "  imageStore(o0, p, vec4(sum / float(N) + nee, L));\n}\n";
 /* The picture's own lights, for the pass above: last frame's finished scene in 16 x 9 tiles, compacted directly into EM SSBO. */
@@ -1378,11 +1380,17 @@ static void rt_tlas(void) {
         n++;
     }
     H.casters = 0; H.cast_tris = 0;
+    for (int i = 0; i < 64; i++) g_rtl[i].bit = 0;
+    /* each map's casters have a mask bit of their own (8 .. 128, the first five; the rest share 2), so a lamp's shadow rays see its own
+       map's casters and not another's: the torch's map holds the window panes the moon's map leaves out, and with one shared bit the
+       moonlight went off whenever the torch pointed at the window (issue 231) */
+    int own = 0;
     for (int i = 0; i < 64 && g_rtl[i].t && n < RT_INST; i++) {
         RtLight *l = &g_rtl[i];
         if (!l->geo.as || !l->geo.tris || l->alive < F.frame - 1 || !(rt_mode() & 18)) continue;
+        l->bit = own < 5 ? 8u << own++ : 2u;
         memcpy(in[n].transform.matrix, H.cam.m, 48);      /* world to view: the first three rows */
-        in[n].mask = 2; in[n].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in[n].accelerationStructureReference = l->geo.as_addr; n++;
+        in[n].mask = l->bit; in[n].flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; in[n].accelerationStructureReference = l->geo.as_addr; n++;
         H.casters++; H.cast_tris += l->geo.tris;
     }
     gi.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
@@ -1627,6 +1635,13 @@ static void rt_run(void) {
  * [2] (an integer): bits 4..7 name a group of things the light is for (its stage compares them with the pre-pass's RGBA8UI);
  *   0 in every light of the rooms looked at, so not read.
  * The 2384-byte blocks (23 to 62 a frame, a box each, colours near 0) are not lights this can use yet: counted in nl_skip. */
+/* the ray mask of a shadowed light's rays: the pre-pass and the casters of its map and of the map it is a copy of (rt_tlas); every caster
+   while neither is in the top level yet */
+static uint32_t rt_cast_mask(RtLight *l) {
+    RtLight *s = l->src ? rt_light_of(l->src, 0) : NULL;
+    uint32_t b = l->bit | (s ? s->bit : 0u);
+    return b ? 1u | b : 0xfbu;
+}
 static void rt_light_note(VStage *fs) {
     const Range *u = &R.ubo[1][0];
     if (H.nl_frame != F.frame) { H.nl_frame = F.frame; H.nl = 0; H.nl_skip = 0; }
@@ -1637,7 +1652,7 @@ static void rt_light_note(VStage *fs) {
     for (int i = 0; i < fs->nsmp; i++) {
         Tex *t = NULL; View view; SamplerParams sp;
         if (fs->smp[i].unit >= 32 || !(nvn_front_handle(R.tpool, R.spool, R.nvn_tex[1][fs->smp[i].unit], &t, &view, &sp) & 1) || !t || t->dead) continue;
-        if (fs->smp[i].shadow && t->b.format == 0x32) sm = t;
+        if (fs->smp[i].shadow && t->b.format == 0x32) { if (!sm) sm = t; }      /* the first, as rt_light_keep */
         else if (fs->smp[i].unit == 3 && fs->smp[i].dim == DIM_2D) t3 = t;
     }
     int ramp = u->size == 192 && R.ncol == 1 && t3 && t3->b.height == 1, spot = u->size == 208 || u->size == 224 || u->size == 272 || u->size == 304 || u->size == 336;
@@ -1673,7 +1688,7 @@ static void rt_light_note(VStage *fs) {
             if (fabs(inv[14]) > 1e-9 && fabs(inv[15]) > 1e-9) { double nr[3] = {inv[3] / inv[15] - inv[2] / inv[14], inv[7] / inv[15] - inv[6] / inv[14], inv[11] / inv[15] - inv[10] / inv[14]}; sl->near_d = (float)sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]); }
             sl->near_ok = 1;
         }
-        l[15] = sl->near_d;
+        l[15] = sl->near_d; l[20] = (float)rt_cast_mask(sl);
     }
     H.nl++;
 }
@@ -2101,7 +2116,7 @@ static void rt_light(VStage *fs) {
     double eye[3] = {inv[2] / inv[14], inv[6] / inv[14], inv[10] / inv[14]};       /* inverse x (0, 0, 1, 0): the point every ray of the light leaves from */
     double nr[3] = {inv[3] / inv[15] - eye[0], inv[7] / inv[15] - eye[1], inv[11] / inv[15] - eye[2]};      /* the middle of its near plane */
     const float *m = H.cam.m;
-    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64), rt_env("HL_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, rt_env("HL_RT_SHADOW_RAYS", 2.0f), rt_env("HL_RT_SHADOW_SOFT", 0.03f)};
+    float k[32] = {m[16], m[21], m[18], m[22], m[26], m[27], (float)(F.frame % 64 + 64 * rt_cast_mask(l)), rt_env("HL_RT_DEBUG", 0.0f), (float)vc->w, (float)vc->h, rt_env("HL_RT_SHADOW_RAYS", 2.0f), rt_env("HL_RT_SHADOW_SOFT", 0.03f)};
     for (int r = 0; r < 3; r++) k[12 + r] = (float)(m[r * 4] * eye[0] + m[r * 4 + 1] * eye[1] + m[r * 4 + 2] * eye[2] + m[r * 4 + 3]);
     k[15] = (float)sqrt(nr[0] * nr[0] + nr[1] * nr[1] + nr[2] * nr[2]);
     for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) { double v = 0; for (int i = 0; i < 4; i++) v += lvp[r * 4 + i] * m[48 + i * 4 + c]; k[16 + c * 4 + r] = (float)v; }      /* light clip from view, column major */
