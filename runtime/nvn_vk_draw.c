@@ -489,6 +489,7 @@ static struct {
     int sref[2], svmask[2], swmask[2];
     float alpha_ref; int alpha_func;
     uint8_t blend[8][8], blend_on, logic, poly[4], ms[24];
+    uint8_t adv_ovl;                              /* targets whose advanced OVERLAY is emulated (OP_BLEND, MX_FO_ADV_OVERLAY) */
     float viewport[4], drange[2], blendc[4], point_size, line_width, polyoff[3];
     int scissor[4], have_viewport, have_scissor, rast_discard, depth_clamp, restart, render_off;
     int dbounds_on; float dbounds[2];             /* [witchtime] nvnCommandBufferSetDepthBounds */
@@ -5714,11 +5715,12 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
         }
         g_draw_iout = iout_of(cf, R.ncol);
     }
-    VStage *fs = depth_only ? NULL : vstage_get(R.prog[1], 1, key1, no_early && cur1 && cur1->fo == MX_FO_NO_EARLY ? MX_FO_NO_EARLY : 0);
+    uint32_t fo_ovl = (R.adv_ovl & R.blend_on & 1) ? MX_FO_ADV_OVERLAY : 0;      /* frag0 is target 0 */
+    VStage *fs = depth_only ? NULL : vstage_get(R.prog[1], 1, key1, no_early && cur1 && cur1->fo == (MX_FO_NO_EARLY | fo_ovl) ? MX_FO_NO_EARLY | fo_ovl : fo_ovl);
     VStage *vs = vstage_get(R.prog[0], 0, key0, cur ? cur->fo : 0);
     /* mx_translate: early fragment tests with frag0 / alpha test are right only while neither the alpha function (0 off, 8 always,
      * mx_alpha_ok) nor alpha-to-coverage (R.ms[1]) can discard: a draw where either can discard takes the variant translated without them */
-    if (fs && fs->early == 2 && no_early) fs = vstage_get(R.prog[1], 1, key1, MX_FO_NO_EARLY);
+    if (fs && fs->early == 2 && no_early && !(fs->fo & MX_FO_NO_EARLY)) fs = vstage_get(R.prog[1], 1, key1, MX_FO_NO_EARLY | fo_ovl);
     VStage *tcs = NULL, *tes = NULL;
     if (tess_mark && fs) {                         /* TEST ONLY (HL_VK_TESS_ALT=2) */
         static VStage *mag;
@@ -6841,8 +6843,11 @@ static void exec(const Cmd *m, int depth) {
         const uint8_t *b = (const uint8_t *)&a[0];
         uint8_t *t = R.blend[b[0] & 7];
         int adv = b[7] >= 5 && b[7] <= 50 && (b[0] >> 3 & 3) < 3;      /* an advanced blend equation (nvnBlendStateSetAdvancedMode), set_dynamic_state3 */
-        if (b[7] && !(adv && D.has_adv)) nvn_vk_missing("an advanced blend equation (nvnBlendStateSetAdvancedMode) on a GPU without VK_EXT_blend_operation_advanced");
+        int ovl = b[7] == 23 && !D.has_adv;      /* OVERLAY (the ScareScraper results' score plate): 2 * src * dst with the source moved toward 0.5 by its alpha in the fragment stage (MX_FO_ADV_OVERLAY); exact over destinations up to 0.5 */
+        if (b[7] && !(adv && D.has_adv) && !ovl) nvn_vk_missing("an advanced blend equation (nvnBlendStateSetAdvancedMode) on a GPU without VK_EXT_blend_operation_advanced");
         memcpy(t, b + 1, 6); t[6] = adv && D.has_adv ? b[7] : 0; t[7] = t[6] ? b[0] : 0;
+        if (ovl) { static const uint8_t f[6] = {9, 3, 8, 2, 1, 1}; memcpy(t, f, 6); }      /* DST_COLOR, SRC_COLOR; ONE_MINUS_DST_ALPHA, ONE (alpha: src over); ADD */
+        R.adv_ovl = (uint8_t)((R.adv_ovl & ~(1u << (b[0] & 7))) | (unsigned)ovl << (b[0] & 7));
         R.dyn3_dirty = 1;
         break;
     }
