@@ -480,7 +480,7 @@
     },
     {
       "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
-      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. Not while another PC is in the room.",
+      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's.",
       "choices": [
         { "label": "On", "set": { "scarescraper_timer": "on" } },
         { "label": "Off", "set": { "scarescraper_timer": "off" } }

@@ -162,7 +162,7 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU (edge-directed + neural filter). 2\xC3\x97 uses less VRAM; 4\xC3\x97 is sharpest for 4K. Applies live.", "HL_HUD_UPSCALE", "off", A_LIVE, 0,
      {"off", "2x", "4x"}, {"Off", "2\xC3\x97", "4\xC3\x97"}, 0, 0},
-    {"scarescraper_timer", "ScareScraper timer", "Off: the floor clock in ScareScraper stands still, for a run without time pressure. A floor still ends when its goal is met. Not while another PC is in the room. Applies at once.", NULL, "on", A_LIVE, 0,
+    {"scarescraper_timer", "ScareScraper timer", "Off: the floor clock in ScareScraper stands still, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's. Applies at once.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
     {"scarescraper_traps", "ScareScraper traps", "Off: with one player on this PC, a ScareScraper trap lets you go at once. Two or more players on this PC, or another PC in the room, keep the traps. Applies at once.", NULL, "on", A_LIVE, 0,
      {"on", "off"}, {"On", "Off"}, 0, 0},
