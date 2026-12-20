@@ -72,10 +72,31 @@ void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
  * back what the countdown took, so the whole seconds never change. A clock picked up adds time only up to the start value
  * (the cap table equals the start table), and on the 300 s and 600 s floors none drop while 240 s or more are left, so
  * with the clock held they don't matter. The seconds the game would have counted go on to the floor's elapsed seconds (rules+0x2c), which time the
- * floor's scheduled events, as the game adds them at main+0x6a7468. lm3_imports.c clears the flag while another PC is in
- * the room (mp_node_count, online or LAN ScareScraper), so everyone in a held run is on this PC. */
+ * floor's scheduled events, as the game adds them at main+0x6a7468. In an online or LAN room only the host counts down and
+ * the others show its seconds, so lm3_imports.c keeps the flag on the host alone (mp_is_host): its setting is the room's. */
 __declspec(dllexport) volatile int game_ss_timer_off;
 void f_71006a6f90(Ctx *c);
+/* The game marks the rules object for sending to the other PCs when it changes the whole seconds (main+0x6a73d8..
+ * 0x6a7464, inlined there): elapsed seconds added while the clock is held go out the same way, or the other PCs' copy
+ * of rules+0x2c (their event schedule, the clear time) would stand still. Only on the countdown's owner, as there.
+ * shortcut: rules+0x2c goes out in 11 bits, so after 2048 s held on one floor the other PCs see it wrap to 0 (their
+ * schedule just waits); clamp it if hour-long held floors matter. */
+static void ss_rules_dirty(uint64_t rules) {
+    if (*(volatile uint8_t *)(uintptr_t)(rules + 0x18)) return;      /* already queued */
+    uint64_t tab = **(uint64_t **)(uintptr_t)0x7101c69878ULL;
+    uint64_t obj = rules - *(uint16_t *)(uintptr_t)(rules + 8);
+    uint32_t id = *(uint32_t *)(uintptr_t)(obj + 0xc0);
+    uint64_t e = tab + (uint64_t)(int64_t)(int16_t)id * 0x38;
+    if (*(uint64_t *)(uintptr_t)(e + 0x30) && !(*(uint8_t *)(uintptr_t)(e + 0x38) & 1)) {
+        *(uint8_t *)(uintptr_t)(e + 0x38) |= 1;
+        if (*(uint64_t *)(uintptr_t)(e + 0x8)) {
+            uint32_t n = *(uint32_t *)(uintptr_t)(tab + 0x38010);
+            *(uint32_t *)(uintptr_t)(tab + 0x38010) = n + 1;
+            (*(uint16_t **)(uintptr_t)(tab + 0x38018))[n] = (uint16_t)id;
+        }
+    }
+    *(uint8_t *)(uintptr_t)(rules + 0x18) = 1;
+}
 void h_tt_update(Ctx *c) {
     static uint64_t last;
     static float carry;
@@ -86,7 +107,10 @@ void h_tt_update(Ctx *c) {
     float before = *t = ceilf(*t);
     f_71006a6f90(c);
     uint64_t rules = *(uint64_t *)(uintptr_t)(s + 0x40);
-    ss_timer_hold(t, before, dt, &carry, rules ? (uint32_t *)(uintptr_t)(rules + 0x2c) : NULL);
+    if (!rules) { ss_timer_hold(t, before, dt, &carry, NULL); return; }
+    uint32_t *elapsed = (uint32_t *)(uintptr_t)(rules + 0x2c), was = *elapsed;
+    ss_timer_hold(t, before, dt, &carry, elapsed);
+    if (*elapsed != was) ss_rules_dirty(rules);
 }
 
 /* graphics.ini scarescraper_traps = off (#188; lm3_imports.c hands it over each pad read): in a ScareScraper run with

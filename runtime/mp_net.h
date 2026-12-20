@@ -96,6 +96,7 @@ int  mp_vudp_readable(int sock_id);            /* 1 if at least one datagram is 
 /* ---- F1 PC menu & UI integration (called from pcmenu.c) ---- */
 void mp_status_text(char *buf, size_t cap);    /* short status string for F1 menu */
 int  mp_node_count(void);                      /* consoles in the current room, this one included; 0 outside a room */
+int  mp_is_host(void);                         /* 1 while this PC hosts the room (the LDN access point) */
 int  mp_lobby_code(char *buf, size_t cap);     /* returns 1 and writes shareable code/address when in a lobby */
 int  mp_open_steam_invite(void);               /* opens Steam Friends Invite overlay; 1 on success */
 int  mp_join_by_code(const char *code, char *msg_out, size_t msg_cap); /* join Steam lobby code or LAN ip[:port] */

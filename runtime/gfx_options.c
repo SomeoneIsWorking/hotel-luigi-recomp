@@ -247,7 +247,7 @@ static const char *const k_default_ini =
 "\r\n"
 "; scarescraper_timer = on | off      (at once)\r\n"
 ";   off: the ScareScraper floor clock stands still, for a run without time pressure. A floor still ends\r\n"
-";   when its goal is met. Not while another PC is in the room (online or LAN).\r\n"
+";   when its goal is met. In a room with other PCs (online or LAN), the host's setting is the room's.\r\n"
 "scarescraper_timer = on\r\n"
 "\r\n"
 "; scarescraper_traps = on | off      (at once)\r\n"

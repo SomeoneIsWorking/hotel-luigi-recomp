@@ -2661,6 +2661,8 @@ int mp_node_count(void) {      /* no lock: read on each pad read, and the lock i
     return *(volatile int *)&g_role ? *(volatile uint8_t *)&g_net_info[0x67] : 0;
 }
 
+int mp_is_host(void) { return *(volatile int *)&g_role == 1; }
+
 void mp_status_text(char *buf, size_t cap) {
     if (!buf || !cap) return;
     AcquireSRWLockExclusive(&g_mp_lock);
