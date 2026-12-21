@@ -1501,7 +1501,12 @@ static void wintex_note(Tex *t) { if (!t || wintex_is(t)) return; for (int i = 0
  * (rs_keep_level). */
 static Tex *g_rs_keep[256];
 static int g_rs_nkeep;
-static LONG64 g_rs_demoted;
+static LONG64 g_rs_demoted, g_rs_bloom_kept;
+static int rs_bloom_max1_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("HL_VK_BLOOM_SCALE"); on = !(e && atoi(e)); }
+    return on;
+}
 static int g_rs_demoting;                          /* vk_drop called by the demotion below (not a finalize) */
 /* [witchtime] issue 126: the mist (the clouds of erasure's patches, drawn into the 520x360 class) fades against the scene with
  * the minimum of #5548's half-size depth image, which stays at the game's size. At a scale its cut-out around characters and
@@ -1958,6 +1963,7 @@ static int rs_wants(Tex *t, const VTex *vt, int gw, int gh, int kind) {
     const TexBuilder *b = &t->b;
     if (rs_shadow_scale() > 1.0f && rs_shadow_class(t, vt, gw, gh) && !rs_keep_has(t)) return 2;
     if (!RS_SCREEN_ON) return 0;
+    if (t->rs_max1 && rs_render_scale() > 1.0f && rs_bloom_max1_on()) return 0;
     return ((((b->target == 1 || b->target == 5) && vt->layers == 1) || (b->target == 4 && rs_extra_class(gw, gh))) && !vt->decode && !b->packaged && rs_screen_class(gw, gh) && !(rs_ui_native() && wintex_is(t)) && !rs_keep_has(t) &&
            (vt->aspect != VK_IMAGE_ASPECT_COLOR_BIT || (kind != 4 && fmt_supported(vt->fmt, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)))) ? 1 : 0;
 }
@@ -2022,6 +2028,7 @@ static VTex *vt_get2(Tex *t, int sync) {
          * it samples another (its lit scene reached the screen as the light buffer that had been in that memory before):
          * they are one image on the console, so they are one image here. */
         Tex *same = nvn_front_tex_same(t);
+        if (same && same->rs_max1) t->rs_max1 = 1;
         if (same && same->vk) { vt = same->vk; vt->refs++; t->vk = vt; g_vtex_gen++; { static int n; if (n++ < 3) printf("nvn_vk: texture %d x %d format 0x%x shares the image of another texture over the same memory\n", t->b.width, t->b.height, t->b.format); } }
     }
     if (vt) { vt->used = nvn_front_frame_next(); if (t->gpu_written) vt->gw = 1; else if (vt->gw) t->gpu_written = 1; }
@@ -3272,6 +3279,74 @@ static void rs_keep_level(Tex *c) {
     if (c->dead || !vt_get(c)->rs || g_rs_nkeep >= 256) return;
     rs_demote(c);
     R.col[0].tex = c;
+}
+/* [hotelluigi] issue 236: detach all aliases of a bloom pyramid target and keep it at game size when render scale > 1.0. */
+static void rs_demote_max1(Tex *t) {
+    if (!t || t->dead) return;
+    VTex *vt = t->vk;
+    if (!vt || !vt->rs || (vt->sx <= 1.0f && vt->sy <= 1.0f)) {
+        if (!t->rs_max1) { t->rs_max1 = 1; g_rs_bloom_kept++; }
+        return;
+    }
+    pass_end();
+    Tex *sh_stack[64], **sh = sh_stack;
+    int sh_cap = 64;
+    int k = nvn_front_tex_sharing(t, vt, sh, sh_cap);
+    if (k > sh_cap) {
+        int nc = sh_cap;
+        while (nc < k) nc *= 2;
+        Tex **p = sh == sh_stack ? malloc((size_t)nc * sizeof *p) : realloc(sh, (size_t)nc * sizeof *p);
+        if (p) { sh = p; sh_cap = nc; k = nvn_front_tex_sharing(t, vt, sh, sh_cap); }
+        else k = sh_cap;
+    }
+    if (vt->refs > k) {
+        for (Tex *a = nvn_front_tex_first(); a; a = a->all_next) {
+            if (a->vk != vt) continue;
+            int seen = 0;
+            for (int i = 0; i < k; i++) if (sh[i] == a) { seen = 1; break; }
+            if (seen) continue;
+            if (k == sh_cap) {
+                int nc = sh_cap * 2;
+                Tex **p = sh == sh_stack ? malloc((size_t)nc * sizeof *p) : realloc(sh, (size_t)nc * sizeof *p);
+                if (!p) { a->rs_max1 = 1; a->vk = NULL; continue; }
+                if (sh == sh_stack) memcpy(p, sh_stack, (size_t)k * sizeof *p);
+                sh = p; sh_cap = nc;
+            }
+            sh[k++] = a;
+        }
+    }
+    for (int i = 0; i < k; i++) { sh[i]->rs_max1 = 1; sh[i]->vk = NULL; }
+    t->rs_max1 = 1; t->vk = NULL;
+    if (sh != sh_stack) free(sh);
+    if (vt->hud_up) { vt_garbage(vt->hud_up); vt->hud_up = NULL; }
+    vt_garbage(vt);
+    g_vtex_gen++;
+    g_tex_batch_gen++;
+    g_rs_bloom_kept++;
+    R.dyn_dirty = 1;
+}
+static int tex_lookup(int s, unsigned u, Tex **t, View *view, SamplerParams *sp);
+static void rs_bloom_keep(VStage *fs) {
+    if (!fs || !R.prog[1] || !rs_bloom_max1_on() || rs_render_scale() <= 1.0f || R.ncol != 1 || R.depth.tex) return;
+    Tex *c = R.col[0].tex;
+    if (!c || c->dead || wintex_is(c) || rs_post_has(c)) return;
+    if (c->rs_max1 && (!c->vk || !((VTex *)c->vk)->rs)) return;
+    if (!rs_bloom_target_ok(c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) return;
+    int fx = stage_fx(&R.prog[1]->st[1]);
+    if (fx == FX_TONEMAP || fx == FX_GRAIN) return;
+    int hit = (fx == FX_DOWN);
+    for (int i = 0; !hit && i < fs->nsmp; i++) {
+        unsigned u = fs->smp[i].unit;
+        if (u >= 32) continue;
+        Tex *t = NULL; View view; SamplerParams sp;
+        if (!(tex_lookup(1, u, &t, &view, &sp) & 1) || !t || t->dead) continue;
+        if (!t->rs_max1) {
+            Tex *same = nvn_front_tex_same(t);
+            if (same && same->rs_max1) t->rs_max1 = 1;
+        }
+        if (t->rs_max1 && rs_bloom_next(t->b.format, t->b.width, t->b.height, c->b.format, c->b.width, c->b.height, g_rs_bw, g_rs_bh)) hit = 1;
+    }
+    if (hit) rs_demote_max1(c);
 }
 /* The image view and sampler of one declared sampler of stage s. May end the pass (upload, layout change). */
 /* [witchtime] aspect ratios: the movies (1600x900 VP9) are drawn by one UI quad, 1280 x 720, into the window texture, which
@@ -5770,6 +5845,7 @@ static int draw_prepare_ex(unsigned prim, uint64_t ib_addr, uint64_t ib_bytes, u
     if (!g_dp_potential) fg_draw(fs);              /* [witchtime] issue 119: the window texture before its second draw of a scene frame = the picture without the HUD (may end the pass) */
     rt_draw(fs, g_dp_potential);                   /* [hotelluigi] HL_RAY_TRACING=1: the frame's structure, a light's shadow, the occlusion (may end the pass) */
     if (!g_dp_potential) fsr_draw(fs);             /* [witchtime] issue 118: FSR before the first draw that reads the finished scene (may end the pass); not from a draw the GPU may cull (g_dp_potential) */
+    if (!g_dp_potential) rs_bloom_keep(fs);        /* [hotelluigi] issue 236: keep bloom pyramid targets at game size above 1.0x */
     /* 1. textures (may upload, change layouts, end the pass) */
     if (R.depth.tex && !R.depth.tex->dead && R.depth.tex->vk && ((VTex *)R.depth.tex->vk)->feedback == 2 && draw_writes_ds()) {
         pass_end();
@@ -8956,6 +9032,7 @@ static void vkd_shutdown(void) {
     if (g_rs_twoscale) printf("nvn_vk_scale: %lld passes had attachments of both scales (the scene's %.3f, the picture's %.3f): each drawn in the area all of them hold, or without the scene's depth\n", (long long)g_rs_twoscale, (double)rs_render_scale(), (double)rs_scale());
     if (RS_ON && rs_ui_native()) printf("nvn_vk_scale: HL_VK_UI_NATIVE=1: the window's textures are kept at the game's size; passes with such a colour target and a SCALED depth target (drawn without depth): %lld\n", (long long)g_rs_mixed);
     if (RS_ON && g_rs_demoted) printf("nvn_vk_scale: %lld textures kept at the game's size: storage images and the depth levels made from them (g_rs_keep)\n", (long long)g_rs_demoted);      /* [witchtime] */
+    if (RS_ON && g_rs_bloom_kept) printf("nvn_vk_scale: %lld bloom target(s) kept at the game's size above 1.0x (issue 236; HL_VK_BLOOM_SCALE=1 off)\n", (long long)g_rs_bloom_kept);
     if (RS_ON && g_rs_fine_draws) printf("nvn_vk_scale: %lld texture reads of the mist's draws given the scaled depth instead of the half-size one kept at the game's size (issue 126; HL_VK_MISTDEPTH=0 off)\n", (long long)g_rs_fine_draws);      /* [witchtime] */
     if (RS_ON && g_sf_draws) printf("nvn_vk_scale: %lld draws below 1.0 that store into kept images drawn again at the game's size (issue 147; HL_VK_STOREFULL=0 off)\n", (long long)g_sf_draws);      /* [witchtime] */
     if (RS_ON) printf("nvn_vk_scale: resolution scale %.3f (shadow %.2f): %lld images made scaled, %lld fragment stages translated in this run for it (%lld of them read the pixel position, %lld fetch texels by integer position), %lld uploads into and %lld read-backs from a scaled image, %lld copies / blits touching one\n",

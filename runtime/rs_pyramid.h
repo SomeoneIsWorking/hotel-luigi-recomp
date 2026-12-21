@@ -15,4 +15,16 @@
 static int rs_pyramid_next(int src_format, int src_w, int src_h, unsigned stage_inputs, int format, int w, int h) {
     return !stage_inputs && src_format == RS_PYRAMID_FORMAT && format == RS_PYRAMID_FORMAT && abs(w * 2 - src_w) <= 1 && abs(h * 2 - src_h) <= 1;
 }
+/* [hotelluigi] issue 236: LM3's bloom pyramid (960x540 -> 60x33 docked, 640x360 -> 40x22 handheld, R11G11B10F) runs
+ * 4-tap box downsamples and 7-tap linear-filtered 13-tap Gaussian blurs using fixed game-resolution UV steps in CB3.
+ * Scaling those targets above 1.0x makes the bilinear taps skip scaled texels, producing a plaid/grid halo around
+ * bright lights. Keep bloom pyramid targets at game size when render scale > 1.0 (below 1.0 they still shrink). */
+#define RS_BLOOM_FORMAT 0x3f
+static int rs_bloom_target_ok(int format, int w, int h, int base_w, int base_h) {
+    return format == RS_BLOOM_FORMAT && w > 0 && h > 0 && w <= base_w / 2 && h <= base_h / 2;
+}
+static int rs_bloom_next(int src_format, int src_w, int src_h, int dst_format, int dst_w, int dst_h, int base_w, int base_h) {
+    if (src_format != RS_BLOOM_FORMAT || !rs_bloom_target_ok(dst_format, dst_w, dst_h, base_w, base_h)) return 0;
+    return (dst_w == src_w && dst_h == src_h) || (abs(dst_w * 2 - src_w) <= 1 && abs(dst_h * 2 - src_h) <= 1);
+}
 #endif
