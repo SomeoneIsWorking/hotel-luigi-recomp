@@ -29,7 +29,7 @@ typedef struct VStage {
     int early;                                     /* fragment: MxOut.early_tests (2: a draw whose alpha test or alpha-to-coverage can discard takes the MX_FO_NO_EARLY variant) */
     uint64_t tbind_hash; int tbind_ok;             /* cached Set-1 binding-number hash for g_tset lookup */
 } VStage;
-#define MX_VK_VERSION 24u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
+#define MX_VK_VERSION 25u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
@@ -146,6 +146,12 @@ static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
  *   FX_TONEMAP: PostProcessEnd (p01971), LM3's 3D-LUT tonemap into the window texture (reads upscaled output via fsr_up_view). */
 enum { FX_GRAIN = 1, FX_DOWN, FX_TAA_T0, FX_TAA_T1, FX_DOF, FX_TONEMAP };
 static int fsr_want(void);
+static int vk_notaa(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("HL_VK_NOTAA"); v = e && atoi(e) != 0; if (v) printf("nvn_vk: HL_VK_NOTAA=1: LM3 TemporalAAResolve bypassed (raw HDR pass-through)\n"); }
+    return v;
+}
+static int taa_bypass(void) { return fsr_want() || vk_notaa(); }
 static int stage_fx(Stage *st) {
     if (st->fx_code != st->code) {
         uint64_t h = fnv(0xcbf29ce484222325ULL ^ 1u, st->code, (size_t)st->code_len);
@@ -181,7 +187,7 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     o->stage = s; o->code = st->code; o->code_len = st->code_len; o->serial = p->serial; o->rs = s == 1 && RS_ON;
     int fx = s == 1 ? stage_fx((Stage *)st) : 0;
     o->nograin = s == 1 && gfx_options()->no_film_grain && fx == FX_GRAIN;
-    o->notaa = s == 1 && fsr_want() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
+    o->notaa = s == 1 && taa_bypass() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
     o->iout = s == 1 ? st->iout : 0;
     o->rtsh = s == 1 ? st->rtsh : 0; o->rtk = o->rtsh > 1 ? rt_bake() : 0.0f;           /* rtk: the bake it is made for, kept here as rs is; */ /* [hotelluigi] HL_RAY_TRACING=1: set by rt_draw: 1 a shadowed light's stage, 2 a material with light probes, 0x40 + unit a material with a lightmap at that unit */
@@ -223,6 +229,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &o->rtk, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
     if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
+    if (!mx_nanpreserve()) h = fnv(h, "np0", 3);           /* [issue 232] without SignedZeroInfNanPreserve 32 */
     if (o->rs) h = fnv(h, "rs5", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
     return fnv(h, &ver, 4);
 }
@@ -594,7 +601,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     int how;
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
-    if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != fsr_want()) { st->notaa = fsr_want(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
+    if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != taa_bypass()) { st->notaa = taa_bypass(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
     if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
     if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [issue 131] the draw's targets changed between integer and not */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
@@ -3699,9 +3706,10 @@ static void prep_start(void) {
      * library then misses in the driver's cache, and without a new marker name the old marker would suppress the preparation.
      * Version 1 keeps the marker name of sessions 10-13 (no "_k" part), so a PC prepared before today is not prepared again. */
 #define VK_KEYS_VERSION 1
-    char kv[16] = "";
+    char kv[32] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (mx_quadtest()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_q%d", mx_quadtest());      /* [issue 131] other fragment stages: prepared again */
+    if (!mx_nanpreserve()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_np0");                 /* [issue 232] without SignedZeroInfNanPreserve 32 */
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2" /* int2ne: the MX_FO_NO_EARLY variants too, so those players prepare once more */, kv, RS_ON ? 6 : 0 /* s6: "rs5" (TAA quad parity in mx_fcx, issue #94); s5: "rs4" (the dither's fetch in mx_tf, Affogato issue 126); s4: "rs3" (mx_fcx); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? "lib" : "nolib" /* a pass without libraries (HL_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (HL_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);

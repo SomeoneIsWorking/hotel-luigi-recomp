@@ -221,7 +221,7 @@ static void setcc_int(Mx *e, const char *res) { e->uses_cc = 1; emit(e, " cz = %
 /* float result with optional saturation and condition code */
 static void fres(Mx *e, uint64_t i, const char *expr, int sat, int cc) {
     emit(e, "float f = %s;", expr);
-    if (sat) emit(e, " f = clamp(f, 0.0, 1.0);");
+    if (sat) emit(e, " f = mx_sat(f);");
     emit(e, " %s = U(f);", DST);
     if (cc) { e->uses_cc = 1; emit(e, " cz = f == 0.0 || isnan(f); cs = f < 0.0 || isnan(f); ccf = false; cov = false;"); }
 }
@@ -705,8 +705,8 @@ static const char *HX(Mx *e, const char *r, unsigned sw, int absv, int neg) {
 }
 static void hres(Mx *e, uint64_t i, const char *expr, int sat, unsigned merge, int fmz_zero, const char *za, const char *zb, const char *zc) {
     emit(e, "vec2 h = %s;", expr);
-    if (fmz_zero && !sat) emit(e, " h = mix(h, %s, bvec2(%s.x == 0.0 || %s.x == 0.0, %s.y == 0.0 || %s.y == 0.0));", zc, za, zb, za, zb);
-    if (sat) emit(e, " h = clamp(h, 0.0, 1.0);");
+    if (fmz_zero) emit(e, " h = mix(h, %s, bvec2(%s.x == 0.0 || %s.x == 0.0, %s.y == 0.0 || %s.y == 0.0));", zc, za, zb, za, zb);
+    if (sat) emit(e, " h = mx_sat2(h);");
     unsigned rd = MXB(i, 0, 8);
     emit(e, " %s = HM(%s, h, %uu);", D(e, rd), X(e, rd), merge);
 }
@@ -1032,14 +1032,17 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         default: b = I32(e, i); c = X(e, MXB(i, 0, 8)); break;
         }
         const char *a = FN(e, A8, 0, is32 ? (int)MXB(i, 56, 1) : 0), *bb = FN(e, b, 0, is32 ? 0 : (int)MXB(i, 48, 1)), *cc = FN(e, c, 0, (int)(is32 ? MXB(i, 57, 1) : MXB(i, 49, 1)));
-        const char *expr = fmz && !sat ? S(e, "((%s == 0.0 || %s == 0.0) ? %s : fma(%s, %s, %s))", a, bb, cc, a, bb, cc) : S(e, "fma(%s, %s, %s)", a, bb, cc);
+        const char *expr = fmz ? S(e, "((%s == 0.0 || %s == 0.0) ? %s : fma(%s, %s, %s))", a, bb, cc, a, bb, cc) : S(e, "fma(%s, %s, %s)", a, bb, cc);
         fres(e, i, expr, sat, (int)(is32 ? MXB(i, 52, 1) : MXB(i, 47, 1)));
         break;
     }
     case MXOP_FMNMX_reg: case MXOP_FMNMX_cbuf: case MXOP_FMNMX_imm: {
         b = op == MXOP_FMNMX_reg ? R20 : op == MXOP_FMNMX_cbuf ? CB(e, i) : F20(e, i);
         const char *fa = FN(e, A8, MXB(i, 46, 1), MXB(i, 48, 1)), *fb = FN(e, b, MXB(i, 49, 1), MXB(i, 45, 1));
-        fres(e, i, S(e, "%s ? min(%s, %s) : max(%s, %s)", PR(e, MXB(i, 39, 3), (int)MXB(i, 42, 1)), fa, fb, fa, fb), 0, MXB(i, 47, 1));
+        unsigned pr = MXB(i, 39, 3), pn = MXB(i, 42, 1);
+        const char *expr = pr == 7 ? S(e, "%s(%s, %s)", pn ? "mx_fmax" : "mx_fmin", fa, fb)
+                                   : S(e, "%s ? mx_fmin(%s, %s) : mx_fmax(%s, %s)", PR(e, pr, (int)pn), fa, fb, fa, fb);
+        fres(e, i, expr, 0, MXB(i, 47, 1));
         break;
     }
     case MXOP_FSET_reg: case MXOP_FSET_cbuf: case MXOP_FSET_imm: {
@@ -1091,7 +1094,7 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
         if (MXB(i, 45, 1)) src = S(e, "(-%s)", src);
         emit(e, "float f = %s;", src);
         if (ssz == dsz && rop >= 8) emit(e, " f = %s(f);", rnd[rop & 3]);
-        if (MXB(i, 50, 1)) emit(e, " f = clamp(f, 0.0, 1.0);");
+        if (MXB(i, 50, 1)) emit(e, " f = mx_sat(f);");
         if (dsz == 1) emit(e, " %s = packHalf2x16(vec2(f, 0.0));", DST); else emit(e, " %s = U(f);", DST);
         if (MXB(i, 47, 1)) { e->uses_cc = 1; emit(e, " cz = f == 0.0 || isnan(f); cs = f < 0.0 || isnan(f); ccf = false; cov = false;"); }
         break;
@@ -1411,7 +1414,7 @@ static void insn(Mx *e, unsigned pc, uint64_t i) {
             if (eff == 2 || eff == 0) emit(e, " f *= gl_FragCoord.w;");      /* hardware IPA returns attribute / w; the shader multiplies by w */
         }
         if (mode == 1) emit(e, " f *= F(%s);", R20);
-        if (MXB(i, 51, 1)) emit(e, " f = clamp(f, 0.0, 1.0);");
+        if (MXB(i, 51, 1)) emit(e, " f = mx_sat(f);");
         emit(e, " %s = U(f);", DST);
         break;
     }
@@ -1941,11 +1944,20 @@ static void analyze(Mx *e) {
 static int g_quadtest = -1;
 int mx_quadtest(void) { if (g_quadtest < 0) g_quadtest = getenv("HL_VK_QUADTEST") ? atoi(getenv("HL_VK_QUADTEST")) & 6 : 0; return g_quadtest; }
 void mx_quadtest_set(int bits) { if (!getenv("HL_VK_QUADTEST")) g_quadtest = bits & 6; }
+/* [issue 232] SPV_KHR_float_controls SignedZeroInfNanPreserve 32 (HL_VK_NANPRESERVE=0/1; turned off automatically if a
+ * driver lacks shaderSignedZeroInfNanPreserveFloat32, VUID-RuntimeSpirv-shaderSignedZeroInfNanPreserveFloat32-06294). */
+static int g_nanpreserve = -1;
+int mx_nanpreserve(void) { if (g_nanpreserve < 0) { const char *e = getenv("HL_VK_NANPRESERVE"); g_nanpreserve = e && e[0] ? atoi(e) != 0 : 1; } return g_nanpreserve; }
+void mx_nanpreserve_set(int on) { const char *e = getenv("HL_VK_NANPRESERVE"); if (!(e && e[0])) g_nanpreserve = on != 0; }
 
 /* ---------------------------------------------------------------- whole shader */
 static const char *const k_prelude =
     "#define F(x) uintBitsToFloat(x)\n#define U(x) floatBitsToUint(x)\n"
     "bool cz = false, cs = false, ccf = false, cov = false;\n"
+    "float mx_fmin(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : min(a, b)); }\n"
+    "float mx_fmax(float a, float b) { return isnan(a) ? b : (isnan(b) ? a : max(a, b)); }\n"
+    "float mx_sat(float f) { return isnan(f) || f <= 0.0 ? 0.0 : (f >= 1.0 ? 1.0 : f); }\n"
+    "vec2 mx_sat2(vec2 h) { return vec2(mx_sat(h.x), mx_sat(h.y)); }\n"
     "vec2 H(uint r, uint s) { vec2 v = unpackHalf2x16(r); return s == 0u ? v : s == 1u ? vec2(F(r)) : s == 2u ? v.xx : v.yy; }\n"
     "uint HM(uint d, vec2 v, uint m) { uint p = packHalf2x16(v); return m == 0u ? p : m == 1u ? U(v.x) : m == 2u ? ((d & 0xffff0000u) | (p & 0xffffu)) : ((d & 0xffffu) | (p & 0xffff0000u)); }\n"
     "uint mx_addc(uint a, uint b, uint ci) { uint c1, c2; uint r = uaddCarry(a, b, c1); r = uaddCarry(r, ci, c2); cz = r == 0u; cs = int(r) < 0; ccf = (c1 | c2) != 0u; cov = (((a ^ r) & (b ^ r)) >> 31) != 0u; return r; }\n"
@@ -2116,8 +2128,8 @@ int mx_translate(const MxIn *in, MxOut *out) {
         const char *set0 = vk ? "set = 0, " : "", *set1 = vk ? "set = 1, " : "";
         /* [witchtime] SignedZeroInfNanPreserve: without it AMD's Windows driver may assume no NaN / Inf and fold away the isnan and
          * zero checks that model Maxwell (FMZ, saturate, NaN compares); an Inf / NaN pixel then reaches the bloom as a white blob */
-        if (vk) emit(&h, "#version 460\n#extension GL_ARB_gpu_shader_int64 : enable\n#extension GL_EXT_texture_shadow_lod : enable\n"
-                         "#extension GL_EXT_spirv_intrinsics : require\nspirv_execution_mode(extensions = [\"SPV_KHR_float_controls\"], capabilities = [4466], 4461, 32);\n");
+        if (vk) emit(&h, "#version 460\n#extension GL_ARB_gpu_shader_int64 : enable\n#extension GL_EXT_texture_shadow_lod : enable\n%s",
+                         mx_nanpreserve() ? "#extension GL_EXT_spirv_intrinsics : require\nspirv_execution_mode(extensions = [\"SPV_KHR_float_controls\"], capabilities = [4466], 4461, 32);\n" : "");
         else
         emit(&h, "#version 460 compatibility\n#extension GL_ARB_bindless_texture : require\n#extension GL_NV_gpu_shader5 : enable\n#extension GL_ARB_gpu_shader_int64 : enable\n"
                  "#extension GL_ARB_shader_ballot : enable\n#extension GL_ARB_shader_group_vote : enable\n#extension GL_EXT_texture_shadow_lod : enable\n");

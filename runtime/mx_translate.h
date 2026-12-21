@@ -116,6 +116,8 @@ typedef struct {
 #define MX_FO_ADV_OVERLAY 0x40000000u
 int mx_quadtest(void);                /* [issue 131] the fragment SHFL emulation's variant (mx_translate.c) */
 void mx_quadtest_set(int bits);
+int mx_nanpreserve(void);             /* [issue 232] SPV_KHR_float_controls SignedZeroInfNanPreserve 32 (mx_translate.c) */
+void mx_nanpreserve_set(int on);
 
 /* Returns 1 on success. out->glsl must be freed by the caller. */
 int mx_translate(const MxIn *in, MxOut *out);

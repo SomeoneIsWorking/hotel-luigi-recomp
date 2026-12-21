@@ -90,13 +90,17 @@ static void vkd_device_info(VkDeviceCreateInfo *di, const VkExtensionProperties 
     vkGetPhysicalDeviceMemoryProperties2 = vk_sym("vkGetPhysicalDeviceMemoryProperties2");
     vkGetDeviceProcAddr = vk_sym("vkGetDeviceProcAddr");
     D.debug = getenv("HL_VK_DEBUG") && atoi(getenv("HL_VK_DEBUG"));
-    {   /* driver identity and subgroup stages, queried first so driver-specific workarounds (issue 55, issue 50) can use them */
+    {   /* driver identity, subgroup stages and float controls, queried first so driver-specific workarounds (issue 55, issue 50, issue 232) can use them */
         VkPhysicalDeviceProperties2 p2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         VkPhysicalDeviceVulkan11Properties p11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES};
-        D.drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES; p2.pNext = &D.drv; D.drv.pNext = &p11;
+        VkPhysicalDeviceFloatControlsProperties fc = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES};
+        D.drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES; p2.pNext = &D.drv; D.drv.pNext = &p11; p11.pNext = &fc;
         vkGetPhysicalDeviceProperties2(V.gpu, &p2);
         D.drv.pNext = NULL;
         D.sg_stages = p11.subgroupSupportedStages; D.sg_known = 1;
+        mx_nanpreserve_set(fc.shaderSignedZeroInfNanPreserveFloat32 != 0);
+        if (!mx_nanpreserve())
+            printf("nvn_vk: float32 SignedZeroInfNanPreserve: off (%s)\n", !fc.shaderSignedZeroInfNanPreserveFloat32 ? "device lacks shaderSignedZeroInfNanPreserveFloat32" : "HL_VK_NANPRESERVE=0");
         if (!(D.sg_stages & VK_SHADER_STAGE_VERTEX_BIT) || !(D.sg_stages & VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT))
             printf("nvn_vk: subgroup operations in stages 0x%x only: a vertex or tessellation stage without them is translated as a warp of one lane\n", (unsigned)D.sg_stages);
     }
@@ -2568,7 +2572,7 @@ typedef struct VStage {
 } VStage;
 /* M4 (design section 5): what a stage needs to become a module again without the translator and glslang, in
  * ..\cache\vk\stage\<stage>_<hash of machine code, constants, variant, translator version>.st */
-#define MX_VK_VERSION 6u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
+#define MX_VK_VERSION 7u                           /* part of the stage hash: change it when mx_translate's Vulkan text changes */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; } StageRec;
 static CRITICAL_SECTION g_sh_lock;                 /* the stage and pipeline tables while the start-up workers run */
 static VkPipelineCache g_pcache;
@@ -2664,6 +2668,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     if (s == 5) { h = fnv(h, st->local, sizeof st->local); h = fnv(h, &st->smem_bytes, 4); h = fnv(h, &st->lmem_bytes, 4); }
     if (cdata) h = fnv(h ^ st->ctl[3], cdata, st->ctl[3]);
     h = fnv(h, key, 16); h = fnv(h, &fo, 4);
+    if (!mx_nanpreserve()) h = fnv(h, "np0", 3);
     { uint32_t ver = MX_VK_VERSION; h = fnv(h, &ver, 4); }
     for (v = g_vstage[h & 4095]; v; v = v->next) if (v->h == h && v->stage == s && v->code_len == st->code_len && v->fo == fo && !memcmp(v->key, key, 16)) { st->vk = v; memcpy(v->local, st->local, sizeof v->local); return v->ok ? v : NULL; }
     {   LONG64 t_mod = tk();
@@ -7350,17 +7355,18 @@ static struct { Tex *t[9]; int n, w, h, rs, ncol, draws0; } g_dp;
  * <HL_VK_DUMPDIR or "dump">_<press>, with frame.bmp (the finished picture). Small enough to attach to an issue: only the
  * HL_VK_DUMPCROP=<w>x<h> pixels of each image (default 480x360; centred, low in the picture where the player's character
  * stands; index.tsv has the offset) and a depth texture only once per frame, the first time a pass ends with it. */
-static int g_dump_key, g_dump_cw, g_dump_ch, g_dump_ndepth;
+static int g_dump_key, g_dump_cw, g_dump_ch, g_dump_ndepth, g_dump_minw = 800;
 static char g_dump_base[MAX_PATH - 16] = "dump";
 static Tex *g_dump_depth[32];
 static void dump_init(void) {
-    const char *e = getenv("HL_VK_DUMPTEX"), *d = getenv("HL_VK_DUMPDIR"), *k = getenv("HL_VK_DUMPKEY"), *c = getenv("HL_VK_DUMPCROP");
+    const char *e = getenv("HL_VK_DUMPTEX"), *d = getenv("HL_VK_DUMPDIR"), *k = getenv("HL_VK_DUMPKEY"), *c = getenv("HL_VK_DUMPCROP"), *mw = getenv("HL_VK_DUMPMIN");
     if (c && sscanf(c, "%dx%d", &g_dump_cw, &g_dump_ch) != 2) g_dump_cw = g_dump_ch = 0;
+    if (mw && atoi(mw) > 0) g_dump_minw = atoi(mw);
     if (k && atoi(k) > 0) {
         g_dump_key = atoi(k) > 1 ? atoi(k) : 0x79;
         if (!c) { g_dump_cw = 480; g_dump_ch = 360; }
         if (d) snprintf(g_dump_base, sizeof g_dump_base, "%s", d);
-        printf("nvn_vk_dump: key 0x%x dumps the passes of one frame into %s_<press> (HL_VK_DUMPKEY), %dx%d pixels of each image\n", g_dump_key, g_dump_base, g_dump_cw, g_dump_ch);
+        printf("nvn_vk_dump: key 0x%x dumps the passes of one frame (>= %d wide) into %s_<press> (HL_VK_DUMPKEY), %dx%d pixels of each image\n", g_dump_key, g_dump_minw, g_dump_base, g_dump_cw, g_dump_ch);
         return;
     }
     if (!e) return;
@@ -7373,7 +7379,7 @@ static void dump_init(void) {
     printf("nvn_vk_dump: TEST: frame %d, textures %dx%d format 0x%x, into %s\n", g_dump_frame, g_dump_w, g_dump_h, g_dump_fmt, g_dump_dir);
 }
 static int dump_active(void) { return g_dump_on && nvn_front_frame_next() == g_dump_frame; }
-static int dump_match(Tex *t) { return t && !t->dead && (g_dump_w ? t->b.width == g_dump_w && t->b.height == g_dump_h : t->b.width >= 800) &&      /* 0x0: every texture at least 800 wide (a game with dynamic resolution) */
+static int dump_match(Tex *t) { return t && !t->dead && (g_dump_w ? t->b.width == g_dump_w && t->b.height == g_dump_h : t->b.width >= g_dump_minw) &&      /* 0x0: every texture at least g_dump_minw wide (default 800; HL_VK_DUMPMIN overrides) */
             (!g_dump_fmt || t->b.format == g_dump_fmt); }
 static int dump_one(Tex *t) {                      /* no pass is open; returns the dump's number, -1 when none */
     VTex *vt = t->vk;
