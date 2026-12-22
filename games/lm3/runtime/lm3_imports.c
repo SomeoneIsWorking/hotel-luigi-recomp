@@ -374,6 +374,7 @@ static void lm3_hook_skin_job(void) {
 static void lm3_hook_skin_job(void) { printf("lm3: CPU skinning: the lifted function (the native one is SSE + FMA, x86-64 only)\n"); }
 #endif
 
+void port_pages_ready(void);                     /* port_pages.c */
 void lm3_image_options(void) {
     const char *e = getenv("RECOMPS_ASPECT");      /* gfx_options.c: aspect_ratio, when it is not 16:9 */
     float a = e ? (float)atof(e) : 0.0f;
@@ -381,6 +382,7 @@ void lm3_image_options(void) {
     if (a > 0.0f) set_const(0x13c96fc, 16.0f / 9.0f, a, "aspect_ratio, the screen's width / height");
     lm3_hook_flashlight_morph_job();
     lm3_hook_skin_job();
+    port_pages_ready();
     lm3_debug_boot();
 }
 

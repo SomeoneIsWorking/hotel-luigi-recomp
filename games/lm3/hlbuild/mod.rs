@@ -11,7 +11,7 @@ use crate::util::{u16_at, u32_at, u64_at};
 pub const NAME: &str = "lm3";
 
 /// this game's own runtime sources (../runtime), built into the host runtime after the shared ones
-pub const RUNTIME_SOURCES: &[&str] = &["lm3_imports.c", "prompts.c", "xbox_art.c", "debug_menu.c", "presence.c"];
+pub const RUNTIME_SOURCES: &[&str] = &["lm3_imports.c", "prompts.c", "port_pages.c", "xbox_art.c", "debug_menu.c", "presence.c"];
 
 /// data the game library exports to the runtime besides the tables every game has (../runtime/game_shim_eh.c)
 pub const EXPORTS: &[&str] = &[
@@ -26,6 +26,9 @@ pub const EXPORTS: &[&str] = &[
     "game_cam_seq",
     "game_hide_hud",
     "game_hud_obj",
+    "game_port_pages",
+    "game_hints",
+    "game_hints_turn",
 ];
 
 // ---- the one version this port handles
@@ -78,6 +81,28 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x71000cf9d0, "hud_state_b"),
     // a part of a 2D scene (menus, HUD) takes its key: Settings > Controls' lines go to an Xbox pad's buttons
     (0x71007f8fb0, "ui_key"),
+    // the port's pages in the game's Settings (../runtime/settings_pages.c): the page's states and the list's
+    (0x71000a4a20, "page_enter"),
+    (0x71000a49d0, "page_closed"),
+    (0x71000a4be0, "page_run"),
+    (0x71000a4ef0, "page_move"),
+    (0x71000a5480, "page_refresh"),
+    (0x71001629e0, "list_open"),
+    (0x7100161630, "list_run_opening"),
+    (0x7100161820, "list_run_open"),
+    (0x7100161f50, "list_run_away_a"),
+    (0x7100162150, "list_run_away_b"),
+    (0x71001623d0, "list_run_closing"),
+    (0x7100161ab0, "list_move"),
+    (0x7100161be0, "list_event"),
+    (0x7100163870, "list_stands_a"),
+    (0x7100163e60, "list_two_a"),
+    (0x7100164b90, "list_stands_b"),
+    (0x71001651c0, "list_two_b"),
+    (0x71001660a0, "list_stands_c"),
+    (0x7100166a00, "list_two_c"),
+    (0x7100167850, "list_stands_d"),
+    (0x7100167de0, "list_two_d"),
     // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
     // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
     (0x71007a91e0, "job_try"),

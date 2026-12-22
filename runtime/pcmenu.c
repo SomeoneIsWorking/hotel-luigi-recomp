@@ -33,6 +33,7 @@
 #include <stdint.h>
 #include "gfx_options.h"
 #include "rebind.h"
+#include "pcmenu_rows.h"
 #include "upscaler_support.h"
 #define STBTT_STATIC
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -225,6 +226,7 @@ static int g_sel, g_cur[NROW], g_start[NROW], g_shown[NROW], g_lock_why[NROW], g
 static char g_raw[NROW][32];                               /* a value of the file that is none of the row's: shown as it is */
 static unsigned g_ver;
 static int g_env_set[NROW];
+static int g_rows_open;                                    /* the rows are shown on the game's own pages (pcmenu_rows.h) */
 static int g_quit_ask;                                     /* Quit confirm */
 static int g_fam, g_letter;                                /* the button names of the hints */
 static int g_first;                                        /* the first of the page's rows in view (draw_panel_words) */
@@ -1074,7 +1076,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     case A_WINDOW: if (g_lock_why[i + 1] != 1) g_lock_why[i + 1] = k ? 3 : 0;      /* the size row below: borderless and fullscreen take the monitor's */
         /* fallthrough */
     case A_SIZE: if (!display_window_apply()) g_nowin = 1; break;
-    case A_SCALE: if (!g_open) add_work(4); break;         /* (the panel: when it closes) */
+    case A_SCALE: if (!g_open && !g_rows_open) add_work(4); break;      /* (the panel, the game's pages: when they close) */
     default: break;
     }
     printf("pcmenu: %s = %s (%s)\n", r->key, r->val[k], !row_restart(i) ? "applied" : r->apply == A_SCALE ? "applies when the panel closes" : "applies at the next start");
@@ -1098,15 +1100,16 @@ static int nearest(int i, int dir, int wrap) {
     }
     return best >= 0 ? best : wrap || !any ? (dir > 0 ? 0 : n - 1) : -1;
 }
-static void change(int i, int dir, int wrap) {             /* wrap 0 (left / right): stops at the ends; 1 (A, a click): round */
+static int next_value(int i, int dir, int wrap) {         /* wrap 0 (left / right): stops at the ends; 1 (A, a click): round; none: -1 or past the end */
     int n = row_count(i);
-    if (!n) return;                                        /* (a key row: its boxes are chosen, not stepped through) */
+    if (!n) return -1;                                     /* (a key row: its boxes are chosen, not stepped through) */
     if (k_rows[i].apply == A_BIND) wrap = 1;
     int k = g_cur[i] < 0 ? nearest(i, dir, wrap) : wrap ? (g_cur[i] + dir + n) % n : g_cur[i] + dir;
     for (int t = 0; t < n && k >= 0 && k < n && k_rows[i].val[k] && !hl_option_runs(k_rows[i].key, k_rows[i].val[k], nvn_vk_gpu_vendor()); t++)
         k = wrap ? (k + dir + n) % n : k + dir;            /* past the choices this GPU cannot run */
-    set_value(i, k);
+    return k;
 }
+static void change(int i, int dir, int wrap) { set_value(i, next_value(i, dir, wrap)); }
 static int activate(int i, int dir) {                      /* A or a click on a row; 1 = it took the press and the row's value is not what changes */
     if (k_rows[i].apply == A_PAGE) { page_go(k_rows[i].slot, 0); return 1; }
     if (k_rows[i].apply == A_BIND || k_rows[i].apply == A_KB) { g_cap = i; g_cap_col = g_kb_col; g_cap_t = GetTickCount64(); g_cap_armed = 0; return 1; }
@@ -1284,6 +1287,37 @@ static void menu_open(const char *why) {
     fflush(stdout);
     HANDLE th = CreateThread(NULL, 0, menu_thread, NULL, 0, NULL);
     if (th) CloseHandle(th); else { InterlockedExchange(&g_guest_frozen, 0); InterlockedExchange(&g_open, 0); }
+}
+/* pcmenu_rows.h: the rows on the game's own pages, whose thread calls these */
+static void work_now(void) { if (g_work && !g_open) nvn_front_post_pcmenu(); }
+void pcmenu_rows_open(void) {
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_inited) menu_init();
+    g_rows_open = 1;
+    ReleaseSRWLockExclusive(&g_lock);
+}
+void pcmenu_rows_close(void) {
+    int scale = 0;
+    AcquireSRWLockExclusive(&g_lock);
+    g_rows_open = 0;
+    for (int i = 0; i < NROW; i++) if (k_rows[i].apply == A_SCALE && g_start[i] != g_cur[i]) { g_start[i] = g_cur[i]; scale = 1; }
+    ReleaseSRWLockExclusive(&g_lock);
+    if (scale) add_work(4);
+    work_now();
+}
+int pcmenu_row(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
+int pcmenu_row_at(int i) { return g_cur[i]; }
+int pcmenu_row_next(int i, int dir) { int k = g_lock_why[i] ? -1 : next_value(i, dir, 0); return k < row_count(i) ? k : -1; }
+void pcmenu_row_set(int i, int k) {
+    AcquireSRWLockExclusive(&g_lock);
+    set_value(i, k);
+    ReleaseSRWLockExclusive(&g_lock);
+    work_now();
+}
+const char *pcmenu_row_name(int i) { return val_name(i); }
+int pcmenu_row_height(int i) {
+    const char *v = g_cur[i] >= 0 ? k_rows[i].val[g_cur[i]] : g_raw[i];
+    return (int)((!strcmp(v, "display") ? rs_display_scale() : (float)atof(v)) * (gfx_options()->handheld ? 720 : 1080) + 0.5f);
 }
 /* nnhid.c, at every pad state the game reads: opens the menu, and says when the game gets an idle pad */
 int pcmenu_gate(uint32_t id, uint64_t buttons) {
