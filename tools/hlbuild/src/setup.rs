@@ -712,6 +712,31 @@ fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
     Ok(())
 }
 
+/// targets/guide: the pages of the pause menu's Guide, read from the package, or from a dump folder's guide/. The game
+/// runs without them, so what is missing or cannot be read is only said; a build from before this gets them on its next run
+fn place_guide(cx: &Ctx) {
+    let to = cx.targets.join("guide");
+    let Some(dump) = cx.dump.as_deref().filter(|_| !to.is_dir()) else { return };
+    let from = Path::new(dump);
+    let path = |p: &Option<String>| p.as_deref().map(PathBuf::from);
+    let placed = match path(&cx.a.keys) {
+        _ if from.join("guide").is_dir() => place_folder(&to, &from.join("guide"), false).map_err(|e| e.0),
+        Some(keys) if from.is_file() => {
+            let part = cx.targets.join("guide.part");
+            let _ = fs::remove_dir_all(&part);
+            crate::nx::guide(from, path(&cx.a.update).as_deref(), &keys, path(&cx.a.title_keys).as_deref(), &part).and_then(|n| match n {
+                0 => Err("the package has none".into()),
+                n => fs::rename(&part, &to).map(|_| format!("{} files", n)).map_err(|e| e.to_string()),
+            })
+        }
+        _ => return,
+    };
+    match placed {
+        Ok(l) => say(format!("  targets/guide: {}", l)),
+        Err(e) => say(format!("  no pages for the pause menu's Guide ({}): the game runs without it", e)),
+    }
+}
+
 /// the dump's exefs/, or the copies convert kept in targets/exefs when the dump's is gone (issue 200: the game data was
 /// moved into the build folder and the dump deleted; romfs and the fonts have the same fallback in place_folder)
 fn exefs_source(dump: &Path, targets: &Path) -> PathBuf {
@@ -1209,6 +1234,7 @@ pub fn main(args: &[String]) -> i32 {
             done.remove(*s);
         }
     }
+    place_guide(&cx);
     let t_all = Instant::now();
     let n = STEPS.len();
     for (i, s) in STEPS.iter().enumerate() {

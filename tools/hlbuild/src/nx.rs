@@ -440,8 +440,19 @@ fn cnmt_versions(nca: &Nca, out: &mut HashMap<String, u32>) {
     }
 }
 
-/// the base and/or update program NCAs of a package (merged .nsp/.xci packages carry both; DLC/control/manual NCAs are skipped)
+/// the base and/or update program NCAs of a package (merged .nsp/.xci packages carry both; DLC and control NCAs are skipped)
 fn package_programs(path: &Path, keys: &Keys) -> R<(Option<Nca>, Option<Nca>)> {
+    let p = package_contents(path, keys)?;
+    Ok((p.base, p.patch))
+}
+
+struct Package {
+    base: Option<Nca>,
+    patch: Option<Nca>,
+    guides: Vec<Nca>, // HtmlDocument contents: the pages of the pause menu's Guide
+}
+
+fn package_contents(path: &Path, keys: &Keys) -> R<Package> {
     let f = Arc::new(File::open(path).map_err(|e| format!("{}: {}", path.display(), e))?);
     let files = package_files(&f)?;
     let mut tickets = HashMap::new();
@@ -456,6 +467,7 @@ fn package_programs(path: &Path, keys: &Keys) -> R<(Option<Nca>, Option<Nca>)> {
     let mut versions = HashMap::new();
     let mut bases: Vec<Nca> = Vec::new();
     let mut patches: Vec<(String, Nca)> = Vec::new();
+    let mut guides = Vec::new();
     let header_key = keys.get("header_key", 32)?;
     for (n, o, _) in &files {
         let low = n.to_ascii_lowercase();
@@ -489,7 +501,8 @@ fn package_programs(path: &Path, keys: &Keys) -> R<(Option<Nca>, Option<Nca>)> {
                     cnmt_versions(&meta, &mut versions);
                 }
             }
-            _ => {} // control, manual, data, or DLC public data
+            3 => guides.extend(Nca::finish_open(&f, *o, header, keys, &tickets)), // best effort: a legal notice or the guide
+            _ => {} // control, data, or DLC public data
         }
     }
     let base = bases.into_iter().max_by_key(|n| n.size());
@@ -512,7 +525,7 @@ fn package_programs(path: &Path, keys: &Keys) -> R<(Option<Nca>, Option<Nca>)> {
             .max_by_key(|(name, p)| (versions.get(name).copied().unwrap_or(0), p.sdk_version(), p.size()))
             .map(|(_, p)| p)
     };
-    Ok((base, patch))
+    Ok(Package { base, patch, guides })
 }
 
 // ---------------------------------------------------------------------------------------------- RomFS
@@ -586,6 +599,32 @@ fn write_out(s: &dyn Storage, at: u64, size: u64, to: &Path) -> R<()> {
     w.flush().map_err(|e| format!("{}: {}", to.display(), e))
 }
 
+/// the RomFS of a content: the game's, or its update's view of it
+fn patched_romfs(base: &Nca, upd: Option<&Nca>, upd_label: &str) -> R<Arc<dyn Storage>> {
+    let (bh, bs) = base.section(base.find(0)?, vec![])?;
+    let Some(u) = upd else { return Ok(Arc::new(Sub(bs, romfs_level(bh)?))) };
+    let whole = (u.title_id() & 0xFFF) == 0x800;
+    let p = match u.find(0) {
+        Ok(p) => p,
+        Err(_) if whole => return Ok(Arc::new(Sub(bs, romfs_level(bh)?))),
+        Err(e) => return Err(e),
+    };
+    let (ph, plain) = u.section(p, vec![])?;
+    if ph[4] == 4 {
+        let (subs, _) = bktr_entries(&*plain, &ph[0x120..0x140], 0x10)?;
+        let mut ex: Vec<(u64, u32)> = subs.iter().map(|e| (u64le(e, 0), u32le(e, 12))).collect();
+        ex.push((u64le(ph, 0x100), u32le(ph, 0x140))); // the tables themselves: the section's own counter
+        let (_, patch) = u.section(p, ex)?;
+        let (rel, end) = bktr_entries(&*patch, &ph[0x100..0x120], 0x14)?;
+        let map = rel.iter().map(|e| (u64le(e, 0), u64le(e, 8), u32le(e, 16) != 0)).collect();
+        Ok(Arc::new(Sub(Arc::new(Indirect { base: bs, patch, map, end }), romfs_level(ph)?)))
+    } else if whole {
+        Ok(Arc::new(Sub(plain, romfs_level(ph)?)))
+    } else {
+        Err(format!("{}: not an update of a game (its RomFS has no BKTR patch)", upd_label))
+    }
+}
+
 /// `game` (.xci or .nsp, standalone or merged with its update) and optional `update` (.nsp) to out/exefs and out/romfs,
 /// as an extracted dump has them. say: a line for the log now and then (the RomFS is about 7.5 GB).
 /// title_keys: the player's title.keys (--title-keys); without it, a title.keys beside prod.keys or the packages is read.
@@ -624,32 +663,7 @@ pub fn unpack(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: 
     for (n, o, l) in container(&*s, pfs)? {
         write_out(&*s, o, l, &out.join("exefs").join(&n))?;
     }
-    // the RomFS: the game's, or the update's view of it
-    let b = base.find(0)?;
-    let (bh, bs) = base.section(b, vec![])?;
-    let romfs: Arc<dyn Storage> = match &upd {
-        None => Arc::new(Sub(bs, romfs_level(bh)?)),
-        Some(u) => match u.find(0) {
-            Ok(p) => {
-                let (ph, plain) = u.section(p, vec![])?;
-                if ph[4] == 4 {
-                    let (subs, _) = bktr_entries(&*plain, &ph[0x120..0x140], 0x10)?;
-                    let mut ex: Vec<(u64, u32)> = subs.iter().map(|e| (u64le(e, 0), u32le(e, 12))).collect();
-                    ex.push((u64le(ph, 0x100), u32le(ph, 0x140))); // the tables themselves: the section's own counter
-                    let (_, patch) = u.section(p, ex)?;
-                    let (rel, end) = bktr_entries(&*patch, &ph[0x100..0x120], 0x14)?;
-                    let map = rel.iter().map(|e| (u64le(e, 0), u64le(e, 8), u32le(e, 16) != 0)).collect();
-                    Arc::new(Sub(Arc::new(Indirect { base: bs, patch, map, end }), romfs_level(ph)?))
-                } else if (u.title_id() & 0xFFF) == 0x800 {
-                    Arc::new(Sub(plain, romfs_level(ph)?))
-                } else {
-                    return Err(format!("{}: not an update of a game (its RomFS has no BKTR patch)", upd_label));
-                }
-            }
-            Err(_) if (u.title_id() & 0xFFF) == 0x800 => Arc::new(Sub(bs, romfs_level(bh)?)),
-            Err(e) => return Err(e),
-        },
-    };
+    let romfs = patched_romfs(&base, upd.as_ref(), &upd_label)?;
     let files = romfs_files(&*romfs)?;
     let total: u64 = files.iter().map(|f| f.2).sum();
     say(format!("  unpacking {} RomFS files, {:.1} GB", files.len(), total as f64 / 1e9));
@@ -662,6 +676,36 @@ pub fn unpack(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: 
         }
         Ok(())
     })
+}
+
+/// the pages of the pause menu's Guide, out of `game` and its `update`, to `out`; the number of files, 0 when the packages have none
+pub fn guide(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: Option<&Path>, out: &Path) -> R<usize> {
+    let mut keys = Keys::read(keys_file)?;
+    keys.read_titles(title_keys, &[keys_file, game, update.unwrap_or(game)])?;
+    let mut all = package_contents(game, &keys)?.guides;
+    if let Some(u) = update {
+        all.extend(package_contents(u, &keys)?.guides);
+    }
+    let (patches, bases): (Vec<Nca>, Vec<Nca>) = all.into_iter().partition(Nca::is_patch);
+    for base in &bases {
+        let romfs = patched_romfs(base, None, "")?;
+        let own = romfs_files(&*romfs)?;
+        if !own.iter().any(|f| f.0.starts_with("html-document/")) {
+            continue; // the legal notices
+        }
+        // a patch of the notices does not read as one of the guide
+        let patched = patches.iter().filter_map(|p| {
+            let r = patched_romfs(base, Some(p), "the update").ok()?;
+            let files = romfs_files(&*r).ok()?;
+            files.iter().any(|f| f.0.starts_with("html-document/")).then_some((r, files))
+        });
+        let (romfs, files) = patched.last().unwrap_or((romfs, own));
+        for (n, o, l) in &files {
+            write_out(&*romfs, *o, *l, &out.join(n))?;
+        }
+        return Ok(files.len());
+    }
+    Ok(0)
 }
 
 #[cfg(test)]

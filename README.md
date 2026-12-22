@@ -59,6 +59,7 @@ or a single folder with the decrypted, extracted contents of your copy:
 <dump>/
   exefs/    main, sdk, subsdk1, main.npdm (plus optional rtld)   (decrypted NSOs and NPDM)
   romfs/    *.pkz, movie/, ...                                   (239 files, ~7.5 GB)
+  guide/    html-document/...                                    (optional: the HtmlDocument content, the pause menu's Guide)
 ```
 
 Only **version 1.4.0** is supported (title `0100DCA0064A6000`, `main` build ID `79e5950ffa85acf6`, nnSdk 7.3.2). The

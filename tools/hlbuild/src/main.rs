@@ -206,6 +206,13 @@ fn main() {
             print_all(Ok(lprof::report(&String::from_utf8_lossy(&d), count(1, 6), count(2, 25), &mut lprof::file_syms)));
         }
         Some("runtimes") => std::process::exit(runtimes::main(&repo_root(&args), &args[1..])),
+        Some("guide") if args.len() == 4 || args.len() == 5 => {
+            let path = |i: usize| args.get(i).map(std::path::Path::new);
+            match nx::guide(path(1).unwrap(), path(4), path(2).unwrap(), None, path(3).unwrap()) {
+                Ok(n) => println!("guide: {} files in {}", n, args[3]),
+                Err(e) => die(e),
+            }
+        }
         Some("sha256") if args.len() == 2 => {
             // the launcher's updater checks a downloaded release with it
             println!("{}", util::sha256_file(Path::new(&args[1])).unwrap_or_else(|e| die(format!("{}: {}", args[1], e))));
