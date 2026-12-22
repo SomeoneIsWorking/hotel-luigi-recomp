@@ -9,6 +9,7 @@ typedef struct {
     const char *(*name)(int page);
     int (*row)(int page, int row, PortRow *out);        /* 0: the page has no such row now */
     void (*step)(int page, int row, int dir);           /* dir: -1 less, 1 more */
+    void (*press)(int page, int row);
     void (*opened)(void);
     void (*closed)(void);
 } PortPages;

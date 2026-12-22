@@ -16,13 +16,13 @@ enum {
     ROW_BYTES = 856, ROW_PART = 9792, ROW_HASH = 9804, ROW_LABEL = 0x2680, ROW_LABEL2 = 0x26c8, ROW_VALUE = 0x2710, ROW_LESS = 0x2758, ROW_MORE = 0x27a0,
     PAGE_ROW = 12184, PAGE_LAYOUT = 12192,
     /* the list */
-    LIST_ROW = 3400, LIST_NEXT = 3404, LIST_HINTS_OFF = 3104, LIST_OPEN_PAGE = 3616, PLATE_BYTES = 1000, PLATE_HASH = 588, PLATE_LABEL = 640,
+    LIST_ROW = 3400, LIST_NEXT = 3404, LIST_HINTS_OFF = 3104, LIST_OPEN_PAGE = 3616, PLATE_BYTES = 1000, PLATE_HASH = 588, PLATE_LABEL = 640, PLATE_LABEL2 = 712,
     PLATE_VALUE = 928, PLATE_LESS = 1000, PLATE_MORE = 1072, PORT_PLATE = 2,
     /* names of animations */
     ARROW_OFF = 0x1595a, ARROW_ON = 0xa7c, TAB_ON = 0x0f193b68,
     /* buttons */
     KEY_BACK = 0x1c, KEY_L = 0x23, KEY_R = 0x24,
-    VISIBLE = 0x40, KIND = 15, KIND_SCENE = 7, SHARED = 3,
+    VISIBLE = 0x40, KIND = 15, KIND_SCENE = 7, SHARED = 3, PRESSED = 4,
 };
 #define SAVE     0x71019d0940ULL                        /* the player's profile */
 #define SAVE_HINTS_GIVEN 0x3893
@@ -256,11 +256,22 @@ void h_page_move(Ctx *c) {                              /* x2: 0 left, 1 right, 
     c->x[0] = rd_u(page + (uint64_t)n * ROW_BYTES + ROW_HASH);
 }
 
+void f_71000a5160(Ctx *c);
+void h_page_event(Ctx *c) {                             /* as h_list_event */
+    uint64_t page = c->x[0];
+    int pressed = g_pp.on && (uint32_t)c->x[3] == PRESSED;
+    f_71000a5160(c);
+    if (!pressed) return;
+    game_port_pages->press(g_pp.page, (int)rd_u(page + PAGE_ROW));
+    slot(c, page, 312);
+}
+
 /* ---- the list: its third plate is a row with a value, not a button */
 static void list_row(Ctx *c, uint64_t list) {
     if (!game_port_pages) return;
     uint64_t row = list + (uint64_t)PORT_PLATE * PLATE_BYTES;
     say(c, row + PLATE_LABEL, TEXT_ENTRY, game_port_pages->entry);
+    if (rd_u(row + PLATE_LABEL2) <= 8) say(c, row + PLATE_LABEL2, TEXT_ENTRY, game_port_pages->entry);      /* the red look's second layer */
     say(c, row + PLATE_VALUE, TEXT_OPEN, "Open");
     animate(c, row + PLATE_LESS, ARROW_OFF);
     animate(c, row + PLATE_MORE, rd_u(list + LIST_ROW) == PORT_PLATE ? ARROW_ON : ARROW_OFF);
@@ -296,8 +307,8 @@ static void to_state(Ctx *c, uint64_t obj, uint64_t next) {      /* as the game 
 void h_list_event(Ctx *c) {                             /* x2: the plate's name, x3: what happened to it, 4 = pressed */
     uint64_t list = c->x[0];
     uint32_t plate = (uint32_t)c->x[2], what = (uint32_t)c->x[3];
-    if (what == 4) g_pp.asked = game_port_pages && plate == rd_u(list + (uint64_t)PORT_PLATE * PLATE_BYTES + PLATE_HASH);
-    if (what != 4 || !g_pp.asked) { f_7100161be0(c); return; }
+    if (what == PRESSED) g_pp.asked = game_port_pages && plate == rd_u(list + (uint64_t)PORT_PLATE * PLATE_BYTES + PLATE_HASH);
+    if (what != PRESSED || !g_pp.asked) { f_7100161be0(c); return; }
     slot(c, list, 360);                                 /* the sound of a pressed plate */
     *(uint32_t *)(uintptr_t)(list + LIST_ROW) = PORT_PLATE;
     *(uint32_t *)(uintptr_t)(list + LIST_NEXT) = 2;

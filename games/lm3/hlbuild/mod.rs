@@ -86,6 +86,7 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x71000a49d0, "page_closed"),
     (0x71000a4be0, "page_run"),
     (0x71000a4ef0, "page_move"),
+    (0x71000a5160, "page_event"),
     (0x71000a5480, "page_refresh"),
     (0x71001629e0, "list_open"),
     (0x7100161630, "list_run_opening"),

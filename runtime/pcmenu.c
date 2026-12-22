@@ -227,6 +227,7 @@ static char g_raw[NROW][32];                               /* a value of the fil
 static unsigned g_ver;
 static int g_env_set[NROW];
 static int g_rows_open;                                    /* the rows are shown on the game's own pages (pcmenu_rows.h) */
+static volatile LONG g_rows_key = -1;                      /* the key row of theirs that waits for a key; the pad's thread reads it (pcmenu_gate) */
 static int g_quit_ask;                                     /* Quit confirm */
 static int g_fam, g_letter;                                /* the button names of the hints */
 static int g_first;                                        /* the first of the page's rows in view (draw_panel_words) */
@@ -1293,6 +1294,9 @@ static void work_now(void) { if (g_work && !g_open) nvn_front_post_pcmenu(); }
 void pcmenu_rows_open(void) {
     AcquireSRWLockExclusive(&g_lock);
     if (!g_inited) menu_init();
+    g_fam = nnpad_button_prompts();
+    g_letter = nnpad_prompts_by_letter();
+    binds_load();
     g_rows_open = 1;
     ReleaseSRWLockExclusive(&g_lock);
 }
@@ -1305,6 +1309,30 @@ void pcmenu_rows_close(void) {
     if (scale) add_work(4);
     work_now();
 }
+/* the key a row waits for, first held or not; 1: still waiting, and the game gets no input */
+static int rows_key_read(void) {
+    LONG i = g_rows_key;
+    if (i < 0) return 0;
+    int vk = nnhid_menu_any_vk(), esc = nnhid_menu_key(VK_ESCAPE);
+    AcquireSRWLockExclusive(&g_lock);
+    g_cap_armed |= !vk;
+    int end = esc || GetTickCount64() - g_cap_t > 8000 || (g_cap_armed && vk);
+    if (end && !esc && g_cap_armed && vk) kb_assign(k_rows[i].slot, 0, vk);
+    ReleaseSRWLockExclusive(&g_lock);
+    if (end) { InterlockedExchange(&g_release, 0xFF); InterlockedExchange(&g_rows_key, -1); }
+    return 1;
+}
+int pcmenu_row_waits(int i) { return g_rows_key == i; }
+void pcmenu_row_press(int i) {
+    int a = k_rows[i].apply;
+    AcquireSRWLockExclusive(&g_lock);
+    if (a == A_KB) { g_cap_t = GetTickCount64(); g_cap_armed = 0; InterlockedExchange(&g_rows_key, i); }
+    else if (a == A_PRESET) set_value(i, 0);
+    else if (a == A_KB_RESET && nnpad_kb_reset()) kb_show();
+    ReleaseSRWLockExclusive(&g_lock);
+    if (a == A_QUIT) display_quit();
+}
+const char *pcmenu_row_label(int i) { return k_rows[i].label; }
 int pcmenu_row(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }
 int pcmenu_row_at(int i) { return g_cur[i]; }
 int pcmenu_row_next(int i, int dir) { int k = g_lock_why[i] ? -1 : next_value(i, dir, 0); return k < row_count(i) ? k : -1; }
@@ -1314,7 +1342,10 @@ void pcmenu_row_set(int i, int k) {
     ReleaseSRWLockExclusive(&g_lock);
     work_now();
 }
-const char *pcmenu_row_name(int i) { return val_name(i); }
+const char *pcmenu_row_name(int i) {
+    static char b[24];
+    return k_rows[i].apply == A_KB ? kb_vk_label(g_cur[i] & 0xff, b, sizeof b) : val_name(i);
+}
 int pcmenu_row_height(int i) {
     const char *v = g_cur[i] >= 0 ? k_rows[i].val[g_cur[i]] : g_raw[i];
     return (int)((!strcmp(v, "display") ? rs_display_scale() : (float)atof(v)) * (gfx_options()->handheld ? 720 : 1080) + 0.5f);
@@ -1324,7 +1355,7 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
     static int prev = 1, test = -1;
     static ULONGLONG t0;
     LONG bit = id < 8 ? 1L << id : 0, o;
-    if (g_open) return 1;
+    if (g_open || (id == 0 ? rows_key_read() : g_rows_key >= 0)) return 1;
     if (id == 0) {
         int f1 = nnhid_menu_key(VK_F1), combo = (buttons & 0xc00) == 0xc00;      /* Start + Select (the game uses L3 and R3) */
         {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [hotelluigi] F6: nvn_vk_rt.c's switch. Read here: the keys are the pad thread's (nnhid.c's scripts and recorder are not for two threads) */
