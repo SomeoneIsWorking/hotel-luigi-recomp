@@ -32,7 +32,7 @@
 #include "prompt_art.h"
 #include "tex_decode.h"
 #include "xbox_art.h"
-#include "gen/xbox_art.h"
+#include "art/xbox_art.h"
 
 int nnpad_mouse_cfg(float *sens, int *invert);              /* nnpad_sdl.c */
 void nvn_gl_memory_written(uint64_t addr, uint64_t size);

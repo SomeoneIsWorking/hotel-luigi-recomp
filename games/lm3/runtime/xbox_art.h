@@ -1,4 +1,4 @@
-/* The Xbox buttons and pad as coloured pictures, built in from the port-assets repository (runtime/gen/xbox_art.*). */
+/* The Xbox buttons and pad as coloured pictures, built in from the port-assets repository (art/). */
 #pragma once
 #include <stdint.h>
 /* the picture of physical button p of the Pro Controller (rebind.h's order); by_letter as nnpad_prompts_by_letter */

@@ -4,14 +4,10 @@
 #include <stddef.h>
 #include "xbox_art.h"
 #include "rebind.h"
-#if __has_include("gen/xbox_art.h")
-#include "gen/xbox_art.h"
-#else
-#error "runtime/gen/xbox_art.h is missing: build with `python -m tools.hotel build` of the hotel-luigi repository, which draws it from port-assets"
-#endif
+#include "art/xbox_art.h"
 
 static const uint8_t ART[] = {
-#embed "../../../runtime/gen/xbox_art.bin"
+#embed "art/xbox_art.bin"
 };
 
 typedef struct { int x0, y0, x1, y1; } Ink;
