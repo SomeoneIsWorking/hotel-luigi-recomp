@@ -43,7 +43,7 @@ enum { LIST_ROWS = 6, SPARE = 2 * (LIST_ROWS - 1) };
 #define VALUE_X 245.f
 #define VALUE_SIZE .4f
 
-enum { TEXT_TITLE = 2 * PORT_ROWS, TEXT_SPARE, TEXT_ENTRY = TEXT_SPARE + SPARE, TEXT_OPEN, TEXTS, MOVED = 96, SAID = 64 };      /* before them the rows' labels and values */
+enum { TEXT_TITLE = 2 * PORT_ROWS, TEXT_SPARE, TEXT_ENTRY = TEXT_SPARE + SPARE, TEXT_OPEN, TEXT_COOP, TEXTS, TEXT_ROOM = 64, MOVED = 96, SAID = 64 };      /* before them the rows' labels and values */
 static struct {
     int asked, on, page, top, chosen;                   /* asked: what the list opens next; on: the page shows the port's rows; of a list the first shown and the chosen one */
     uint64_t list;
@@ -51,7 +51,7 @@ static struct {
     struct { uint64_t field; uint32_t was; } moved[MOVED]; int nmoved;
     uint64_t spare[SPARE]; int nspare;                  /* the labels of the pad's picture */
     struct { uint64_t part, data, string; uint32_t name; uint8_t kind; } said[SAID]; int nsaid;      /* the page's texts before the port's */
-    uint16_t text[TEXTS][PORT_TEXT]; uint32_t text_id[TEXTS];
+    uint16_t text[TEXTS][TEXT_ROOM]; uint32_t text_id[TEXTS];
 } g_pp;
 
 static uint64_t rd_(uint64_t a) { return *(const uint64_t *)(uintptr_t)a; }
@@ -114,9 +114,9 @@ static int only_title(uint64_t page, uint64_t first, uint64_t title) {
 
 /* ---- texts */
 static int widen(uint16_t *out, int cap, const char *s) {      /* UTF-8, its first 0x800 letters; 1: changed */
-    uint16_t w[PORT_TEXT];
+    uint16_t w[TEXT_ROOM];
     int n = 0;
-    for (const uint8_t *p = (const uint8_t *)s; *p && n < cap - 1 && n < PORT_TEXT - 1; p++) w[n++] = *p >= 0xC0 && p[1] ? (uint16_t)((*p & 31) << 6 | (p[1] & 63)) : *p, p += *p >= 0xC0 && p[1];
+    for (const uint8_t *p = (const uint8_t *)s; *p && n < cap - 1 && n < TEXT_ROOM - 1; p++) w[n++] = *p >= 0xC0 && p[1] ? (uint16_t)((*p & 31) << 6 | (p[1] & 63)) : *p, p += *p >= 0xC0 && p[1];
     w[n] = 0;
     if (!memcmp(w, out, (size_t)(n + 1) * 2)) return 0;
     memcpy(out, w, (size_t)(n + 1) * 2);
@@ -146,7 +146,7 @@ static void said_again(void) {
     }
 }
 static void say(Ctx *c, uint64_t handle, int k, const char *s) {
-    if (widen(g_pp.text[k], PORT_TEXT, s) || !g_pp.text_id[k]) g_pp.text_id[k] = 0xFFFE0000u | (uint32_t)k << 8 | ((g_pp.text_id[k] + 1) & 255);
+    if (widen(g_pp.text[k], TEXT_ROOM, s) || !g_pp.text_id[k]) g_pp.text_id[k] = 0xFFFE0000u | (uint32_t)k << 8 | ((g_pp.text_id[k] + 1) & 255);
     int stale = 0;
     EACH(p, handle) { uint64_t d = rd_(p + 16); stale |= *at(d + 160) != 1 || rd_u(d + 156) != g_pp.text_id[k] || rd_(d + 88) != (uint64_t)(uintptr_t)g_pp.text[k]; }
     if (!stale) return;

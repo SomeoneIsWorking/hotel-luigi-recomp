@@ -12,4 +12,6 @@ typedef struct {
     void (*press)(int page, int row);
     void (*opened)(void);
     void (*closed)(void);
+    int (*controllers)(void);                           /* how many there are for players, the keyboard's included */
+    void (*players_stay)(void);                         /* the game's next search for controllers takes the players as they are */
 } PortPages;

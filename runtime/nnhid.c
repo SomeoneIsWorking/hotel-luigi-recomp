@@ -512,10 +512,8 @@ static int id_supported(uint32_t id) {
     for (int i = 0; i < g_supported_id_count; i++) if (g_supported_ids[i] == id) return 1;
     return 0;
 }
-/* Is a controller connected as this npad id? Player 1 always exists in scripted runs (the script is its pad). */
-static int player_connected(uint32_t id) {
-    hid_setup();
-    if (id > 7 || !(g_supported_styles & STYLE_FULLKEY) || !id_supported(id)) return 0;
+/* Is there a controller for this npad id, whether or not the game asks for it? Player 1 always exists in scripted runs (the script is its pad). */
+static int player_there(uint32_t id) {
     if (g_x_synth == 1 && id == 0) return x_present(g_source[id]);      /* synthetic pad run: player 1 exists only as that pad */
     if (g_x_synth == 2 && id == 1) return x_present(g_source[id]);      /* self-test: player 2 is the test pad, whatever the keyboard player is */
     if (id == 0 && scripted_run()) return 1;
@@ -523,6 +521,11 @@ static int player_connected(uint32_t id) {
     if (sdl_on()) return nnpad_present((int)id);
     return x_present(g_source[id]);
 }
+static int player_connected(uint32_t id) {
+    hid_setup();
+    return id <= 7 && g_supported_styles & STYLE_FULLKEY && id_supported(id) && player_there(id);
+}
+int nnhid_controllers(void) { int n = 0; hid_setup(); for (uint32_t id = 0; id < 8; id++) n += player_there(id); return n; }
 
 /* [Recomps#1] one bound key or mouse button down; the click that captured the mouse for the camera does not count (display.c) */
 int display_mouse_hold(void);
@@ -1273,6 +1276,8 @@ int nnhid_pad_selftest(void) {
  * controller missing it opened the applet again at once, for ever: the flashing screen of issue 38. */
 void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot);      /* pcmenu.c */
 static int applet_count(void) { int have = 0; for (uint32_t id = 0; id < 8; id++) have += player_connected(id); return have; }
+static volatile LONG g_players_stay;         /* the game has asked for its players itself: the next applet does not */
+void nnhid_players_stay(void) { InterlockedExchange(&g_players_stay, 1); }
 static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that is also Plus and the F1 menu's back key */
     for (uint32_t id = 0; id < 8; id++) {
         NnPadState st;
@@ -1287,7 +1292,7 @@ static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that i
  * its sixth) or every pad has joined, or on A. With one pad or none it only waits for enough of them, as before. */
 static void hid_ShowControllerSupport(Ctx *c) {
     int need = (int8_t)rd32(A0), max = (int8_t)(rd32(A0) >> 8), have = 0, shown = 0, back = 0, pick = 0;
-    int can_pick = sdl_on() && !g_pad_test && !scripted_run(), heldb = applet_btn('X', BTN_B), helda = applet_btn('Z', BTN_A);
+    int can_pick = !InterlockedExchange(&g_players_stay, 0) && sdl_on() && !g_pad_test && !scripted_run(), heldb = applet_btn('X', BTN_B), helda = applet_btn('Z', BTN_A);
     if (rd32(A0 + 4) >> 8 & 0xff) max = 1;
     if (max < 1 || max > 8) max = 8;
     if (max < need) max = need;

@@ -7,6 +7,7 @@
 #include "pcmenu_rows.h"
 #include "port_pages.h"
 
+int nnhid_controllers(void); void nnhid_players_stay(void); /* nnhid.c */
 int nnpad_button_prompts(void);                             /* nnpad_sdl.c: 4 = keyboard and mouse */
 __declspec(dllimport) extern const PortPages *volatile game_port_pages;
 __declspec(dllimport) extern volatile int game_hints, game_hints_turn;
@@ -94,5 +95,5 @@ static void page_step(int page, int row, int dir) {
     int i = pcmenu_row(it->key) + nth, at = pcmenu_row_at(i);
     pcmenu_row_set(i, it->how == FULLSCREEN && at > 0 ? 0 : pcmenu_row_next(i, dir));
 }
-static const PortPages PAGES_OF_PORT = {"PC Settings", PAGES, page_name, page_row, page_step, page_press, pcmenu_rows_open, pcmenu_rows_close};
+static const PortPages PAGES_OF_PORT = {"PC Settings", PAGES, page_name, page_row, page_step, page_press, pcmenu_rows_open, pcmenu_rows_close, nnhid_controllers, nnhid_players_stay};
 void port_pages_ready(void) { game_port_pages = &PAGES_OF_PORT; }

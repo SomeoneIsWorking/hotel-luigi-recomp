@@ -104,6 +104,10 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x7100166a00, "list_two_c"),
     (0x7100167850, "list_stands_d"),
     (0x7100167de0, "list_two_d"),
+    // the co-op dialog asks for a second controller itself (../runtime/coop_dialog.c): its opening, its frames, a press
+    (0x71000a38a0, "coop_open"),
+    (0x71000a19c0, "dialog_run"),
+    (0x71000a1df0, "dialog_event"),
     // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
     // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
     (0x71007a91e0, "job_try"),

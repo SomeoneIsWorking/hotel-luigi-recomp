@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include "controls_page.c"
 #include "settings_pages.c"
+#include "coop_dialog.c"
 
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 extern const NroResume resume_table_main[];
