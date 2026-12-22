@@ -14,7 +14,7 @@ __declspec(dllimport) extern volatile int game_hints, game_hints_turn;
 
 typedef enum { PLAIN, FULLSCREEN, HEIGHT, QUALITY, PERCENT, HINTS, PLAYER_1, PLAYER_2, BUTTON, KEY, DO } How;      /* how a row's value is said and changed */
 typedef struct { const char *label, *key; How how; int (*shown)(void); } Item;
-enum { PAGES = 7, ITEMS = 6, BUTTONS = 16, KEYS = 25, SURE_MS = 4000 };
+enum { PAGES = 5, ITEMS = 6, BUTTONS = 16, KEYS = 25, SURE_MS = 4000 };
 static int upscaling(void) { return pcmenu_row_at(pcmenu_row("upscaler")) > 0; }
 static int hints_given(void) { return game_hints != 0; }
 static int on_pad(void) { return nnpad_button_prompts() != 4; }
@@ -22,13 +22,12 @@ static int on_mouse(void) { return !on_pad(); }
 static const struct { const char *name; Item item[ITEMS]; } PAGE[PAGES] = {
     {"Display", {{"Full Screen", "window", FULLSCREEN, NULL}, {"Resolution", "resolution_scale", HEIGHT, NULL}, {"Frame Rate", "frame_rate", PLAIN, NULL}}},
     {"Upscaling", {{"Upscaling", "upscaler", PLAIN, NULL}, {"Quality", "upscaler_preset", QUALITY, upscaling}, {"Frame Generation", "frame_generation", PLAIN, upscaling}}},
-    {"Sound", {{"Volume", "volume", PERCENT, NULL}}},
-    {"Camera", {{"Invert Left/Right", "invert_camera_x", PLAIN, on_pad}, {"Invert Up/Down", "invert_camera_y", PLAIN, on_pad}, {"Stick Dead Zone", "deadzone", PERCENT, on_pad},
-                {"Mouse Speed", "mouse_sensitivity", PLAIN, on_mouse}}},
-    {"Controllers", {{"Player 1", NULL, PLAYER_1, NULL}, {"Player 2", NULL, PLAYER_2, NULL}}},
+    {"Controllers", {{"Player 1", NULL, PLAYER_1, NULL}, {"Player 2", NULL, PLAYER_2, NULL},
+                     {"Invert Left/Right", "invert_camera_x", PLAIN, on_pad}, {"Invert Up/Down", "invert_camera_y", PLAIN, on_pad}, {"Stick Dead Zone", "deadzone", PERCENT, on_pad},
+                     {"Mouse Speed", "mouse_sensitivity", PLAIN, on_mouse}}},
     {"Buttons", {{NULL, "bind_strobulb", BUTTON, on_pad}, {"All Buttons", "bind_preset", DO, on_pad},      /* a row for each action from the first on */
                  {NULL, "kb_strobulb", KEY, on_mouse}, {"All Keys", "kb_reset", DO, on_mouse}}},
-    {"Game", {{"Health and Money", "hud", PLAIN, NULL}, {"Hints from E. Gadd", NULL, HINTS, hints_given}, {"Quit to Desktop", "quit", DO, NULL}}},
+    {"Game", {{"Volume", "volume", PERCENT, NULL}, {"Health and Money", "hud", PLAIN, NULL}, {"Hints from E. Gadd", NULL, HINTS, hints_given}, {"Quit to Desktop", "quit", DO, NULL}}},
 };
 
 static int span(const Item *it) { return it->how == BUTTON ? BUTTONS : it->how == KEY ? KEYS : 1; }
