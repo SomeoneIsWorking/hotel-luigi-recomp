@@ -4,6 +4,7 @@
  * (nncxxrt.c), so an exe works with either kind of DLL. */
 #include "game_shim.c"
 #include <stdlib.h>
+#include "controls_page.c"
 
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 extern const NroResume resume_table_main[];
@@ -61,6 +62,19 @@ static int hud_hidden(Ctx *c) {
 }
 void h_hud_state_a(Ctx *c) { game_hud_obj = c->x[0]; if (!hud_hidden(c)) f_71000cf8f0(c); }
 void h_hud_state_b(Ctx *c) { if (!hud_hidden(c)) f_71000cf9d0(c); }
+
+/* A part of a 2D scene takes its key: the part (x0) points to its track, and that to the key in use. game_xbox_pad: the
+ * controller pictures show an Xbox pad (prompts.c). */
+__declspec(dllexport) volatile int game_xbox_pad;
+void f_71007f8fb0(Ctx *c);
+void h_ui_key(Ctx *c) {
+    uint64_t part = c->x[0];
+    if (*(const uint16_t *)(uintptr_t)(part + 24) & 15) {       /* else it has none to take */
+        uint64_t track = *(const uint64_t *)(uintptr_t)part;
+        controls_page_key(*(UiKey **)(uintptr_t)(track + 16), game_xbox_pad);
+    }
+    f_71007f8fb0(c);
+}
 
 /* What the runtime's FSR pass (runtime/nvn_vk_fsr.c) tells the game while it runs: the scene image's size (0 = off) and
  * AMD's jitter phase count. A game that supports FSR shifts its projection by them, each frame, in a host override. */

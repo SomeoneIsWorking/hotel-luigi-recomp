@@ -19,6 +19,7 @@ pub const EXPORTS: &[&str] = &[
     "game_fsr_h",
     "game_fsr_phases",
     "game_mv_pairs",
+    "game_xbox_pad",
     "game_rs_sx",
     "game_rs_sy",
     "game_cam_ring",
@@ -75,6 +76,8 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     // to the state the game itself uses before the save's mbHUDUnlocked is set (#118)
     (0x71000cf8f0, "hud_state_a"),
     (0x71000cf9d0, "hud_state_b"),
+    // a part of a 2D scene (menus, HUD) takes its key: Settings > Controls' lines go to an Xbox pad's buttons
+    (0x71007f8fb0, "ui_key"),
     // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
     // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
     (0x71007a91e0, "job_try"),

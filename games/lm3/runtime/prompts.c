@@ -770,9 +770,11 @@ static DWORD WINAPI repaint_thread(void *p) {
     return 0;
 }
 /* From player 1's pad poll: repaint when the device in use, the bindings or the settings change, or a page came. */
+__declspec(dllimport) extern volatile int game_xbox_pad;      /* game_shim_eh.c */
 void prompts_tick(void) {
     int in_play = prompts_in_play();
     int family = nnpad_button_prompts(), by_letter = family > 1 && family < 4 && nnpad_prompts_by_letter(), any = 0;
+    game_xbox_pad = family == 3;
     uint8_t rb[16];
     int has_rb = family != 4 && in_play && nnpad_bind_live() && nnpad_bind_get(rb) && rb_valid(rb) && !rb_is_default(rb);
     uint64_t sig = (uint64_t)(by_letter + has_rb * 4) + 1;
