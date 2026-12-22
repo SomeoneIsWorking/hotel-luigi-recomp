@@ -48,7 +48,8 @@ static int scripted(int vk) {
 /* Test aid: HL_SCRIPT is a timed input sequence, independent of window focus. Space-separated steps
  * "<second>[+<duration>]:<keys>", duration 0.15 s by default, keys held together. Key characters are the
  * keyboard keys of the mapping above (Z X C V Q E A S I J K L), '!' = Enter (Plus), '-' = Backspace (Minus),
- * and lower-case u d l r = the arrow keys (left stick). Example: "38:Z 41:Z 60+0.6:r 62:Z 70:!".
+ * and lower-case u d l r = the arrow keys (left stick); keys that begin with 2 are player 2's, who is there while the
+ * keyboard is (HL_KEYBOARD_PLAYER=2). Example: "38:Z 41:Z 60+0.6:r 62:Z 70:! 72+0.6:2r".
  * Each step is announced on stdout when it starts, so it can be matched against the frame log. */
 #define SCRIPT_MAX 4096
 static struct { double at, len; char keys[12]; int said; } g_script[SCRIPT_MAX];
@@ -67,7 +68,7 @@ static int script_vk(char k) {
     }
 }
 
-static int script_key(int vk) {
+static int script_key(uint32_t id, int vk) {
     if (g_script_count < 0) {
         const char *s = getenv("HL_SCRIPT");
         g_script_count = 0;
@@ -86,7 +87,7 @@ static int script_key(int vk) {
     }
     double t = (double)(GetTickCount64() - g_script_start) / 1000.0;
     for (int i = 0; i < g_script_count; i++) {
-        if (t < g_script[i].at || t >= g_script[i].at + g_script[i].len) continue;
+        if (t < g_script[i].at || t >= g_script[i].at + g_script[i].len || (g_script[i].keys[0] == '2') != (id == 1)) continue;
         if (!g_script[i].said) { g_script[i].said = 1; printf("input script: t=%.1f s keys %s\n", t, g_script[i].keys); }
         for (const char *k = g_script[i].keys; *k; k++) if (script_vk(*k) == vk) return 1;
     }
@@ -254,7 +255,7 @@ static int keyboard_ours(void) {
     }
     return ours;
 }
-static int key(int vk) { return scripted(vk) || script_key(vk) || seq_key(vk) || (keyboard_ours() && (GetAsyncKeyState(vk) & 0x8000) != 0); }
+static int key(int vk) { return scripted(vk) || script_key(0, vk) || seq_key(vk) || (keyboard_ours() && (GetAsyncKeyState(vk) & 0x8000) != 0); }
 
 /* Every session's pad input is recorded, so a path played by hand can be replayed exactly as a test.
  * Recording: always, to the file named by HL_REC or input_last.rec; one line per change of the pad:
@@ -538,7 +539,8 @@ static int kb_down(int vk) {
 /* Player 1 gets the test scripts (HL_PRESS / HL_SCRIPT / HL_SEQ); the keyboard's player gets the real keys. */
 static int key_for(uint32_t id, int vk, int kbidx) {         /* vk = the fixed key of the test scripts; kbidx = which configurable binding (controllers.ini) the real keyboard uses */
     int down = 0;
-    if (id == 0) down = scripted(vk) || script_key(vk) || seq_key(vk);
+    if (id <= 1) down = script_key(id, vk);
+    if (!down && id == 0) down = scripted(vk) || seq_key(vk);
     if (!down && (int)id == g_keyboard_player) {
         int real = sdl_on() ? nnpad_kb_vk(kbidx) : vk;      /* [Recomps#1] up to two keys: vk | vk2 << 8 (mouse buttons too) */
         down = real && keyboard_ours() && (kb_down(real & 0xff) || kb_down(real >> 8 & 0xff));
@@ -738,7 +740,13 @@ void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly) {
     int x = (key_for(0, VK_RIGHT, 18) - key_for(0, VK_LEFT, 16)) * STICK_MAX, y = (key_for(0, VK_UP, 17) - key_for(0, VK_DOWN, 19)) * STICK_MAX;
     NnPadState ps;
     for (size_t i = 0; i < sizeof map / sizeof map[0]; i++) if (key_for(0, map[i].vk, map[i].bit)) b |= 1ull << map[i].bit;
-    if (sdl_on() && devices_live() && nnpad_get(0, &ps)) { b |= ps.buttons; if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; } }
+    int used = b || x || y ? 1 : -1;                       /* the prompts follow the device in a menu too */
+    if (sdl_on() && devices_live() && nnpad_get(0, &ps)) {
+        b |= ps.buttons;
+        if (ps.lx || ps.ly) { x = ps.lx; y = ps.ly; }
+        if (ps.buttons || abs(ps.lx) > STICK_MAX / 2 || abs(ps.ly) > STICK_MAX / 2) used = 0;
+    }
+    if (used >= 0 && used != g_used) { g_used = used; nnpad_prompts_used(g_used); }
     *buttons = b; *lx = x; *ly = y;
 }
 int nnhid_menu_key(int vk) { return key(vk); }
