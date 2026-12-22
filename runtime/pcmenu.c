@@ -1330,7 +1330,7 @@ void pcmenu_row_press(int i) {
     else if (a == A_PRESET) set_value(i, 0);
     else if (a == A_KB_RESET && nnpad_kb_reset()) kb_show();
     ReleaseSRWLockExclusive(&g_lock);
-    if (a == A_QUIT) display_quit();
+    if (a == A_QUIT) { printf("pcmenu: Quit to desktop chosen\n"); display_quit(); }
 }
 const char *pcmenu_row_label(int i) { return k_rows[i].label; }
 int pcmenu_row(const char *key) { for (int i = 0; i < NROW; i++) if (!strcmp(k_rows[i].key, key)) return i; return -1; }

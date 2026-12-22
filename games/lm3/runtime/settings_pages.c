@@ -1,7 +1,9 @@
 /* The port's pages in the game's Settings. The Settings list has a third row, the switch of E. Gadd's hints once he gives
  * them; here it is always there and opens the page of Controls with the port's rows in place of the game's: the pad's
- * picture away, the texts the port's, LB and RB going from page to page as they go between Luigi and Gooigi.
+ * picture away, the texts the port's, LB and RB going from page to page as they go between Luigi and Gooigi. A page of
+ * more rows is a list that scrolls: the chosen row is the game's, those around it are the labels of the pad's picture.
  * Included by game_shim_eh.c. How the game's menus work: docs/game-menus.md of the port's own repository. */
+#include <stdio.h>
 #include <string.h>
 #include "port_pages.h"
 
@@ -16,13 +18,15 @@ enum {
     ROW_BYTES = 856, ROW_PART = 9792, ROW_HASH = 9804, ROW_LABEL = 0x2680, ROW_LABEL2 = 0x26c8, ROW_VALUE = 0x2710, ROW_LESS = 0x2758, ROW_MORE = 0x27a0,
     PAGE_ROW = 12184, PAGE_LAYOUT = 12192,
     /* the list */
-    LIST_ROW = 3400, LIST_NEXT = 3404, LIST_HINTS_OFF = 3104, LIST_OPEN_PAGE = 3616, PLATE_BYTES = 1000, PLATE_HASH = 588, PLATE_LABEL = 640, PLATE_LABEL2 = 712,
+    LIST_ROW = 3400, LIST_NEXT = 3404, LIST_HINTS_OFF = 3104, LIST_OPEN_PAGE = 3616, PLATE_BYTES = 1000, PLATE_PART = 576, PLATE_HASH = 588, PLATE_LABEL = 640, PLATE_LABEL2 = 712,
     PLATE_VALUE = 928, PLATE_LESS = 1000, PLATE_MORE = 1072, PORT_PLATE = 2,
     /* names of animations */
     ARROW_OFF = 0x1595a, ARROW_ON = 0xa7c, TAB_ON = 0x0f193b68,
     /* buttons */
     KEY_BACK = 0x1c, KEY_L = 0x23, KEY_R = 0x24,
-    VISIBLE = 0x40, KIND = 15, KIND_SCENE = 7, SHARED = 3, PRESSED = 4,
+    VISIBLE = 0x40, KIND = 15, KIND_PICTURE = 2, KIND_TEXT = 4, KIND_GROUP = 5, KIND_SCENE = 7,
+    ALIGN_CENTRE = 0x15, ALIGN_RIGHT = 0x16,
+    SHARED = 3, PRESSED = 4,
 };
 #define SAVE     0x71019d0940ULL                        /* the player's profile */
 #define SAVE_HINTS_GIVEN 0x3893
@@ -30,13 +34,22 @@ enum {
 #define FOCUS    0x71019d0790ULL
 static const float ROW_Y[PORT_ROWS] = {40, -50, -140};   /* the rows, with no pad above them */
 #define RULE_BELOW 42.f                                 /* the line under a row */
+enum { LIST_ROWS = 6, SPARE = 2 * (LIST_ROWS - 1) };
+/* a list on the screen (1600 x 900, 0 in the middle): its rows' middles, the names' right end, the values' middle, the sizes of both */
+#define LIST_TOP 250.f
+#define LIST_STEP 90.f
+#define NAME_X 0.f
+#define NAME_SIZE .48f
+#define VALUE_X 245.f
+#define VALUE_SIZE .4f
 
-enum { TEXT_TITLE = 2 * PORT_ROWS, TEXT_ENTRY, TEXT_OPEN, TEXTS, MOVED = 16, SAID = 64 };      /* before them the rows' labels and values */
+enum { TEXT_TITLE = 2 * PORT_ROWS, TEXT_SPARE, TEXT_ENTRY = TEXT_SPARE + SPARE, TEXT_OPEN, TEXTS, MOVED = 96, SAID = 64 };      /* before them the rows' labels and values */
 static struct {
-    int asked, on, page;                                /* asked: what the list opens next; on: the page shows the port's rows */
+    int asked, on, page, top, chosen;                   /* asked: what the list opens next; on: the page shows the port's rows; of a list the first shown and the chosen one */
     uint64_t list;
     uint64_t hidden[64]; int nhidden;
-    struct { uint64_t data; float y; } moved[MOVED]; int nmoved;
+    struct { uint64_t field; uint32_t was; } moved[MOVED]; int nmoved;
+    uint64_t spare[SPARE]; int nspare;                  /* the labels of the pad's picture */
     struct { uint64_t part, data, string; uint32_t name; uint8_t kind; } said[SAID]; int nsaid;      /* the page's texts before the port's */
     uint16_t text[TEXTS][PORT_TEXT]; uint32_t text_id[TEXTS];
 } g_pp;
@@ -51,7 +64,7 @@ static int key_down(Ctx *c, int key) { c->x[0] = rd_(INPUT); c->x[1] = 0; c->x[2
 
 /* ---- parts: a handle is a count and a list of parts, 16 bytes each */
 #define EACH(part, handle) for (uint64_t e_ = rd_((handle) + 8), end_ = e_ ? e_ + rd_u(handle) * 16ULL : 0, part; e_ < end_ && ((part = rd_(e_)), 1); e_ += 16)
-static void touch(uint64_t part, int what) {            /* what: 1 the place, 0x20 shown or hidden */
+static void touch(uint64_t part, int what) {            /* what: 1 the place and size, 0x10 the opacity, 0x20 shown or hidden */
     uint64_t node = rd_(part + 8);
     if (!node) return;
     *(uint16_t *)(uintptr_t)(node + 24) |= (uint16_t)what;
@@ -78,12 +91,22 @@ static uint64_t first_child(uint64_t part) {
 }
 static uint64_t next_part(uint64_t part) { return at(part)[3] ? part + 24ULL * at(part)[3] : 0; }
 static int is_in(uint64_t part, uint64_t handle) { EACH(p, handle) if (p == part) return 1; return 0; }
+static int is_spare(uint64_t part) { for (int k = 0; k < g_pp.nspare; k++) if (g_pp.spare[k] == part) return 1; return 0; }
+static int has_text(uint64_t group) { for (uint64_t p = first_child(group); p; p = next_part(p)) if ((*at(p) & KIND) == KIND_TEXT) return 1; return 0; }
+/* the pad's picture away; its labels are kept for a list */
+static void strip(uint64_t part) {
+    if (!(*at(part) & VISIBLE) || is_spare(part)) return;
+    int kind = *at(part) & KIND;
+    if (kind == KIND_TEXT && g_pp.nspare < SPARE) { g_pp.spare[g_pp.nspare++] = part; show(part, 0); }
+    else if (kind == KIND_GROUP && has_text(part)) for (uint64_t p = first_child(part); p; p = next_part(p)) strip(p);
+    else hide_kept(part);
+}
 /* hides all of the pad's scene but the title and the tabs: the pad's picture beside the tabs, its lines beside the title */
 static int only_title(uint64_t page, uint64_t first, uint64_t title) {
     for (uint64_t p = first; p; p = next_part(p)) {
         uint64_t kid = first_child(p);
         if (!is_in(p, title) && !(kid && only_title(page, kid, title))) continue;
-        for (uint64_t q = first; q; q = next_part(q)) if (q != p && !is_in(q, page + PAGE_TAB_L) && !is_in(q, page + PAGE_TAB_R)) hide_kept(q);
+        for (uint64_t q = first; q; q = next_part(q)) if (q != p && !is_in(q, page + PAGE_TAB_L) && !is_in(q, page + PAGE_TAB_R)) strip(q);
         return 1;
     }
     return 0;
@@ -134,17 +157,40 @@ static void say(Ctx *c, uint64_t handle, int k, const char *s) {
 }
 
 /* ---- the page */
+static float rd_f(uint64_t a) { return *(const float *)(uintptr_t)a; }
+/* writes a field of a key, whose value comes back when the page closes; 1: it was another */
+static int put(uint64_t field, uint32_t v) {
+    uint32_t *f = (uint32_t *)(uintptr_t)field;
+    if (*f == v) return 0;
+    int k = 0;
+    while (k < g_pp.nmoved && g_pp.moved[k].field != field) k++;
+    if (k == MOVED) return 0;
+    if (k == g_pp.nmoved) { g_pp.moved[k].field = field; g_pp.moved[k].was = *f; g_pp.nmoved++; }
+    *f = v;
+    return 1;
+}
+static int put_f(uint64_t field, float v) { uint32_t u; memcpy(&u, &v, 4); return put(field, u); }
 static void place(uint64_t part, float y) {            /* in the part's key, which the opening's animation writes again */
     uint64_t d = rd_(part + 16), node = rd_(part + 8);
-    float *py = (float *)(uintptr_t)(d + 20);
-    if (*py != y) {
-        int k = 0;
-        while (k < g_pp.nmoved && g_pp.moved[k].data != d) k++;
-        if (k == MOVED) return;
-        if (k == g_pp.nmoved) { g_pp.moved[k].data = d; g_pp.moved[k].y = *py; g_pp.nmoved++; }
-        *py = y;
-        touch(part, 1);
-    } else if (node && *(const float *)(uintptr_t)(node + 172) != y) touch(part, 1);
+    if (put_f(d + 20, y) || (node && rd_f(node + 172) != y)) touch(part, 1);
+}
+/* a label of the pad's picture at a place on the screen: its group's node has its size at +56 and +76, its place at +104 */
+static void spare(Ctx *c, int k, float x, float y, float size, uint32_t align, const char *s) {
+    uint64_t part = g_pp.spare[k], d = rd_(part + 16), node = rd_(part + 8), up = node ? rd_(node + 16) : 0;
+    float sx = up ? rd_f(up + 56) : 0, sy = up ? rd_f(up + 76) : 0;
+    if (!(sx > .1f && sx < 10 && sy > .1f && sy < 10)) { show(part, 0); return; }      /* not on the screen yet */
+    int moved = put_f(d + 16, (x - rd_f(up + 104)) / sx) | put_f(d + 20, (y - rd_f(up + 108)) / sy) | put_f(d + 40, size / sx) | put_f(d + 44, size / sy)
+              | put(d + 160, (rd_u(d + 160) & 0xFF00FFFFu) | align << 16);
+    uint64_t one[2] = {part, 0}, handle[2] = {1, (uint64_t)(uintptr_t)one};
+    say(c, (uint64_t)(uintptr_t)handle, TEXT_SPARE + k, s);
+    show(part, 1);
+    if (moved) touch(part, 1);
+}
+/* the key's height that puts the game's row at a height of the screen: each look has its rows in a group of another place */
+static float row_key(uint64_t part, float y) {
+    uint64_t node = rd_(part + 8), up = node ? rd_(node + 16) : 0;
+    float sy = up ? rd_f(up + 76) : 0;
+    return sy > .1f && sy < 10 ? (y - rd_f(up + 108)) / sy : y;
 }
 /* the lines under the rows follow the first row in the scene, the last row's first */
 static uint64_t rule_of(uint64_t page, int n) {
@@ -152,39 +198,65 @@ static uint64_t rule_of(uint64_t page, int n) {
     for (int k = PORT_ROWS - 1; p && k > n; k--) p = next_part(p);
     return p;
 }
-static int row_count(void) { PortRow r; int n = 0; while (n < PORT_ROWS && game_port_pages->row(g_pp.page, n, &r)) n++; return n; }
+static int row_count(void) { PortRow r; int n = 0; while (game_port_pages->row(g_pp.page, n, &r)) n++; return n; }
 static void tab(Ctx *c, uint64_t handle, int on) {      /* a tab's button; the lights beside it are the game's players */
     show_all(handle, on);
     animate(c, handle, TAB_ON);
     EACH(t, handle) for (uint64_t p = first_child(t); p; p = next_part(p)) if ((*at(p) & KIND) == KIND_SCENE) hide_kept(p);
 }
+static void row_show(Ctx *c, uint64_t page, int n, int nth, float y) {      /* the game's row n shows the port's nth; -1: nothing */
+    PortRow r;
+    uint64_t row = page + (uint64_t)n * ROW_BYTES, part = rd_(row + ROW_PART), rule = rule_of(page, n);
+    int has = nth >= 0 && game_port_pages->row(g_pp.page, nth, &r), chosen = rd_u(page + PAGE_ROW) == (uint32_t)n;
+    show(part, has);
+    place(part, y);
+    if (rule) { show(rule, has); place(rule, y - RULE_BELOW); }
+    if (!has) return;
+    say(c, row + ROW_LABEL, n, r.label);
+    if (rd_u(row + ROW_LABEL2) <= 8) say(c, row + ROW_LABEL2, n, r.label);
+    say(c, row + ROW_VALUE, PORT_ROWS + n, r.value);
+    animate(c, row + ROW_LESS, r.less && chosen ? ARROW_ON : ARROW_OFF);
+    animate(c, row + ROW_MORE, r.more && chosen ? ARROW_ON : ARROW_OFF);
+}
+static void list_show(Ctx *c, uint64_t page, int rows) {
+    int shown = 1 + g_pp.nspare / 2, k = 0;
+    if (g_pp.chosen >= rows) g_pp.chosen = rows - 1;
+    if (g_pp.top > g_pp.chosen) g_pp.top = g_pp.chosen;
+    if (g_pp.top + shown <= g_pp.chosen) g_pp.top = g_pp.chosen - shown + 1;
+    if (g_pp.top + shown > rows) g_pp.top = rows > shown ? rows - shown : 0;
+    for (int i = 0; i < shown; i++) {
+        PortRow r;
+        float y = LIST_TOP - LIST_STEP * (float)i;
+        if (g_pp.top + i == g_pp.chosen) { row_show(c, page, 0, g_pp.chosen, row_key(rd_(page + ROW_PART), y)); continue; }
+        if (!game_port_pages->row(g_pp.page, g_pp.top + i, &r)) continue;
+        spare(c, k++, NAME_X, y, NAME_SIZE, ALIGN_RIGHT, r.label);
+        spare(c, k++, VALUE_X, y, VALUE_SIZE, ALIGN_CENTRE, r.value);
+    }
+    while (k < g_pp.nspare) show(g_pp.spare[k++], 0);
+    for (int n = 1; n < PORT_ROWS; n++) row_show(c, page, n, -1, ROW_Y[n]);
+}
 static void page_show(Ctx *c, uint64_t page) {
     const PortPages *pp = game_port_pages;
     uint64_t title = page + (uint64_t)rd_u(page + PAGE_LAYOUT) * LAYOUT_BYTES + PAGE_TITLE;
-    uint32_t chosen = rd_u(page + PAGE_ROW);
     EACH(l, page + PAGE_LAYOUTS) { uint64_t kid = first_child(l); if (kid && only_title(page, kid, title)) break; }
-    say(c, title, TEXT_TITLE, pp->name(g_pp.page));
     tab(c, page + PAGE_TAB_L, g_pp.page > 0);
     tab(c, page + PAGE_TAB_R, g_pp.page < pp->count - 1);
-    for (int n = 0; n < PORT_ROWS; n++) {
-        PortRow r;
-        uint64_t row = page + (uint64_t)n * ROW_BYTES, part = rd_(row + ROW_PART);
-        int has = pp->row(g_pp.page, n, &r);
-        uint64_t rule = rule_of(page, n);
-        show(part, has);
-        place(part, ROW_Y[n]);
-        if (rule) { show(rule, has); place(rule, ROW_Y[n] - RULE_BELOW); }
-        if (!has) continue;
-        say(c, row + ROW_LABEL, n, r.label);
-        if (rd_u(row + ROW_LABEL2) <= 8) say(c, row + ROW_LABEL2, n, r.label);
-        say(c, row + ROW_VALUE, PORT_ROWS + n, r.value);
-        animate(c, row + ROW_LESS, r.less && chosen == (uint32_t)n ? ARROW_ON : ARROW_OFF);
-        animate(c, row + ROW_MORE, r.more && chosen == (uint32_t)n ? ARROW_ON : ARROW_OFF);
+    int rows = row_count();
+    char name[PORT_TEXT];
+    if (rows > PORT_ROWS) {
+        list_show(c, page, rows);
+        snprintf(name, sizeof name, "%s (%d/%d)", pp->name(g_pp.page), g_pp.chosen + 1, rows);
+    } else {
+        for (int k = 0; k < g_pp.nspare; k++) show(g_pp.spare[k], 0);
+        for (int n = 0; n < PORT_ROWS; n++) row_show(c, page, n, n, ROW_Y[n]);
+        snprintf(name, sizeof name, "%s", pp->name(g_pp.page));
     }
+    say(c, title, TEXT_TITLE, name);
 }
 static void page_game_again(uint64_t page) {      /* as the game left it: the parts' keys stay in memory for the next page */
     while (g_pp.nhidden) show(g_pp.hidden[--g_pp.nhidden], 1);
-    while (g_pp.nmoved) { g_pp.nmoved--; *(float *)(uintptr_t)(g_pp.moved[g_pp.nmoved].data + 20) = g_pp.moved[g_pp.nmoved].y; }
+    while (g_pp.nmoved) { g_pp.nmoved--; *(uint32_t *)(uintptr_t)g_pp.moved[g_pp.nmoved].field = g_pp.moved[g_pp.nmoved].was; }
+    while (g_pp.nspare) { show(g_pp.spare[--g_pp.nspare], 1); touch(g_pp.spare[g_pp.nspare], 1); }
     show_all(page + PAGE_TAB_L, 0);                     /* the game shows them again when Gooigi is there */
     show_all(page + PAGE_TAB_R, 0);
     for (int n = 0; n < PORT_ROWS; n++) {
@@ -203,7 +275,7 @@ void h_page_enter(Ctx *c) {
     f_71000a4a20(c);                                    /* the game's rows first: it finds which pad's picture is on the page */
     if (!g_pp.asked || !game_port_pages) return;
     g_pp.on = 1;
-    g_pp.page = 0;
+    g_pp.page = g_pp.top = g_pp.chosen = 0;
     game_port_pages->opened();
     page_show(c, page);
 }
@@ -231,6 +303,7 @@ void h_page_run(Ctx *c) {
         int dir = key_down(c, KEY_R) - key_down(c, KEY_L), to = g_pp.page + dir;
         if (dir && to >= 0 && to < game_port_pages->count) {
             g_pp.page = to;
+            g_pp.top = g_pp.chosen = 0;
             *(uint32_t *)(uintptr_t)(page + PAGE_ROW) = 0;
             slot(c, page, 320);                         /* the sound of a turned page */
             c->x[0] = rd_(rd_(FOCUS) + 16); c->x[1] = 0xFFFFFFFFu; f_71007fc2f0(c);      /* the first row is chosen */
@@ -242,17 +315,25 @@ void h_page_run(Ctx *c) {
     c->x[0] = page;
     f_71000a4be0(c);
 }
+/* a list's chosen row is always the game's first */
+static int chosen_row(uint64_t page, int rows) { return rows > PORT_ROWS ? g_pp.chosen : (int)rd_u(page + PAGE_ROW); }
 void h_page_move(Ctx *c) {                              /* x2: 0 left, 1 right, 2 up, 3 down; answers the chosen row's name */
     if (!g_pp.on) { f_71000a4ef0(c); return; }
     uint64_t page = c->x[0], way = c->x[2] & 0xFFFFFFFFu;
-    int n = (int)rd_u(page + PAGE_ROW), rows = row_count();
+    int rows = row_count(), n = chosen_row(page, rows);
     PortRow r;
     if (way < 2) {
         if (game_port_pages->row(g_pp.page, n, &r) && (way ? r.more : r.less)) { game_port_pages->step(g_pp.page, n, way ? 1 : -1); slot(c, page, 312); }
     } else if (way < 4) {
         int to = n + (way == 3 ? 1 : -1);
-        if (to >= 0 && to < rows) { *(uint32_t *)(uintptr_t)(page + PAGE_ROW) = (uint32_t)(n = to); slot(c, page, 304); }
+        if (rows > PORT_ROWS) to = (to + rows) % rows;      /* a list goes round */
+        if (to >= 0 && to < rows) {
+            if (rows > PORT_ROWS) g_pp.chosen = to;
+            else *(uint32_t *)(uintptr_t)(page + PAGE_ROW) = (uint32_t)to;
+            slot(c, page, 304);
+        }
     }
+    n = (int)rd_u(page + PAGE_ROW);
     c->x[0] = rd_u(page + (uint64_t)n * ROW_BYTES + ROW_HASH);
 }
 
@@ -262,14 +343,29 @@ void h_page_event(Ctx *c) {                             /* as h_list_event */
     int pressed = g_pp.on && (uint32_t)c->x[3] == PRESSED;
     f_71000a5160(c);
     if (!pressed) return;
-    game_port_pages->press(g_pp.page, (int)rd_u(page + PAGE_ROW));
+    game_port_pages->press(g_pp.page, chosen_row(page, row_count()));
     slot(c, page, 312);
 }
 
 /* ---- the list: its third plate is a row with a value, not a button */
+/* In the look of blue plates it is white on the bare game behind, under a line one part before it: the line becomes its plate */
+static void list_backing(uint64_t plate) {
+    static const struct { int field; float v; } AS[] = {{40, 8.6f}, {44, 1.27f}, {64, .85f}, {72, .1f}, {76, .1f}, {80, .1f}};      /* size, opacity, colour */
+    uint64_t line = plate - 24;
+    if ((*at(line) & KIND) != KIND_PICTURE || next_part(line) != plate) return;
+    uint64_t d = rd_(line + 16);
+    int changed = rd_f(d + 20) != rd_f(rd_(plate + 16) + 20);
+    *(float *)(uintptr_t)(d + 20) = rd_f(rd_(plate + 16) + 20);
+    for (size_t k = 0; k < sizeof AS / sizeof *AS; k++) {
+        changed |= rd_f(d + (uint64_t)AS[k].field) != AS[k].v;
+        *(float *)(uintptr_t)(d + (uint64_t)AS[k].field) = AS[k].v;
+    }
+    if (changed) touch(line, 0x11);
+}
 static void list_row(Ctx *c, uint64_t list) {
     if (!game_port_pages) return;
     uint64_t row = list + (uint64_t)PORT_PLATE * PLATE_BYTES;
+    list_backing(rd_(row + PLATE_PART));
     say(c, row + PLATE_LABEL, TEXT_ENTRY, game_port_pages->entry);
     if (rd_u(row + PLATE_LABEL2) <= 8) say(c, row + PLATE_LABEL2, TEXT_ENTRY, game_port_pages->entry);      /* the red look's second layer */
     say(c, row + PLATE_VALUE, TEXT_OPEN, "Open");
