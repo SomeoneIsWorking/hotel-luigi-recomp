@@ -6,7 +6,8 @@
  * memory, and again whenever the choice changes: the renderers see an ordinary texture the game has written to. A page
  * that is not in PAGES (a mod's font) stays as it is.
  * Which family: controllers.ini button_prompts (nnpad_button_prompts). The pictures are drawn from plain shapes
- * (prompt_art.h), as large as the game's own; there is no artwork in the repository.
+ * (prompt_art.h), as large as the game's own; there is no artwork in the repository. The Xbox ones are the coloured
+ * pictures of port-assets (xbox_art.h).
  *
  * Face buttons: by position (default layout) Switch A, the right button, is Circle / Xbox B, and so on; Xbox takes the
  * game's own letters, swapped. By printed letter (nnpad_prompts_by_letter) A is the bottom button: the letters are right,
@@ -18,8 +19,10 @@
  * painted over with the cap's shade and the family's symbol or name is drawn there, every level, as luminance + alpha
  * ASTC blocks (astc_la), or RGBA ones where the cap is coloured (astc_rgba). The level archives bring their own copies
  * (the prompts over what Luigi can use), in ICONS too. The round button floating in a room is a model: its texture has
- * 8x5 blocks and is painted the same way. Not replaced: SL / SR, sticks, HOME, the four-dot pictures. */
+ * 8x5 blocks and is painted the same way. The Xbox family replaces the whole picture, cap and all, and also the pictures
+ * without a letter: sticks, SL / SR (LB / RB), HOME, the four dots with one filled (that button) and the controllers. */
 #include <windows.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "nnpad.h"
@@ -28,6 +31,8 @@
 #define SS 12                                               /* the game's prompts are 68 texels across: 3.7 subsamples a texel */
 #include "prompt_art.h"
 #include "tex_decode.h"
+#include "xbox_art.h"
+#include "gen/xbox_art.h"
 
 int nnpad_mouse_cfg(float *sens, int *invert);              /* nnpad_sdl.c */
 void nvn_gl_memory_written(uint64_t addr, uint64_t size);
@@ -35,7 +40,7 @@ void prompts_tick(void);
 
 #define FMT_BC3 0x44
 enum { DOTS = 0, DOT_R, DOT_B, DOT_T, DOT_L, G_A, G_B, G_X, G_Y, G_L, G_R, G_ZL, G_ZR, G_SL, G_SR, G_DPAD, G_UP, G_DOWN, G_LEFT, G_RIGHT,
-       G_PLUS, G_MINUS, G_PLUS2, G_MINUS2, G_HOME, G_GOLD, G_STICK, G_STICK_L, G_STICK_R, G_PRESS, G_PRESS_L, G_PRESS_R, G_STICK_UD, G_STICK2, NSEQ };
+       G_PLUS, G_MINUS, G_PLUS2, G_MINUS2, G_HOME, G_GOLD, G_STICK, G_STICK_L, G_STICK_R, G_PRESS, G_PRESS_L, G_PRESS_R, G_STICK_UD, G_STICK2, NSEQ, PAD, PAD_FLAT /* pictures only */ };
 static const uint16_t SEQ[NSEQ] = {0xe0aa, 0xe0ab, 0xe0ac, 0xe0ad, 0xe0ae, 0xe0e0, 0xe0e1, 0xe0e2, 0xe0e3, 0xe0e4, 0xe0e5, 0xe0e6, 0xe0e7, 0xe0e8, 0xe0e9, 0xe0ea, 0xe0eb,
     0xe0ec, 0xe0ed, 0xe0ee, 0xe0ef, 0xe0f0, 0xe0f1, 0xe0f2, 0xe0f4, 0xe0fc, 0xe100, 0xe101, 0xe102, 0xe103, 0xe104, 0xe105, 0xe115, 0xe116};
 /* first: the page's first prompt (an index of SEQ) at x, y; gold: the font has U+E0FC; narrow: its U+E101..E105 are 66 wide,
@@ -142,6 +147,30 @@ static void draw(int g, const uint8_t *s) {
         touch(l, c);
     }
 }
+/* the coloured picture `art` in place of glyph g, a face button as large as the game's A */
+static void draw_art(int g, int art) {
+    for (Live *l = g_live; l < g_live + LIVE_MAX; l++) {
+        Cell c = l->cell[g];
+        float cx, cy, d, ax, ay, ad, iw, ih;
+        if (!l->mem || !l->rgba || !c.w || !ink(l, g, &cx, &cy, &d)) continue;
+        Live *a = page_with(l, G_A);
+        if (a && ink(a, G_A, &ax, &ay, &ad)) { cy = ay; d = ad; }
+        xbox_art_ink(art, &iw, &ih);
+        float side = d / (iw > ih ? iw : ih), rh = (float)l->p->rh;
+        if (side * iw > c.w - 2) side = (c.w - 2) / iw;
+        if (side * ih > rh - 2) side = (rh - 2) / ih;
+        float hw = side * iw / 2 + 1, hh = side * ih / 2 + 1;
+        cx = cx < hw ? hw : cx > c.w - hw ? c.w - hw : cx;
+        cy = cy < hh ? hh : cy > rh - hh ? rh - hh : cy;
+        for (int y = 0; y < l->p->rh; y++) memset(l->rgba + ((size_t)(c.y + y) * l->p->size + c.x) * 4, 0, (size_t)c.w * 4);
+        xbox_art_draw(l->rgba, l->p->size, l->p->size, art, c.x + cx, c.y + cy, side);
+        for (int y = 0; y < l->p->rh; y++) for (int x = 0; x < c.w; x++) {      /* a font page holds linear colour, the art sRGB */
+            uint8_t *px = l->rgba + ((size_t)(c.y + y) * l->p->size + c.x + x) * 4;
+            for (int k = 0; k < 3; k++) px[k] = (uint8_t)(powf((float)px[k] / 255, 2.2f) * 255 + .5f);
+        }
+        touch(l, c);
+    }
+}
 /* the game's own glyph `from` in place of glyph g */
 static void copy(int g, int from) {
     for (Live *l = g_live; l < g_live + LIVE_MAX; l++) {
@@ -185,6 +214,33 @@ static void keys(uint8_t *s, int first) {                   /* the first letters
 }
 
 static const uint8_t g_pro_glyph[16] = {G_A, G_B, G_X, G_Y, G_PRESS_L, G_PRESS_R, G_L, G_R, G_ZL, G_ZR, G_PLUS, G_MINUS, G_LEFT, G_UP, G_RIGHT, G_DOWN};
+/* the Xbox picture for glyph g; -1 = the game's own stays */
+static int xbox_art_of(int g, int by_letter, const uint8_t *rb) {
+    int b = -1;
+    switch (g) {
+    case DOT_R: b = RB_A; break;
+    case DOT_B: b = RB_B; break;
+    case DOT_T: b = RB_X; break;
+    case DOT_L: b = RB_Y; break;
+    case G_PLUS2: b = RB_PLUS; break;
+    case G_MINUS2: b = RB_MINUS; break;
+    case G_SL: return XA_lb;
+    case G_SR: return XA_rb;
+    case G_DPAD: return XA_dpad;
+    case G_HOME: return XA_guide;
+    case G_STICK: return XA_stick;
+    case G_STICK_L: return XA_stick_l;
+    case G_STICK_R: return XA_stick_r;
+    case G_PRESS: return XA_stick_press;
+    case G_STICK_UD: return XA_stick_vertical;
+    case G_STICK2: return XA_ls_vertical;
+    case PAD: return XA_gamepad_front;
+    case PAD_FLAT: return XA_gamepad_flat;
+    default:
+        for (int k = 0; k < 16; k++) if (g_pro_glyph[k] == g) b = k;
+    }
+    return b < 0 ? -1 : xbox_art_button(rb ? rb_physical_of(rb, b) : b, by_letter);
+}
 static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter) {
     typedef void Face(uint8_t *);
     if (family == 1) {
@@ -200,17 +256,6 @@ static void paint_pad_glyph(uint8_t *s, int g, int p, int family, int by_letter)
         else if (p == RB_ZL || p == RB_ZR) { memset(s, 0, S * S); trigger(s, p == RB_ZL ? "L2" : "R2"); draw(g, s); }
         else if (p == RB_PLUS) { memset(s, 0, S * S); bars_across(s); draw(g, s); }
         else if (p == RB_MINUS) { memset(s, 0, S * S); bars_up(s); draw(g, s); }
-        else if (g != g_pro_glyph[p]) copy(g, g_pro_glyph[p]);
-        return;
-    }
-    if (family == 3) {
-        if (p < 4) {
-            int src = p == 0 ? (by_letter ? G_A : G_B) : p == 1 ? (by_letter ? G_B : G_A) : p == 2 ? (by_letter ? G_X : G_Y) : (by_letter ? G_Y : G_X);
-            if (g != src) copy(g, src);
-        } else if (p == RB_L || p == RB_R) { memset(s, 0, S * S); bumper(s, p == RB_L ? "LB" : "RB"); draw(g, s); }
-        else if (p == RB_ZL || p == RB_ZR) { memset(s, 0, S * S); trigger(s, p == RB_ZL ? "LT" : "RT"); draw(g, s); }
-        else if (p == RB_PLUS) { memset(s, 0, S * S); bars_across(s); draw(g, s); }
-        else if (p == RB_MINUS) { memset(s, 0, S * S); view(s); draw(g, s); }
         else if (g != g_pro_glyph[p]) copy(g, g_pro_glyph[p]);
     }
 }
@@ -239,7 +284,9 @@ static void paint(int family, int by_letter, const uint8_t *rb) {
         PIC(G_DPAD, keys(s, 12));
         PIC(G_STICK_L, keys(s, 16));
         PIC(G_STICK_R, nnpad_mouse_cfg(NULL, NULL) ? mouse(s, 0) : keys(s, 20));
-    } else if (family >= 1 && family <= 3) {
+    } else if (family == 3) {
+        for (int g = DOT_R; g < NSEQ; g++) { int art = xbox_art_of(g, by_letter, rb); if (art >= 0) draw_art(g, art); }
+    } else if (family == 1 || family == 2) {
         for (int b = 0; b < 16; b++) {
             int p = rb ? rb_physical_of(rb, b) : b;
             paint_pad_glyph(s, g_pro_glyph[b], p, family, by_letter);
@@ -274,6 +321,7 @@ static void paint(int family, int by_letter, const uint8_t *rb) {
 
 /* ---------------------------------------------------------------- the buttons that are pictures */
 #define FMT_ASTC4 0x87
+#define FMT_ASTC66 0x8b                               /* 6x6: the flat R alone */
 #define FMT_ASTC85 0x8c                               /* 8x5 texels a block: what the button models wear */
 typedef struct { uint64_t hash; uint8_t g; uint16_t x, y, w, h; uint8_t cut; } Icon;      /* the letter's box; cut: the symbol is a hole in a white disc */
 static const Icon ICONS[] = {                               /* the entries of one picture follow each other */
@@ -330,6 +378,21 @@ static const Icon ICONS[] = {                               /* the entries of on
     {0xf54b1bbe63dcdf85ull, G_A, 38, 162, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 166, 162, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 294, 162, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 422, 162, 50, 54, 0},
     {0xf54b1bbe63dcdf85ull, G_A, 38, 290, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 166, 290, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 294, 290, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 422, 290, 50, 54, 0},
     {0xf54b1bbe63dcdf85ull, G_A, 38, 418, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 166, 418, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 294, 418, 50, 54, 0}, {0xf54b1bbe63dcdf85ull, G_A, 422, 418, 50, 54, 0},
+    /* the Switch's own pictures, for the Xbox family only: a picture of its own art in place of the whole one (w 0) */
+    {0xa442bdabdd2319b2ull, G_R, 20, 17, 25, 29, 0},
+    {0x17ba5b9584b634ddull, G_UP, 0, 0, 0, 0, 0},
+    {0x8b31c21feb3145bcull, G_SL, 0, 0, 0, 0, 0}, {0x017df41724bfb187ull, G_SL, 0, 0, 0, 0, 0}, {0xefcf5b16130edc73ull, G_SL, 0, 0, 0, 0, 0},
+    {0x39354f3acfd806c2ull, G_SR, 0, 0, 0, 0, 0}, {0x4ac7cc7305f0f29bull, G_SR, 0, 0, 0, 0, 0}, {0xaceddacecffd6f26ull, G_SR, 0, 0, 0, 0, 0},
+    {0x4294523390939d15ull, G_STICK, 0, 0, 0, 0, 0}, {0xce074715bc5ba757ull, G_STICK_L, 0, 0, 0, 0, 0},
+    {0x17184702404f96c2ull, G_PRESS, 0, 0, 0, 0, 0}, {0xc070c5480853c600ull, G_PRESS_R, 0, 0, 0, 0, 0},
+    {0xea7517269e7b3bfdull, G_HOME, 0, 0, 0, 0, 0},
+    {0x751724b07226e810ull, DOT_R, 0, 0, 0, 0, 0}, {0xb5fae7027f60fdb2ull, DOT_R, 0, 0, 0, 0, 0}, {0xefda1f1e98548ca1ull, DOT_R, 0, 0, 0, 0, 0},
+    {0x90e0cb01efcf89fdull, DOT_L, 0, 0, 0, 0, 0}, {0xc3e762ee636d2a57ull, DOT_L, 0, 0, 0, 0, 0},
+    {0x89796effdd3dfa24ull, PAD, 0, 0, 0, 0, 0}, {0x4c3c984dc170931full, PAD, 0, 0, 0, 0, 0}, {0xdb9d6631d587d486ull, PAD, 0, 0, 0, 0, 0},      /* Pro Controller, Joy-Con in the grip, a pair, */
+    {0x0e4e415c3b2a2ec9ull, PAD, 0, 0, 0, 0, 0}, {0xa7021e979cabb8a9ull, PAD, 0, 0, 0, 0, 0}, {0x2a33b9ea7e76ac82ull, PAD, 0, 0, 0, 0, 0},      /* one half each, on the console */
+    {0xf11e4c4222a0ebe5ull, PAD_FLAT, 0, 0, 0, 0, 0}, {0xe1e5b3d6ea5cb60bull, PAD_FLAT, 0, 0, 0, 0, 0}, {0xdd6671204d637f1dull, PAD_FLAT, 0, 0, 0, 0, 0},      /* the same as white shapes */
+    {0x683e4b3568b14382ull, PAD_FLAT, 0, 0, 0, 0, 0}, {0xde35f7bdd96aa447ull, PAD_FLAT, 0, 0, 0, 0, 0},
+    {0x8db8cc1815b20f50ull, PAD_FLAT, 0, 0, 0, 0, 0}, {0xc9551006f8b96138ull, PAD_FLAT, 0, 0, 0, 0, 0},
 };
 #define ICON_N (sizeof ICONS / sizeof ICONS[0])
 typedef struct { const Icon *first; uint8_t *mem, *orig, *shown; TexLayout L; int done; } LiveIcon;      /* done: painted for the family in use */
@@ -351,9 +414,70 @@ static void astc_la(const uint8_t *px, uint8_t *out) {
     }
     memcpy(out, &lo, 8); memcpy(out + 8, &hi, 8);
 }
-/* the same for a coloured block: RGBA endpoints of 8 bits, 16 weights of 2 bits */
+/* a grey block where an outline meets a clear edge: luminance and alpha with 16 weights of 2 bits each, so the outline stays dark */
+static void astc_la_edge(const uint8_t *px, uint8_t *out) {
+    int lo[2] = {255, 255}, hi[2] = {0, 0};
+    for (int i = 0; i < 16; i++) {
+        int v[2] = {px[i * 4], px[i * 4 + 3]};
+        for (int c = v[1] ? 0 : 1; c < 2; c++) { lo[c] = v[c] < lo[c] ? v[c] : lo[c]; hi[c] = v[c] > hi[c] ? v[c] : hi[c]; }      /* a clear texel has no shade */
+    }
+    if (hi[0] < lo[0]) lo[0] = hi[0] = 0;
+    uint64_t head = 0x442 | 4ull << 13 | (uint64_t)lo[0] << 17 | (uint64_t)hi[0] << 25 | (uint64_t)lo[1] << 33 | (uint64_t)hi[1] << 41 | 3ull << 62, weights = 0;
+    for (int i = 0; i < 16; i++) for (int c = 0; c < 2; c++) {
+        int d = hi[c] > lo[c] ? hi[c] - lo[c] : 1, q = ((px[i * 4 + c * 3] - lo[c]) * 6 / d + 1) / 2;
+        q = q < 0 ? 0 : q > 3 ? 3 : q;
+        for (int k = 0; k < 2; k++) if (q >> k & 1) weights |= 1ull << (63 - (i * 4 + c * 2 + k));
+    }
+    memcpy(out, &head, 8); memcpy(out + 8, &weights, 8);
+}
+/* five weights of three steps as the byte ASTC packs them in: the inverse of its trit decoding */
+static uint8_t trits(const uint8_t t[5]) {
+    for (int T = 0; T < 256; T++) {
+        int c, t0, t1, t2, t3, t4;
+        if ((T >> 2 & 7) == 7) { c = (T >> 5 & 7) << 2 | (T & 3); t4 = t3 = 2; }
+        else { c = T & 31; if ((T >> 5 & 3) == 3) { t4 = 2; t3 = T >> 7; } else { t4 = T >> 7; t3 = T >> 5 & 3; } }
+        if ((c & 3) == 3) { t2 = 2; t1 = c >> 4; t0 = (c >> 3 & 1) << 1 | ((c >> 2 & 1) & ~(c >> 3 & 1)); }
+        else if ((c >> 2 & 3) == 3) { t2 = 2; t1 = 2; t0 = c & 3; }
+        else { t2 = c >> 4; t1 = c >> 2 & 3; t0 = (c >> 1 & 1) << 1 | ((c & 1) & ~(c >> 1 & 1)); }
+        if (t0 == t[0] && t1 == t[1] && t2 == t[2] && t3 == t[3] && t4 == t[4]) return (uint8_t)T;
+    }
+    return 0;
+}
+/* a coloured one: a colour, a darker shade of it for the outline, and the alpha, with 16 weights of 3 steps each */
+static void astc_rgba_edge(const uint8_t *px, uint8_t *out) {
+    int top = 0, best = -1, low = 255 * 3, a0 = 255, a1 = 0;
+    for (int i = 0; i < 16; i++) {
+        const uint8_t *p = px + i * 4;
+        int v = p[0] + p[1] + p[2];
+        a0 = p[3] < a0 ? p[3] : a0; a1 = p[3] > a1 ? p[3] : a1;
+        if (!p[3]) continue;
+        if (v > best) { best = v; top = i; }
+        low = v < low ? v : low;
+    }
+    int scale = best > 0 ? low * 256 / best : 0;
+    scale = scale > 255 ? 255 : scale;
+    low = best * scale / 256;
+    const uint8_t *c = px + top * 4;
+    uint64_t head = 0x451 | 10ull << 13 | (uint64_t)c[0] << 17 | (uint64_t)c[1] << 25 | (uint64_t)c[2] << 33 | (uint64_t)scale << 41 | (uint64_t)a0 << 49 | (uint64_t)a1 << 57;
+    uint8_t w[35] = {0};
+    for (int i = 0; i < 16; i++) {
+        const uint8_t *p = px + i * 4;
+        int d = best > low ? best - low : 1, e = a1 > a0 ? a1 - a0 : 1, q = ((p[0] + p[1] + p[2] - low) * 4 / d + 1) / 2;
+        w[i * 2] = (uint8_t)(q < 0 ? 0 : q > 2 ? 2 : q);
+        w[i * 2 + 1] = (uint8_t)(((p[3] - a0) * 4 / e + 1) / 2);
+    }
+    memset(out, 0, 16);
+    memcpy(out, &head, 8);
+    out[8] = (uint8_t)(a1 >> 7);
+    #define BIT(at) out[(at) >> 3] |= (uint8_t)(1 << ((at) & 7))
+    BIT(74); BIT(75);                                        /* the second weight is the alpha's; 52 bits of weights follow */
+    for (int g = 0; g < 7; g++) for (int T = trits(w + (ptrdiff_t)g * 5), k = 0; k < (g < 6 ? 8 : 4); k++) if (T >> k & 1) BIT(127 - (g * 8 + k));
+    #undef BIT
+}
+/* the same for a coloured block: RGBA endpoints of 8 bits and 16 weights of 2 bits, or RGB ones and 3 bits where nothing is see-through */
 static void astc_rgba(const uint8_t *px, uint8_t *out) {
-    int a = 0, b = 0, best = 0, d[4];
+    int a = 0, b = 0, best = 0, d[4], ch = 3;
+    for (int i = 0; i < 16; i++) if (px[i * 4 + 3] != 255) ch = 4;
     for (int i = 0; i < 16; i++) for (int j = i + 1; j < 16; j++) {
         int n = 0;
         for (int c = 0; c < 4; c++) n += (px[i * 4 + c] - px[j * 4 + c]) * (px[i * 4 + c] - px[j * 4 + c]);
@@ -362,18 +486,43 @@ static void astc_rgba(const uint8_t *px, uint8_t *out) {
     if (px[a * 4] + px[a * 4 + 1] + px[a * 4 + 2] > px[b * 4] + px[b * 4 + 1] + px[b * 4 + 2]) { int t = a; a = b; b = t; }      /* the larger sum second, or the decoder swaps them */
     memset(out, 0, 16);
     #define BITS(at, n, v) for (int k_ = 0; k_ < (n); k_++) if ((v) >> k_ & 1) out[((at) + k_) >> 3] |= (uint8_t)(1 << (((at) + k_) & 7))
-    BITS(0, 11, 0x42); BITS(13, 4, 12);
-    for (int c = 0; c < 4; c++) { BITS(17 + c * 16, 8, px[a * 4 + c]); BITS(25 + c * 16, 8, px[b * 4 + c]); d[c] = px[b * 4 + c] - px[a * 4 + c]; }
+    int wb = ch == 4 ? 2 : 3, top = (1 << wb) - 1;
+    BITS(0, 11, ch == 4 ? 0x42 : 0x53); BITS(13, 4, ch == 4 ? 12 : 8);
+    for (int c = 0; c < ch; c++) { BITS(17 + c * 16, 8, px[a * 4 + c]); BITS(25 + c * 16, 8, px[b * 4 + c]); d[c] = px[b * 4 + c] - px[a * 4 + c]; }
     for (int i = 0; i < 16; i++) {
         int t = 0;
-        for (int c = 0; c < 4; c++) t += (px[i * 4 + c] - px[a * 4 + c]) * d[c];
-        int q = best ? (t * 6 / best + 1) / 2 : 0;
-        q = q < 0 ? 0 : q > 3 ? 3 : q;
-        for (int k = 0; k < 2; k++) if (q >> k & 1) out[(127 - (i * 2 + k)) >> 3] |= (uint8_t)(1 << ((127 - (i * 2 + k)) & 7));      /* weights come from the block's end, backwards */
+        for (int c = 0; c < ch; c++) t += (px[i * 4 + c] - px[a * 4 + c]) * d[c];
+        int q = best ? (t * 2 * top / best + 1) / 2 : 0;
+        q = q < 0 ? 0 : q > top ? top : q;
+        for (int k = 0; k < wb; k++) if (q >> k & 1) out[(127 - (i * wb + k)) >> 3] |= (uint8_t)(1 << ((127 - (i * wb + k)) & 7));      /* weights come from the block's end, backwards */
     }
     #undef BITS
 }
-/* astc_la against the decoder the renderers use: 0 = it cannot be trusted here, and the pictures stay the game's */
+/* how far the block is from the texels, as they look: a clear texel's colour does not count */
+static long astc_error(const uint8_t *px, const uint8_t *blk) {
+    uint8_t back[64];
+    long sum = 0;
+    if (tex_decode_block_rgba8(FMT_ASTC4, blk, back, 16)) return LONG_MAX;
+    for (int i = 0; i < 64; i += 4) {
+        for (int c = 0; c < 3; c++) { long d = (px[i + c] * px[i + 3] - back[i + c] * back[i + 3]) / 255; sum += d * d; }
+        sum += 3L * (px[i + 3] - back[i + 3]) * (px[i + 3] - back[i + 3]);
+    }
+    return sum;
+}
+/* the encoding that comes closest */
+static void astc_best(const uint8_t *px, uint8_t *out) {
+    static void (*const TRY[])(const uint8_t *, uint8_t *) = {astc_rgba, astc_rgba_edge, astc_la, astc_la_edge};
+    int n = 4;
+    for (int i = 0; n == 4 && i < 16; i++) if (px[i * 4 + 3] && (abs(px[i * 4] - px[i * 4 + 1]) > 8 || abs(px[i * 4 + 1] - px[i * 4 + 2]) > 8)) n = 2;      /* the last two hold no colour */
+    long least = LONG_MAX;
+    for (int i = 0; i < n; i++) {
+        uint8_t blk[16];
+        TRY[i](px, blk);
+        long e = astc_error(px, blk);
+        if (e < least) { least = e; memcpy(out, blk, 16); }
+    }
+}
+/* the encoders against the decoder the renderers use: 0 = it cannot be trusted here, and the pictures stay the game's */
 static int astc_ok(void) {
     static int ok = -1;
     if (ok < 0) {
@@ -386,6 +535,18 @@ static int astc_ok(void) {
         astc_rgba(px, blk);
         ok = ok && tex_decode_block_rgba8(FMT_ASTC4, blk, back, 16) == 0;
         for (int i = 0; ok && i < 64; i++) ok = abs(px[i] - back[i]) <= 34;      /* 4 weight steps */
+        for (int i = 0; i < 16; i++) px[i * 4 + 3] = 255;
+        astc_rgba(px, blk);
+        ok = ok && tex_decode_block_rgba8(FMT_ASTC4, blk, back, 16) == 0;
+        for (int i = 0; ok && i < 64; i++) ok = abs(px[i] - back[i]) <= 18;      /* 8 */
+        for (int i = 0; i < 16; i++) { px[i * 4] = px[i * 4 + 1] = px[i * 4 + 2] = i % 4 < 2 ? 40 : 160; px[i * 4 + 3] = (uint8_t)(i / 4 * 85); }
+        astc_la_edge(px, blk);
+        ok = ok && tex_decode_block_rgba8(FMT_ASTC4, blk, back, 16) == 0;
+        for (int i = 0; ok && i < 64; i++) ok = abs(px[i] - back[i]) <= 4;
+        for (int i = 0; i < 16; i++) { int in = i % 4 < 2; px[i * 4] = in ? 200 : 25; px[i * 4 + 1] = in ? 64 : 8; px[i * 4 + 2] = in ? 48 : 6; px[i * 4 + 3] = (uint8_t)(i / 4 % 3 * 127); }
+        astc_rgba_edge(px, blk);
+        ok = ok && tex_decode_block_rgba8(FMT_ASTC4, blk, back, 16) == 0;
+        for (int i = 0; ok && i < 64; i++) ok = abs(px[i] - back[i]) <= 4;
         if (!ok) printf("button prompts: the ASTC self-check failed, the game's button pictures stay\n");
     }
     return ok;
@@ -394,7 +555,6 @@ static int astc_ok(void) {
 static int symbol(uint8_t *s, int g, int family, int by_letter, const uint8_t *rb) {
     static const char *const sw_txt[16] = {"A", "B", "X", "Y", "L3", "R3", "L", "R", "ZL", "ZR", "+", "-", "LFT", "UP", "RGT", "DWN"};
     static const char *const ps_txt[16] = {0, 0, 0, 0, "L3", "R3", "L1", "R1", "L2", "R2", 0, 0, "LFT", "UP", "RGT", "DWN"};
-    static const char *const xb_txt[16] = {"B", "A", "Y", "X", "LS", "RS", "LB", "RB", "LT", "RT", 0, 0, "LFT", "UP", "RGT", "DWN"};
     typedef void Face(uint8_t *);
     int b = -1;
     for (int k = 0; k < 16; k++) if (g_pro_glyph[k] == g) { b = k; break; }
@@ -414,15 +574,11 @@ static int symbol(uint8_t *s, int g, int family, int by_letter, const uint8_t *r
     } else if (p == RB_PLUS) {
         bars_across(s);
     } else if (p == RB_MINUS) {
-        (family == 2 ? bars_up : view)(s);
-    } else if (family == 2 && p < 4) {
+        bars_up(s);
+    } else if (p < 4) {
         ((Face *[]){by_letter ? ps_cross : ps_circle, by_letter ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square})[p](s);
-    } else if (family == 3 && p < 4) {
-        const char *lbl = by_letter ? sw_txt[p] : xb_txt[p];
-        if (p == b && by_letter) return 0;
-        text(s, lbl);
     } else {
-        text(s, family == 2 ? ps_txt[p] : xb_txt[p]);
+        text(s, ps_txt[p]);
     }
     return 1;
 }
@@ -469,6 +625,70 @@ static void stamp(uint8_t *rgba, const uint8_t *was, int w, int h, const Icon *i
     }
     #undef LUM
 }
+/* where a cap cannot be told from what touches it, or fills its picture: its box, by the letter's x */
+typedef struct { uint64_t hash; uint16_t letter_x, x, y, w, h; } Cap;
+static const Cap CAPS[] = {
+    {0xc757c1e66b8f892bull, 17, 2, 8, 56, 49}, {0xc757c1e66b8f892bull, 80, 70, 8, 56, 49},      /* ZL + ZR: the plus touches both */
+    {0xf4e2f4a62bfac064ull, 173, 113, 100, 290, 290},                                            /* the face of the round button model */
+    {0xf54b1bbe63dcdf85ull, 0, 0, 0, 72, 72},      /* 16 steps of filling up: over the letter alone, the fill around it stays */
+};
+/* the box of the cap under a letter: the shape around it that is not see-through; the whole picture's when there is no
+ * letter. 0 = none, 2 = what is around the letter stays */
+static int cap_box(const uint8_t *was, int w, int h, const Icon *ic, int *b) {
+    for (const Cap *c = CAPS; c < CAPS + sizeof CAPS / sizeof CAPS[0]; c++) if (c->hash == ic->hash && (c->letter_x == ic->x || !c->letter_x)) {
+        b[0] = c->letter_x ? c->x : ic->x + ic->w / 2 - c->w / 2; b[1] = c->letter_x ? c->y : ic->y + ic->h / 2 - c->h / 2;
+        b[2] = b[0] + c->w; b[3] = b[1] + c->h;
+        return c->letter_x ? 1 : 2;
+    }
+    b[0] = w; b[1] = h; b[2] = b[3] = 0;
+    size_t n = (size_t)w * h, top = 0;
+    int *stack = malloc(n * sizeof *stack);
+    uint8_t *seen = calloc(n, 1);
+    if (stack && seen) {
+        int x0 = ic->w ? ic->x : 0, y0 = ic->w ? ic->y : 0, x1 = ic->w ? ic->x + ic->w : w, y1 = ic->w ? ic->y + ic->h : h;
+        #define PUSH(x, y) do { size_t at = (size_t)(y) * w + (x); if (!seen[at] && was[at * 4 + 3] > 127) { seen[at] = 1; stack[top++] = (int)at; } } while (0)
+        for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) PUSH(x, y);
+        while (top) {
+            int at = stack[--top], x = at % w, y = at / w;
+            b[0] = x < b[0] ? x : b[0]; b[1] = y < b[1] ? y : b[1]; b[2] = x + 1 > b[2] ? x + 1 : b[2]; b[3] = y + 1 > b[3] ? y + 1 : b[3];
+            if (x) PUSH(x - 1, y);
+            if (y) PUSH(x, y - 1);
+            if (x + 1 < w) PUSH(x + 1, y);
+            if (y + 1 < h) PUSH(x, y + 1);
+        }
+        #undef PUSH
+    }
+    free(stack); free(seen);
+    return b[2] > b[0];
+}
+/* the coloured picture `art` in place of a cap and its letter */
+static void replace_cap(uint8_t *rgba, const uint8_t *was, int w, int h, const Icon *ic, int art, int *box) {
+    int c[4], pad = ic->g == PAD || ic->g == PAD_FLAT, found = cap_box(was, w, h, ic, c);
+    float iw, ih;
+    if (!found) return;
+    xbox_art_ink(art, &iw, &ih);
+    float cw = (float)(c[2] - c[0]), ch = (float)(c[3] - c[1]), side, cx = (float)(c[0] + c[2]) / 2, cy;
+    if (pad) {                                               /* a controller for half of one: as wide, and up to half as high again */
+        side = cw / iw;
+        side = side < 1.5f * ch / ih ? side : 1.5f * ch / ih;
+        side = side < (h - 2) / ih ? side : (h - 2) / ih;
+        cy = (float)(c[1] + c[3]) / 2;
+        cy = cy < side * ih / 2 + 1 ? side * ih / 2 + 1 : cy > h - 1 - side * ih / 2 ? h - 1 - side * ih / 2 : cy;
+    } else {                                                 /* by the cap's width alone: a cap pressed down is lower, not smaller */
+        side = cw / (ih > iw ? ih * 1.18f : iw);
+        cy = c[1] + (ch < cw * .92f ? ch : cw * .92f) / 2;
+    }
+    int keep = found == 2 || was[3] == 255;                  /* a model's texture has no see-through border to clear to */
+    for (int y = c[1] > 4 ? c[1] - 4 : 0; !keep && y < c[3] + 4 && y < h; y++) {
+        int x0 = c[0] > 4 ? c[0] - 4 : 0, x1 = c[2] + 4 < w ? c[2] + 4 : w;
+        for (int x = x0; x < x1; x++) { uint8_t *p = rgba + ((size_t)y * w + x) * 4; p[0] = p[1] = p[2] = ic->g == PAD_FLAT ? 255 : 16; p[3] = 0; }
+    }
+    xbox_art_draw(rgba, w, h, art, cx, cy, side);
+    int x0 = (int)(cx - side * iw / 2) - 2, x1 = (int)(cx + side * iw / 2) + 3, y0 = (int)(cy - side * ih / 2) - 2, y1 = (int)(cy + side * ih / 2) + 3;
+    x0 = x0 < c[0] - 4 ? x0 : c[0] - 4; x1 = x1 > c[2] + 4 ? x1 : c[2] + 4; y0 = y0 < c[1] - 4 ? y0 : c[1] - 4; y1 = y1 > c[3] + 4 ? y1 : c[3] + 4;
+    x0 = x0 < 0 ? 0 : x0; y0 = y0 < 0 ? 0 : y0; x1 = x1 > w ? w : x1; y1 = y1 > h ? h : y1;
+    box[0] = x0 < box[0] ? x0 : box[0]; box[1] = y0 < box[1] ? y0 : box[1]; box[2] = x1 > box[2] ? x1 : box[2]; box[3] = y1 > box[3] ? y1 : box[3];
+}
 /* every live picture from the game's own blocks, like paint(); all = 0: only the ones that came since the last paint */
 static void paint_icons(int family, int by_letter, const uint8_t *rb, int all) {
     uint8_t *s = (family > 1 || rb) && astc_ok() ? malloc(S * S) : NULL;
@@ -485,8 +705,11 @@ static void paint_icons(int family, int by_letter, const uint8_t *rb, int all) {
             tex_deswizzle_level(L, 0, l->orig, lin);
             tex_decode_rgba8(L->format, lin, w, h, was);
             memcpy(rgba, was, n);
-            for (const Icon *ic = l->first; ic < ICONS + ICON_N && ic->hash == l->first->hash; ic++) if (symbol(s, ic->g, family, by_letter, rb))
-                stamp(rgba, was, w, h, ic, s, box);
+            for (const Icon *ic = l->first; ic < ICONS + ICON_N && ic->hash == l->first->hash; ic++) {
+                int art = family == 3 ? xbox_art_of(ic->g, by_letter, rb) : -1;
+                if (art >= 0) replace_cap(rgba, was, w, h, ic, art, box);
+                else if (family != 3 && ic->w && symbol(s, ic->g, family, by_letter, rb)) stamp(rgba, was, w, h, ic, s, box);
+            }
             int x0 = box[0], y0 = box[1], x1 = box[2], y1 = box[3], bw = tex_format(L->format)->bw, bh = tex_format(L->format)->bh;
             for (int lv = 0; x1 > x0 && lv < L->levels; lv++) {      /* the blocks under the letters, at every level; rgba halves in place */
                 int lw = L->lvl_w[lv], lh = L->lvl_h[lv], wb = L->lvl_wb[lv], hb = L->lvl_hb[lv];
@@ -505,9 +728,7 @@ static void paint_icons(int family, int by_letter, const uint8_t *rb, int all) {
                         if (ty >= lh) ty = lh - 1;
                         memcpy(px + (y * 4 + x) * 4, rgba + ((size_t)ty * lw + tx) * 4, 4);
                     }
-                    int grey = 1;
-                    for (int i = 0; grey && i < 16; i++) grey = abs(px[i * 4] - px[i * 4 + 1]) < 9 && abs(px[i * 4 + 1] - px[i * 4 + 2]) < 9;
-                    (grey ? astc_la : astc_rgba)(px, lin + ((size_t)by * wb + bx) * 16);
+                    astc_best(px, lin + ((size_t)by * wb + bx) * 16);
                 }
                 tex_swizzle_level(L, lv, lin, l->shown + L->lvl_offset[lv]);
             }
@@ -600,10 +821,30 @@ static void icon_texture(uint8_t *mem, const uint8_t *limit, const TexLayout *L)
         return;
     }
 }
+/* TEST ONLY (HL_PROMPTDUMP=<folder>): every compressed texture up to 1024 texels as <hash>_<w>x<h>_<format>.png, the hash
+ * as ICONS has it, to find the button pictures that are not in the table */
+static void dump_texture(const uint8_t *mem, const uint8_t *limit, const TexLayout *L) {
+    static const char *dir;
+    static int asked;
+    if (!asked) { dir = getenv("HL_PROMPTDUMP"); asked = 1; }
+    const TexFormat *f = dir && mem ? tex_format(L->format) : NULL;
+    if (!f || f->bw < 4 || L->width > 1024 || L->height > 1024 || L->layers != 1 || L->linear || (limit && mem + L->layer_size > limit)) return;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < L->lvl_size[0]; i++) h = (h ^ mem[i]) * 0x100000001b3ull;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%016llx_%dx%d_%02x.png", dir, (unsigned long long)h, L->width, L->height, L->format);
+    size_t n = (size_t)L->lvl_w[0] * L->lvl_h[0] * 4;
+    uint8_t *rgba = GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES ? malloc(n + L->lvl_linear_size[0]) : NULL;
+    if (!rgba) return;
+    tex_deswizzle_level(L, 0, mem, rgba + n);
+    if (tex_decode_rgba8(L->format, rgba + n, L->lvl_w[0], L->lvl_h[0], rgba) == 0) tex_write_png(path, rgba, L->lvl_w[0], L->lvl_h[0]);
+    free(rgba);
+}
 /* nvn_gl.c tex_initialize: is this a font page with prompts, or a picture of a button? */
 void prompts_texture(uint8_t *mem, const uint8_t *limit, const TexLayout *L) {
     int format = L->format, width = L->width, height = L->height;
-    if ((format == FMT_ASTC4 || format == FMT_ASTC85) && mem) { icon_texture(mem, limit, L); return; }
+    dump_texture(mem, limit, L);
+    if ((format == FMT_ASTC4 || format == FMT_ASTC66 || format == FMT_ASTC85) && mem) { icon_texture(mem, limit, L); return; }
     if (format != FMT_BC3 || width != height || (width != 512 && width != 1024) || !mem) return;
     size_t n = (size_t)width * width;
     if (limit && mem + n > limit) return;
