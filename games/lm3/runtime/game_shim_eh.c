@@ -83,7 +83,7 @@ void h_ui_key(Ctx *c) {
 __declspec(dllexport) volatile int game_fsr_w, game_fsr_h, game_fsr_phases;
 
 /* Live scene render scale (runtime/nvn_vk_draw.c rs_scale / rs_apply; 0 = 1.0): read by h_taa_jitter below so the game's
- * Halton(2,3) camera jitter matches the scaled render target even across live F1 resolution_scale changes. */
+ * Halton(2,3) camera jitter matches the scaled render target even across live resolution_scale changes. */
 __declspec(dllexport) volatile float game_rs_sx, game_rs_sy;
 
 /* Main 3D scene camera ring published by h_cam_update and latched per submission in runtime/nvn_gl.c queue_submit
@@ -175,7 +175,7 @@ void h_frame_timer(Ctx *c) {
     static float own;
     static double owed;
     float *t = (float *)(uintptr_t)0x7101c73e78ULL;
-    if (*(const float *)(uintptr_t)0x71013c94dcULL == 100.0f / 3.0f) { own = 0.0f; owed = 0.0; f_710079f320(c); return; }      /* the frame time lm3_imports.c sets above 30, read each frame: the PC menu changes it */
+    if (*(const float *)(uintptr_t)0x71013c94dcULL == 100.0f / 3.0f) { own = 0.0f; owed = 0.0; f_710079f320(c); return; }      /* the frame time lm3_imports.c sets above 30, read each frame: the Settings pages change it */
     if (own > 0.0f) t[5] = own;
     f_710079f320(c);
     own = t[5];

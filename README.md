@@ -35,10 +35,10 @@ menu):
 - **Upscaling & frame generation (experimental):** FSR 3.1 on any GPU (`upscaler`), plus DLSS (NVIDIA RTX, Windows and Linux), FSR 4, Intel XeSS Super Resolution and frame generation (Windows), whose vendor files the launcher downloads once you accept their licence (*Settings → Upscaling*: Get DLSS, Get FSR 4, Get XeSS), or your own DLLs
 - **HDR output:** automatic HDR10 / scRGB output following your desktop HDR setting (`hdr`, default `auto`), with configurable white level and peak brightness
 - **Controllers and prompts:** auto-switching Xbox, PlayStation, Switch, and keyboard/mouse prompts (`button_prompts`), Nintendo or Xbox / PlayStation face buttons (`layout`), adjustable stick dead zone (`deadzone`), X/Y camera axis inversion (`invert_camera_x`, `invert_camera_y`), rumble and gyro support, and remappable pads and keys
-- **In-game settings & performance overlay:** press `F1` (or `Start + Select` on controller 1) to adjust settings in-game or toggle the FPS/frame-time overlay (`frame_time_overlay`)
+- **In-game settings:** *PC Settings* in the pause menu's Settings has pages for display, upscaling, controllers, buttons or keys, and the game; `frame_time_overlay = on` shows the frame rate and frame time
 - **HUD toggle:** hide health, money, and the map in the story for a clean picture (`hud = off`, default `on`); menus, prompts, and dialogue stay
-- **5.1 surround sound:** the game's own 5.1 mix on a 5.1 or 7.1 output (`audio_output = surround`, default `stereo`), in the launcher, `F1` settings menu, or `config/graphics.ini`
-- **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `F1` settings menu, `config/graphics.ini`, or `HL_LANGUAGE`
+- **5.1 surround sound:** the game's own 5.1 mix on a 5.1 or 7.1 output (`audio_output = surround`, default `stereo`), in the launcher or `config/graphics.ini`
+- **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `config/graphics.ini`, or `HL_LANGUAGE`
 - **Mods:** emulator-style code patches (`.pchtxt`, `.ips`) applied at build time and data mods (`romfs/` folders) loaded at startup
 - **Discord Rich Presence:** shows your current floor, room, and money when Discord is running (`HL_DISCORD=0` disables it; `HL_DISCORD_APP_ID=<id>` uses a custom Discord app)
 
@@ -160,7 +160,7 @@ Useful `hlbuild setup` options:
 | Path | What |
 |---|---|
 | [`tools/hlbuild/`](tools/hlbuild) | Rust build tool: package unpacking, dump verification, NSO-to-ELF, mod patching, ARM64 lifter, compile, link |
-| [`runtime/`](runtime) | Native runtime: OS/SDK services, NVN-to-Vulkan renderer, audio, input, and the in-game PC settings menu |
+| [`runtime/`](runtime) | Native runtime: OS/SDK services, NVN-to-Vulkan renderer, audio, input, and the options of the in-game settings pages |
 | [`games/lm3/`](games/lm3) | Game-specific code: supported version hashes, patches, imports, button prompts, debug menu, Discord presence |
 | [`launcher/`](launcher) | Desktop launcher (C++, SDL3 + RmlUi) |
 | [`config/`](config) | Default `graphics.ini` and `controllers.ini` (every key is documented inline) |

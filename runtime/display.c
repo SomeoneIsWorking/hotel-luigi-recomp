@@ -85,7 +85,7 @@ static int g_pace_want = -1;                           /* 0 clock, 1 display loc
 static int g_hold_on = -1;                             /* present at the tick */
 static volatile LONG g_lock_k;                         /* display lock: refreshes per game frame, 0 = our own clock */
 static int g_pace_hz = 60;                             /* [Recomps#1] the ticks per second: 60, or frame_rate above 60 (gfx_options.c gfx_pace_rate); the guest's vsync event stays at 60 */
-static volatile int g_pace_base = 60;                  /* gfx_pace_rate(); g_pace_hz is it, or the cap of frame generation below it; the PC menu's frame_rate changes it */
+static volatile int g_pace_base = 60;                  /* gfx_pace_rate(); g_pace_hz is it, or the cap of frame generation below it; the Settings pages's frame_rate changes it */
 static volatile LONG g_pace_cap;                       /* frame generation (nvn_vk_fg.c display_fg_cap): at most this many ticks a second, 0 = none */
 static volatile LONG64 g_lock_drops, g_lock_relocks;   /* [Recomps#1] finding 122: lock lost after a vblank gap / taken again */
 static volatile LONG64 g_drift_drops, g_drift_relocks; /* [Recomps#1] finding 125 (vsync = auto): lock dropped because the game's speed under it left 60 +-1.1 % / taken again */
@@ -259,9 +259,6 @@ static void pace_options(void) {
            g_pace_hz > 60 ? "; frame_rate above 60: the game is released on these ticks and its interval 0 is one tick, the guest's vsync event stays at 60 Hz"
            : g_pace_hz < 60 ? "; frame_rate below 60: the game is released on these ticks, the guest's vsync event stays at 60 Hz" : "", 10);
 }
-/* [witchtime] vsync changed in the PC menu (pcmenu.c): the pacing is chosen again (nvn_vk makes the swapchain again for the present
- * mode). A display lock is let go when it is no longer wanted; one is taken while the game runs only if none was tried yet. */
-void display_vsync_apply(void) { g_pace_want = -1; pace_options(); if (!g_pace_want) InterlockedExchange(&g_lock_k, 0); }
 /* vsync thread, once the refresh is measured: lock or not */
 static int pace_try_lock(void) {
     double hz = (double)g_freq.QuadPart / g_vb_period, r = (double)g_pace_base;    /* [Recomps#1] r: 60, or frame_rate above 60 (not frame generation's cap: the lock outlives it, which only raises k, see the vsync thread) */
@@ -307,7 +304,7 @@ void display_mouse_want(int on) {
     if (g_hwnd) PostMessageA(g_hwnd, WM_APP + 7, 0, 0);       /* the window thread applies it */
 }
 void display_mouse_take(int *dx, int *dy) { *dx = InterlockedExchange(&g_mdx, 0); *dy = InterlockedExchange(&g_mdy, 0); }
-int display_mouse_wheel_take(void) {                        /* the wheel's notches since the last call (up > 0), for the F1 panel's rows */
+int display_mouse_wheel_take(void) {                        /* the wheel's notches since the last call (up > 0), for the Guide's long pages */
     LONG v = InterlockedExchange(&g_mwheel, 0);
     if (!v) return 0;
     int steps = (int)(v / 120);
@@ -482,7 +479,7 @@ static DWORD WINAPI window_thread(LPVOID arg) {
     return 0;
 }
 
-int display_window_apply(void) { return 0; }      /* [witchtime] Windows: the PC menu's window changes apply at the next start (pcmenu.c says so) */
+int display_window_apply(void) { return 0; }      /* [witchtime] Windows: the Settings pages's window changes apply at the next start (pcmenu.c says so) */
 void display_quit(void) { if (g_hwnd) PostMessageA(g_hwnd, WM_CLOSE, 0, 0); }      /* [witchtime] Quit to desktop */
 #else
 /* Linux: an SDL3 window with Vulkan (X11 or Wayland), its handle where the HWND goes (nvn_gl.c, nvn_vk.c), and the window
@@ -643,7 +640,7 @@ static DWORD WINAPI kbm_script_thread(LPVOID arg) {
     }
     return 0;
 }
-/* [witchtime] window / width / height changed in the PC menu (pcmenu.c): SDL's window calls are made on the window's thread, at
+/* [witchtime] window / width / height changed in the Settings pages (pcmenu.c): SDL's window calls are made on the window's thread, at
  * the event pushed here (borderless and fullscreen are both SDL's desktop fullscreen, as at the start). 1 = it will be done. */
 static Uint32 g_apply_ev;
 int display_window_apply(void) {
@@ -652,7 +649,7 @@ int display_window_apply(void) {
     memset(&e, 0, sizeof e); e.type = g_apply_ev;
     return SDL_PushEvent(&e);
 }
-/* the PC menu: the pointer in the window's pixels, as the window's motion events left it (synthetic ones too, as the key
+/* the Settings pages: the pointer in the window's pixels, as the window's motion events left it (synthetic ones too, as the key
  * state above); 0 = not known or not over the window */
 static volatile LONG g_ptr_x = -1, g_ptr_y = -1;
 int display_mouse_pixels(int *x, int *y) {
@@ -1036,7 +1033,7 @@ static volatile LONG g_interval = 1;         /* nvnWindowSetPresentInterval: dis
 static volatile LONG g_interval_asked = 1;   /* what the game asked for (its one call, at the start) */
 static void interval_set(void) { LONG n = g_interval_asked; if (n > 1 && gfx_options()->frame_rate > 30) n = 1; InterlockedExchange(&g_interval, n < 0 ? 0 : n > 5 ? 5 : n); }
 void display_set_interval(int n) { InterlockedExchange(&g_interval_asked, n); interval_set(); }
-/* frame_rate changed in the PC menu (pcmenu.c): the game's interval and the pacing rate follow; the vsync thread starts
+/* frame_rate changed in the Settings pages (pcmenu.c): the game's interval and the pacing rate follow; the vsync thread starts
  * its clock again at the new rate and takes the display lock again against it */
 void display_frame_rate_apply(void) { interval_set(); g_pace_base = gfx_pace_rate(); }
 int display_interval(void) { return (int)g_interval; }

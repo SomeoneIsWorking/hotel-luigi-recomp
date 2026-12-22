@@ -78,7 +78,7 @@ struct SettingDef {
 #else
 #define UPSCALER_NOTE "FSR 3.1"
 #endif
-// The rows, names and values of the game's own PC settings panel (runtime/pcmenu.c), in its order, so the two read alike.
+// The rows, names and values of the settings.
 const std::vector<SettingDef>& setting_defs()
 {
 	static const std::vector<SettingDef> d = {

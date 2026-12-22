@@ -36,9 +36,7 @@ void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until
 int  nnpad_player_name(int player, char *out, size_t cap);   /* a short name of the player's pad; 0 = none */
 int  nnpad_player_next(int player, int dir, int apply);       /* the player takes the next pad (dir 1) or the one before; 0 = there is no other */
 int  nnpad_mouse_cfg(float *sens, int *invert);  /* [Recomps#1] mouse_camera on? (+ sensitivity, invert-y) */
-int  nnpad_mouse_cam_set(const char *val);       /* [witchtime] [keyboard] mouse_camera: on / off */
 int  nnpad_mouse_sens_set(const char *val);      /* [witchtime] [keyboard] mouse_sensitivity: e.g. "1.0" */
-int  nnpad_mouse_inv_set(const char *val);       /* [witchtime] [keyboard] mouse_invert_y: on / off */
 int  nnpad_keyboard_player(void);                /* 0..7, -1 = nobody; fixed once resolved (see controllers.ini) */
 #define KB_N 25
 int  nnpad_kb_vk(int idx);                       /* configured virtual key: 0..15 = Pro buttons, 16..19 = left stick left/up/right/down, 20..23 = right stick, 24 = walk; 0 = unbound */

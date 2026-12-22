@@ -718,24 +718,16 @@ static void hid_GetNpadStyleSet(Ctx *c) {   /* (const NpadIdType &) */
     }
     RET(r ? STYLE_FULLKEY : 0);
 }
-/* [witchtime] The PC settings menu (pcmenu.c). pcmenu_gate sees every pad state the game reads (F1 or Start + Select open the menu) and
- * says when the game gets an idle pad: while the menu is open, and after it until the buttons that closed it are let go.
- * nnhid_menu_read is player 1 for the menu while the game is held (it polls nothing then): the test scripts, the keyboard
+/* pcmenu_gate (pcmenu.c) sees every pad state the game reads and says when the game gets an idle pad: while a screen of the port
+ * covers it, and afterwards until the buttons that closed that screen are let go.
+ * nnhid_menu_read is player 1 for such a screen while the game is held (it polls nothing then): the test scripts, the keyboard
  * player's keys and the first controller, without the side effects of a game poll (input sequence, recording, statistics). */
 int pcmenu_gate(uint32_t id, uint64_t buttons);
 static void pad_gate(uint64_t out, uint32_t id) {
-    uint64_t b = rd64(out + 8);
-    NnPadState ps;      /* physical Plus + Minus always opens it, wherever Button bindings moved Pause and Virtual Boo (nnpad_get is before rb_remap_buttons) */
-    if (id == 0 && sdl_on() && devices_live() && nnpad_get(0, &ps) && (ps.buttons & 0xc00) == 0xc00) b |= 0xc00;
-    if (pcmenu_gate(id, b)) memset((void *)(uintptr_t)(out + 8), 0, 0x18);
-}
-uint32_t nnhid_menu_pad(void) {                                /* the pad's buttons alone, as they are: what a rebinding takes */
-    NnPadState ps;
-    return sdl_on() && devices_live() && nnpad_get(0, &ps) ? (uint32_t)ps.buttons & 0xffff : 0;
+    if (pcmenu_gate(id, rd64(out + 8))) memset((void *)(uintptr_t)(out + 8), 0, 0x18);
 }
 void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly) {
-    static const struct { int vk, bit; } map[] = {{'Z', BTN_A}, {'X', BTN_B}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN},
-                                                  {0, BTN_PLUS}, {0, BTN_MINUS}};      /* (Start + Select close it: the keyboard's bindings for them) */
+    static const struct { int vk, bit; } map[] = {{'Z', BTN_A}, {'X', BTN_B}, {'J', BTN_LEFT}, {'I', BTN_UP}, {'L', BTN_RIGHT}, {'K', BTN_DOWN}};
     uint64_t b = 0;
     int x = (key_for(0, VK_RIGHT, 18) - key_for(0, VK_LEFT, 16)) * STICK_MAX, y = (key_for(0, VK_UP, 17) - key_for(0, VK_DOWN, 19)) * STICK_MAX;
     NnPadState ps;
@@ -750,7 +742,7 @@ void nnhid_menu_read(uint64_t *buttons, int *lx, int *ly) {
     *buttons = b; *lx = x; *ly = y;
 }
 int nnhid_menu_key(int vk) { return key(vk); }
-int nnhid_menu_any_vk(void) {                                  /* the first key or mouse button down that can be bound (not F1 or Esc: the panel's; not F6, F7, the numpad, PgUp / PgDn: pcmenu_gate's ray tracing keys) */
+int nnhid_menu_any_vk(void) {                                  /* the first key or mouse button down that can be bound (not Esc, which gives up; not F6, F7, the numpad, PgUp / PgDn: pcmenu_gate's ray tracing keys) */
     static const int list[] = {
         VK_LBUTTON, VK_RBUTTON, VK_MBUTTON, VK_XBUTTON1, VK_XBUTTON2,
         'A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z',

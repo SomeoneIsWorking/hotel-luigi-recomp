@@ -90,7 +90,7 @@ static const char *const k_default_ini =
 "; shadow_scale = 1 | 2 | 4      (Vulkan)\r\n"
 ";   Shadow map resolution multiplier (1 = native, 2 = 2x high, 4 = 4x ultra). Scales the game's 16-bit depth\r\n"
 ";   shadow maps (128x128 to 2048x2048, clamped to the GPU's maxImageDimension2D). Higher values sharpen shadows\r\n"
-";   at extra GPU and VRAM cost. Applies when the PC settings panel closes.\r\n"
+";   at extra GPU and VRAM cost. Applies when PC Settings closes.\r\n"
 "shadow_scale = 1\r\n"
 "\r\n"
 "; ray_tracing = off | path_tracing | hybrid      (Vulkan; experimental; applies at the next start)\r\n"
@@ -141,12 +141,12 @@ static const char *const k_default_ini =
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
 ";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in\r\n"
-";   the window title ('.. fps - 16.67 ms per frame') and as a 'frame-time:' line in the log. Also a row of the F1 menu.\r\n"
+";   the window title ('.. fps - 16.67 ms per frame') and as a 'frame-time:' line in the log.\r\n"
 "frame_time_overlay = off\r\n"
 "\r\n"
 "; frame_rate = 30 .. 960\r\n"
 ";   30: the game as made. 40 .. 960: the game's frame time and pacing follow this rate while game speed stays real time\r\n"
-";   (down to 15 fps if hardware falls behind). The F1 menu changes it while the game runs.\r\n"
+";   (down to 15 fps if hardware falls behind). PC Settings changes it while the game runs.\r\n"
 "frame_rate = 30\r\n"
 "\r\n"
 "; model_lod = game | highest\r\n"
@@ -163,7 +163,7 @@ static const char *const k_default_ini =
 ";   off: the picture exactly as the game draws it. Applies while the game runs.\r\n"
 "deband = on\r\n"
 "\r\n"
-"; upscaler = off | fsr3 | dlss | fsr4 | xess      (Vulkan; experimental; the PC menu offers only those this GPU runs)\r\n"
+"; upscaler = off | fsr3 | dlss | fsr4 | xess      (Vulkan; experimental; PC Settings offers only those this GPU runs)\r\n"
 ";   fsr3: AMD FSR 3.1.\r\n"
 ";   dlss: NVIDIA DLSS (RTX GPU, Windows or Linux; falls back to FSR 3.1). It needs NVIDIA's DLSS file beside\r\n"
 ";   hotel-luigi-game(.exe), which is not shipped here: the launcher downloads it from NVIDIA's GitHub once you accept\r\n"
@@ -178,7 +178,7 @@ static const char *const k_default_ini =
 ";   GitHub once you accept Intel's licence (Settings > Upscaling > Get XeSS), or put your own copy there (the XeSS SDK's\r\n"
 ";   bin/libxess.dll, 2.0 or newer, or one from a game that has XeSS).\r\n"
 ";   An AppImage keeps these files in its data folder (the one with build/ in it), not beside the AppImage.\r\n"
-";   Applies when the PC settings panel closes.\r\n"
+";   Applies when PC Settings closes.\r\n"
 "upscaler = off\r\n"
 "\r\n"
 "; upscaler_preset = native | quality | balanced | performance | ultra_performance      (with upscaler on)\r\n"
@@ -186,7 +186,7 @@ static const char *const k_default_ini =
 ";   objects are smoothed over frames.\r\n"
 ";   quality .. ultra_performance: the scene is drawn smaller (1/1.5, 1/1.7, 1/2, 1/3 of the internal resolution across)\r\n"
 ";   and the upscaler brings it to the internal resolution: faster, a little softer.\r\n"
-";   Applies when the PC settings panel closes.\r\n"
+";   Applies when PC Settings closes.\r\n"
 "upscaler_preset = native\r\n"
 "\r\n"
 "; sharpness = 0 .. 100      (Vulkan; with upscaler on; at once)\r\n"
@@ -481,9 +481,9 @@ static int gfx_pace_rate_of(int frame_rate) {
     if (pr && atoi(pr) >= 15 && atoi(pr) <= 960) return atoi(pr);
     return frame_rate > 30 && frame_rate != 60 && !(e && !atoi(e)) ? frame_rate : 60;
 }
-int gfx_pace_rate(void) { return gfx_pace_rate_of(gfx_options()->frame_rate); }      /* frame_rate as it is now: the PC menu changes it */
+int gfx_pace_rate(void) { return gfx_pace_rate_of(gfx_options()->frame_rate); }      /* frame_rate as it is now: the Settings pages change it */
 
-/* [witchtime] The PC settings menu (pcmenu.c) changes graphics.ini while the game runs. gfx_ini_get reads one key as the reader
+/* [witchtime] The Settings pages (pcmenu.c) change graphics.ini while the game runs. gfx_ini_get reads one key as the reader
  * above sees it (the last line with the key wins); gfx_option_set rewrites the value of every line with that key and keeps
  * everything else of the file byte for byte (comments, unknown keys, line endings), appends the key when it is missing,
  * writes through a temporary file, then reads the file again into a copy and takes over the keys that apply live. */

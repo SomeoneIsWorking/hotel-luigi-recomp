@@ -1,5 +1,5 @@
 /* What the port's pages of the game's Settings hold (port_pages.h; shown by settings_pages.c in the game library).
- * Every row is an option of the PC menu (pcmenu_rows.h), but the hints of E. Gadd, which are the game's. */
+ * Every row is an option of pcmenu_rows.h, but the hints of E. Gadd, which are the game's. */
 #include <stdio.h>
 #include <string.h>
 #include "plat.h"

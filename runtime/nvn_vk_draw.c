@@ -2341,9 +2341,6 @@ static struct { SamplerParams p; VkSampler s; } g_smp[2048];
 static int16_t g_smp_ht[4096];                     /* 0 = empty, i + 1 = g_smp[i] */
 static int g_nsmp;
 static uint32_t g_smp_gen = 1;
-static void sampler_table_reset(void) { g_nsmp = 0; memset(g_smp_ht, 0, sizeof g_smp_ht); g_smp_gen++; }
-static VkSampler g_smp_old[4096];                 /* [witchtime] samplers of an earlier anisotropic filtering (the PC menu flushed the table), kept to shutdown */
-static int g_nsmp_old;
 static VkSampler g_smp_default;
 static uint64_t sampler_hash(const SamplerParams *p) {
     uint64_t w[6], h = 0xcbf29ce484222325ULL;
@@ -7959,10 +7956,11 @@ static void hdr_pass(uint32_t index, VkImage pic) {
     image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 static void vk_present2(void *arg, int progress);
-static PresentJob g_pcm_last; static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void); static void pcm_upload(int wait);      /* [witchtime] the PC menu (nvn_vk_pcmenu.c) */
+static PresentJob g_pcm_last; static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void); static void pcm_upload(int wait);      /* nvn_vk_pcmenu.c */
 void pcmenu_prep_show(int percent, int seconds_left);      /* pcmenu.c: the first-start screen */
 void pcmenu_prep_hide(void);
-int pcmenu_kind(void); static void pcm_debug_present(void);
+enum { COVER = 1, OVERLAY, FIRST_START };          /* as pcmenu.c */
+int pcmenu_kind(void);                             /* what is shown, 0: nothing */
 /* Session 14: THE KEPT PRESENT. vk_present2 has blitted and submitted the frame; when display.c says the frame is to be shown
  * at the next tick, vkQueuePresentKHR is not called there: what it needs is kept here and the vsync thread posts
  * nvn_vk_present_flush_job at the tick (render thread, between two other jobs). An out-of-date swapchain found here is
@@ -8165,13 +8163,13 @@ static void vk_present2(void *arg, int progress) {
     if (g_tl_t0 && g_tl_first) { LONG64 now = tk(); g_tl_sum[0] += g_tl_first - g_tl_t0; g_tl_sum[1] += g_tl_last - g_tl_t0; g_tl_sum[2] += now - g_tl_t0; g_tl_n++; g_tl_first = 0; }
     if (g_pt_on > 0 && g_in_fight) g_pt_frames++;
     if (j->win) for (int i = 0; i < j->win->count && i < 8; i++) wintex_note(j->win->tex[i]);
-    g_pcm_last = *j;                               /* [witchtime] shown again under the PC menu while it holds the game */
+    g_pcm_last = *j;                               /* [witchtime] shown again under a screen that covers the held game */
     g_ovl.bar_arg = arg;
     g_wd_where = 1;
     m4_barrier(frame, R.frame_draws);
     boot_shaders_hold(1);
     prep_first_hold(frame);                        /* session 14: the first-run preparation screen (returns at once on every later present) */
-    if (pcmenu_kind() == 2) pcm_debug_present();   /* [lm3] a debug list (pcmenu.c pcmenu_debug_list): its pixels when they changed */
+    if (pcmenu_kind() == OVERLAY) pcm_upload(1);     /* it has no job of its own */
     g_wd_where = 0;
     g_ovl.bar_arg = NULL;
     tp[0] = tk();
@@ -8355,7 +8353,7 @@ swap: ;
         } else { VkClearColorValue z; memset(&z, 0, sizeof z); z.float32[3] = 1.0f; vkCmdClearColorImage(R.cmd, tgt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &z, 1, &sr); }
         if (fgp && !(progress && g_ovl.screen)) fl_capture(vt, fl_s4, frame, fl_layout);      /* session 13: 16x9 copy of what is presented, for the flash detector */
         overlay_draw(tgt);
-        pcm_vk_draw(tgt);                             /* [witchtime] the PC menu's panel (nvn_vk_pcmenu.c); nothing while it is closed */
+        pcm_vk_draw(tgt);                             /* [witchtime] what pcmenu.c draws (nvn_vk_pcmenu.c) */
         if (g_present_pic) hdr_pass(index, tgt);      /* [Recomps#1] finding 147: leaves the swapchain image in PRESENT_SRC */
         else image_barrier(V.images[index], VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         InterlockedExchange(&g_hdr_var, hdr_var());   /* [witchtime] the tone map stages of the next frame */
@@ -8925,7 +8923,6 @@ static void vkd_shutdown(void) {
         free(v);
     }
     for (int i = 0; i < g_nsmp; i++) vkDestroySampler(V.device, g_smp[i].s, NULL);
-    for (int i = 0; i < g_nsmp_old; i++) vkDestroySampler(V.device, g_smp_old[i], NULL);
     pcm_vk_free();
     rp_shutdown();
     vkDestroySampler(V.device, g_smp_default, NULL);

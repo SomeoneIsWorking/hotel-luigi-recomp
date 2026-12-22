@@ -180,7 +180,7 @@ static const char *const g_default_ini =
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
 ";   bound in [keyboard] below). All built in, no mod needed.\r\n"
 "button_prompts = auto\r\n"
-"; Gameplay controller button layout (set from F1 > Controls): game (default), or 16 comma-separated Pro button names\r\n"
+"; Gameplay controller button layout (set in the game: PC Settings > Buttons): game (default), or 16 comma-separated Pro button names\r\n"
 ";   in order A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN. Applies to gameplay and prompts only.\r\n"
 "bind_controls = game\r\n"
 "; Which input the game takes: both (pads and the keyboard + mouse, merged), keyboard (pads are ignored), controller (the\r\n"
@@ -1513,12 +1513,6 @@ int nnpad_mouse_cfg(float *sens, int *invert) {      /* [Recomps#1] mouse_camera
 /* [Recomps#1] button_prompts of [general] -> 1 switch, 2 playstation, 3 xbox, 4 keyboard. auto: the keyboard when it was used
  * last, else the SDL gamepad type of player 1's pad (else of the first pad) at the moment of the call, the keyboard without
  * one. prompts.c asks all the time; nnfs.c once, when it sets up the RomFS mods at the first file access. Scripted runs (HL_SEQ) and the XInput backend never read pads, so auto means switch there. */
-/* [witchtime] the PC settings panel (pcmenu.c): [general] button_prompts, as written in the file; a set keeps every other line
- * and counts at once. 0 = not written. */
-const char *nnpad_prompts_setting(void) {
-    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_prompts_name[g_cfg.prompts]; unlock();
-    return s;
-}
 static int cfg_section_key_set(const char *section, const char *key, const char *val) {      /* lock held; only [section]'s line: never clobber a [device ...] override */
     if (!g_cfg.path[0]) cfg_load(1);
     size_t len = 0, done = 0, kn = strlen(key), sn = strlen(section);
@@ -1566,25 +1560,6 @@ static int cfg_section_key_set(const char *section, const char *key, const char 
     return ok;
 }
 static int cfg_key_set(const char *key, const char *val) { return cfg_section_key_set("general", key, val); }
-int nnpad_prompts_set(const char *val) {
-    lock();
-    int ok = cfg_key_set("button_prompts", val);
-    if (ok) g_cfg.prompts = prompts_value(val);
-    unlock();
-    return ok;
-}
-/* [witchtime] layout (face buttons) */
-const char *nnpad_layout_setting(void) {
-    lock(); if (!g_cfg.path[0]) cfg_load(1); int l = g_cfg.def.layout; unlock();
-    return l == 1 ? "labels" : l == 2 ? "auto" : "positional";
-}
-int nnpad_layout_set(const char *val) {
-    lock();
-    int ok = cfg_key_set("layout", val);
-    if (ok) g_cfg.def.layout = !_stricmp(val, "labels") ? 1 : !_stricmp(val, "auto") ? 2 : 0;
-    unlock();
-    return ok;
-}
 /* [lm3] deadzone ([general] stick dead zone), same cfg_key_set path */
 const char *nnpad_deadzone_setting(void) {
     static char buf[16];
@@ -1743,7 +1718,7 @@ int nnpad_kb_vk(int idx) {
     return idx >= 0 && idx < KB_N ? g_cfg.kb_vk[idx] : 0;
 }
 int nnpad_key_vk(const char *name) { return parse_vk1(name); }
-/* [witchtime] issue 338: the F1 panel's Rebind keys page writes [keyboard] of controllers.ini (comments, other sections kept) */
+/* [witchtime] issue 338: the Keys page writes [keyboard] of controllers.ini (comments, other sections kept) */
 int nnpad_kb_default_vk(int idx) { return idx >= 0 && idx < KB_N ? g_kb_default[idx] : 0; }
 static void vk_ini_name(int vk, char *out, size_t cap) {      /* a key as parse_vk1 reads it back */
     vk &= 0xff;
@@ -1799,28 +1774,12 @@ int nnpad_kb_set(int idx, int vk_packed) {
     unlock();
     return ok;
 }
-int nnpad_mouse_cam_set(const char *val) {
-    int on = parse_bool(val);
-    lock();
-    int ok = cfg_section_key_set("keyboard", "mouse_camera", on ? "on" : "off");
-    if (ok) g_cfg.mouse_cam = on;
-    unlock();
-    return ok;
-}
 int nnpad_mouse_sens_set(const char *val) {
     float v = (float)atof(val);
     if (!(v > 0.01f && v <= 20.0f)) return 0;
     lock();
     int ok = cfg_section_key_set("keyboard", "mouse_sensitivity", val);
     if (ok) g_cfg.mouse_sens = v;
-    unlock();
-    return ok;
-}
-int nnpad_mouse_inv_set(const char *val) {
-    int on = parse_bool(val);
-    lock();
-    int ok = cfg_section_key_set("keyboard", "mouse_invert_y", on ? "on" : "off");
-    if (ok) g_cfg.mouse_inv = on;
     unlock();
     return ok;
 }
@@ -2572,11 +2531,11 @@ int nnpad_selftest(const NnHidHooks *h) {
             vj_clear(js[1], SDL_GAMEPAD_BUTTON_COUNT, 6);
             check(cam_ok, "invert_camera_x / invert_camera_y validate values, write [general], and flip right stick X/Y live");
         }
-        {   /* [witchtime] issue 338: the F1 panel's Rebind keys page writes [keyboard], and its reset puts the defaults back */
+        {   /* [witchtime] issue 338: the Keys page writes [keyboard], and its reset puts the defaults back */
             int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);
-            kok = kok && nnpad_mouse_sens_set("1.5") && nnpad_mouse_inv_set("on") && nnpad_mouse_cam_set("off");
-            float s = 0; int inv = 0, cam = nnpad_mouse_cfg(&s, &inv);
-            kok = kok && !cam && fabsf(s - 1.5f) < 0.01f && inv == 1 && !nnpad_kb_is_default();
+            kok = kok && nnpad_mouse_sens_set("1.5");
+            float s = 0; nnpad_mouse_cfg(&s, NULL);
+            kok = kok && fabsf(s - 1.5f) < 0.01f && !nnpad_kb_is_default();
             { size_t n = 0; char *t = read_file(g_cfg.path, &n); kok = kok && t && strstr(t, "A = K, ENTER") && strstr(t, "invert.LY = on"); free(t); }
             kok = kok && nnpad_kb_reset() && nnpad_kb_is_default() && nnpad_kb_vk(0) == g_kb_default[0];
             check(kok, "[keyboard] bindings and mouse settings saved to controllers.ini (the [device] lines kept) and reset to defaults");

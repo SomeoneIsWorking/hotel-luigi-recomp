@@ -1,4 +1,4 @@
-/* The options of the PC menu (pcmenu.c), for a game that shows them on pages of its own. A row is named by its key in
+/* The options of the port (pcmenu.c), for the pages of the game's Settings. A row is named by its key in
  * graphics.ini or controllers.ini; its values are counted from 0. */
 #pragma once
 void pcmenu_rows_open(void);                   /* before the others; the picture's size changes when they close */

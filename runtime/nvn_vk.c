@@ -291,8 +291,7 @@ static int swapchain_create(void) {
     return 1;
 }
 
-/* present mode from graphics.ini vsync (the environment switch wins); [witchtime] also when the PC menu changes vsync (pcmenu.c,
- * the swapchain is made again after it) */
+/* present mode from graphics.ini vsync (the environment switch wins) */
 static const char *const k_mode[4] = {"immediate", "mailbox", "fifo", "fifo_relaxed"};
 static void present_mode_pick(void) {
     /* present mode: the 60 Hz pacing is display.c's, so the swapchain must not wait for the display */
@@ -696,10 +695,9 @@ void nvn_vk_selftest_hook(void) {
     ExitProcess(g_vk_errors || g_vk_skipped ? 1 : 0);
 }
 
-int nvn_vk_hdr_on(void) { return V.hdr != 0; }             /* [witchtime] pcmenu.c: the rows of HDR's brightness */
 unsigned nvn_vk_gpu_vendor(void) { return V.props.vendorID; }   /* pcmenu.c: the upscalers this GPU runs (upscaler_support.h) */
 #include "nvn_vk_draw.c"                                   /* everything that draws (session 2): not a build unit of its own */
-#include "nvn_vk_pcmenu.c"                                 /* [witchtime] the PC settings menu on the screen */
+#include "nvn_vk_pcmenu.c"                                 /* what pcmenu.c draws, on the screen */
 #include "upscaler_support.h"                              /* which upscalers and frame generators this GPU runs */
 #include "nvn_vk_fsr.c"                                    /* [witchtime] issue 118: FSR 3.1 as anti-aliasing */
 #include "nvn_vk_dlss.c"                                   /* [hotelluigi] issue 190: DLSS / DLAA (nvngx_dlss.dll) in FSR 3.1's place */

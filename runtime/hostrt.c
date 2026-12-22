@@ -349,7 +349,7 @@ static void audit_path_hit(const char *list, const char *name, uint64_t from);
  * otherwise an import is counted (and traced) for its first three calls, as before, and then called directly. */
 static int g_import_count_all = 1;
 /* Suspension of the application, as the console's applet manager does it (suyu am/applet.cpp UpdateSuspensionStateLocked ->
- * process->Suspend); [witchtime] only the PC menu (pcmenu.c) holds the game now, not a lost focus. While g_guest_frozen is
+ * process->Suspend); [witchtime] only a screen that covers it (pcmenu.c) holds the game now, not a lost focus. While g_guest_frozen is
  * set every guest thread stops at its next call of, or return from, an SDK function and waits here (the console's kernel stops the threads wherever they are; a thread inside a kernel call finishes it there too). */
 volatile LONG g_guest_frozen;
 void guest_freeze_wait(void) { while (g_guest_frozen) Sleep(5); }

@@ -84,7 +84,7 @@ static void hid_EnqueueVibrationValue(Ctx *c) {
  * with LM3_DEBUG, the debug menu's (debug_menu.c) */
 int lm3_debug_tick(Ctx *c, uint64_t pad); void lm3_debug_boot(void); int lm3_debug_on(void); void lm3_presence_tick(Ctx *c);
 /* graphics.ini hud = off (#118; game_shim_eh.c hud_hidden). The game picks the HUD's state only when a level starts or
- * the pause menu closes, so a change made in a level (the F1 panel) asks it again here, on the game's own thread: its
+ * the pause menu closes, so a change made in a level (PC Settings) asks it again here, on the game's own thread: its
  * "show the HUD" function (main+0xcf8f0) for the HUD last shown, only while GameplayState (main+0x1c69230) is the top
  * state of the GameStateManager (*(main+0x1cea920): count, +8 the stack). Paused: closing the menu asks anyway. */
 __declspec(dllimport) extern volatile int game_hide_hud;
@@ -154,7 +154,7 @@ static const ImportDef lm3_imports[] = {
 
 /* graphics.ini frame_rate = 60 .. 120 and aspect_ratio: the two constants of main's read-only data that the 60 FPS and 21:9
  * mods patch, set from the options instead (boot.c, once the window is made (aspect_ratio = auto) and before the game starts;
- * frame_rate again whenever the PC menu changes it, lm3_frame_rate_apply).
+ * frame_rate again whenever the Settings pages change it, lm3_frame_rate_apply).
  * At 60 and above the game's own frame limiter is also switched off (the longest it may wait, 350 ms, becomes 0): the
  * runtime's clock releases the game every frame (display.c), and with both waiting they took turns (53 fps in the lobby
  * at 60). The frame time itself stays the mod's value: other code reads it (halved, it made the save thumbnail four
@@ -177,7 +177,7 @@ static int const_is(uint64_t off, float was, const char *what) {
     return v == was;
 }
 static void set_const(uint64_t off, float was, float now, const char *what) { if (const_is(off, was, what)) put_const(off, now, what); }
-/* frame_rate's two constants, at the start and whenever the PC menu changes it (the game reads both every frame,
+/* frame_rate's two constants, at the start and whenever the Settings pages change it (the game reads both every frame,
  * f_71007a3e70); 30 puts the game's own values back */
 static int g_rate_consts = -1;                     /* main's constants are the ones expected (checked once, at the start) */
 void lm3_frame_rate_apply(void) {
