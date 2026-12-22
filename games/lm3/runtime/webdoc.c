@@ -67,7 +67,7 @@ typedef struct { float a, b, c, d, e, f; } Mat;               /* x' = a x + c y 
 struct Web {
     WebGlyph *glyph; WebPicture *picture; WebShare *share;
     char **name; int names, name_cap;                        /* tags, ids, classes, attributes as numbers from 1 */
-    Img *imgs; Font font[16]; int fonts; Bits *bits; int nbits;
+    Img *imgs; Font font[16], plain; int fonts; Bits *bits; int nbits;
     Block *page, *lines;                                     /* memory of the page and of its last layout */
     char dir[600], css[600], lang[16];                      /* the page's folder, its style sheets' */
     Rule *rule; int rules, rule_cap;
@@ -246,8 +246,15 @@ static uint8_t *woff_to_sfnt(const uint8_t *d, size_t n) {
     }
     return o;
 }
+static void font_measure(Font *f) {
+    int a, d, g;
+    float k = stbtt_ScaleForMappingEmToPixels(&f->f, 1);
+    stbtt_GetFontVMetrics(&f->f, &a, &d, &g);
+    f->asc = a * k; f->desc = -d * k; f->gap = g * k;
+}
+void web_font(Web *w, const unsigned char *sfnt) { if ((w->plain.ok = stbtt_InitFont(&w->plain.f, sfnt, 0)) != 0) font_measure(&w->plain); }
 static Font *font_ready(Web *w, int i) {
-    if (i < 1 || i > w->fonts) return NULL;
+    if (i < 1 || i > w->fonts) return w->plain.ok ? &w->plain : NULL;
     Font *f = &w->font[i - 1];
     if (!f->data) {
         size_t n = 0;
@@ -255,14 +262,10 @@ static Font *font_ready(Web *w, int i) {
         f->data = raw ? woff_to_sfnt(raw, n) : NULL;
         free(raw);
         f->ok = f->data && stbtt_InitFont(&f->f, f->data, 0);
-        if (f->ok) {
-            int a, d, g;
-            float k = stbtt_ScaleForMappingEmToPixels(&f->f, 1);
-            stbtt_GetFontVMetrics(&f->f, &a, &d, &g);
-            f->asc = a * k; f->desc = -d * k; f->gap = g * k;
-        } else { printf("guide: the font %s cannot be read\n", f->path); if (!f->data) f->data = calloc(1, 1); }
+        if (f->ok) font_measure(f);
+        else { printf("guide: the font %s cannot be read\n", f->path); if (!f->data) f->data = calloc(1, 1); }
     }
-    return f->ok ? f : NULL;
+    return f->ok ? f : w->plain.ok ? &w->plain : NULL;
 }
 static int utf8(const char **s) {
     const unsigned char *p = (const unsigned char *)*s;
@@ -547,14 +550,9 @@ static void font_face(Web *w, const char *decl) {
     f->path = strdup(path);
 }
 static float frac(const char *s) { return !strncmp(s, "from", 4) ? 0 : !strncmp(s, "to", 2) ? 1 : (float)atof(s) / 100; }
-static void sheet(Web *w, const char *file) {
-    size_t n;
-    char *t = (char *)read_file(file, &n);
-    if (!t) { printf("guide: the style sheet %s cannot be read\n", file); return; }
-    for (char *c; (c = strstr(t, "/*"));) { char *e = strstr(c + 2, "*/"); size_t l = e ? (size_t)(e + 2 - c) : strlen(c); memset(c, ' ', l); }
-    char *keep = copy(&w->page, t, n), *s = keep;
-    free(t);
-    snprintf(w->css, sizeof w->css, "%.*s", (int)(strrchr(file, '/') - file), file);
+static void rules(Web *w, const char *text) {
+    char *keep = copy(&w->page, text, strlen(text)), *s = keep;
+    for (char *c; (c = strstr(keep, "/*"));) { char *e = strstr(c + 2, "*/"); size_t l = e ? (size_t)(e + 2 - c) : strlen(c); memset(c, ' ', l); }
     while (*(s = (char *)skip_space(s))) {
         size_t l = strcspn(s, "{;");
         if (s[l] != '{') { s += l + (s[l] == ';'); continue; }
@@ -582,6 +580,14 @@ static void sheet(Web *w, const char *file) {
         else for (char *p = s; p < s + l;) { size_t k = strcspn(p, ",{"); selector(w, p, k, body); p += k + 1; }
         s = e + 1;
     }
+}
+static void sheet(Web *w, const char *file) {
+    size_t n;
+    char *t = (char *)read_file(file, &n);
+    if (!t) { printf("guide: the style sheet %s cannot be read\n", file); return; }
+    snprintf(w->css, sizeof w->css, "%.*s", (int)(strrchr(file, '/') - file), file);
+    rules(w, t);
+    free(t);
 }
 static int is(const WebNode *n, int cls) { for (int i = 0; i < n->ncls; i++) if (n->cls[i] == cls) return 1; return 0; }
 static int same_word(const char *a, const char *b, size_t n) { for (size_t i = 0; i < n; i++) if ((a[i] | 32) != (b[i] | 32)) return 0; return 1; }
@@ -803,7 +809,9 @@ static void cascade(Web *w) {
         char v[80];
         float up = s.fs;
         for (int i = 0; i < hits; i++) if (value_of(hit[i]->decl, "font-size", v, sizeof v)) s.fs = len_of(v, NULL, up).px;
+        const char *own = web_attr(w, n, "style");
         for (int i = 0; i < hits; i++) apply(w, &s, hit[i]->decl);
+        if (own) apply(w, &s, own);
         if (n->up && n->up->s.display == D_FLEX && n->tag && s.display == D_INLINE) s.display = D_BLOCK;
         n->s = s;
         n->x = n->y = n->w = n->h = 0;
@@ -1499,11 +1507,17 @@ void web_free(Web *w) {
 }
 int web_open(Web *w, const char *file, double now) {
     size_t n;
-    char *t = (char *)read_file(file, &n), css[1200];
-    const char *cut = strrchr(file, '/');
+    char *t = (char *)read_file(file, &n), dir[1000];
+    snprintf(dir, sizeof dir, "%.*s", (int)(strrchr(file, '/') - file), file);
+    int ok = t && web_text(w, t, dir, now);
+    free(t);
+    return ok;
+}
+int web_text(Web *w, const char *t, const char *dir, double now) {
+    char css[1200];
     page_drop(w);
-    if (!t || !cut || !strstr(t, "<body")) { free(t); return 0; }
-    snprintf(w->dir, sizeof w->dir, "%.*s", (int)(cut - file), file);
+    if (!strstr(t, "<body")) return 0;
+    snprintf(w->dir, sizeof w->dir, "%s", dir);
     w->now = now;
     for (const char *p = t; (p = strstr(p, "rel=\"stylesheet\"")); p++) {
         const char *h = strstr(p, "href=\"");
@@ -1514,11 +1528,11 @@ int web_open(Web *w, const char *file, double now) {
         sheet(w, css);
     }
     html(w, t);
-    free(t);
     for (WebNode *q = w->root; q; q = q->flow) q->shown_at = now;
     w->stale = 1;
     return 1;
 }
+void web_style(Web *w, const char *css) { rules(w, css); w->stale = 1; }
 void web_glyphs_changed(Web *w) {
     bits_drop(w, 1);
     for (Img **q = &w->imgs; *q;) { Img *m = *q; if (!m->strip) { q = &m->next; continue; } *q = m->next; img_free(m); }
@@ -1540,7 +1554,8 @@ void web_set_attr(Web *w, WebNode *n, const char *name, const char *value) {
     if (a && !strcmp(a->value, value)) return;
     if (!a) { if (n->nattr == 10) return; a = &n->attr[n->nattr++]; a->name = NAME(w, name); }
     a->value = copy(&w->page, value, strlen(value));
-    if (!strcmp(name, "src")) { n->shown_at = w->now; w->stale = 1; }
+    if (!strcmp(name, "src")) n->shown_at = w->now;
+    if (!strcmp(name, "src") || !strcmp(name, "style")) w->stale = 1;
 }
 int web_has(Web *w, const WebNode *n, const char *cls) { return n && is(n, NAME(w, cls)); }
 void web_class(Web *w, WebNode *n, const char *cls, int on) {

@@ -19,8 +19,7 @@
  * and its live field in gfx_option_set). Anisotropic filtering and the mip bias are fixed (16, -1; gfx_options.c) and have no rows since 2026-11-10.
  * The panel: drawn on the CPU (BGRA) when something changes, text with stb_truetype (third_party/, public domain / MIT) in
  * subsets of Russo One and M PLUS Rounded 1c (SIL OFL 1.1, third_party/OFL-*.txt), embedded with #embed; opaque, the
- * whole window: the launcher's look (launcher/ui/launcher.rcss). The same drawing makes the first-start screen
- * (draw_prep) for nvn_vk_draw.c.
+ * whole window: the launcher's look (launcher/ui/launcher.rcss).
  * Some rows are not graphics.ini's: button_prompts, layout, deadzone, invert_camera_x and invert_camera_y, of controllers.ini;
  * the Rebind keys page (Controls) writes its [keyboard]: two keys an action, the mouse camera, a reset. The wheel moves through the rows.
  * Test aids: HL_PCMENU_SHOT=<folder> (nvn_vk_pcmenu.c), HL_PCMENU_OPEN=<seconds> opens it that long after the first pad
@@ -371,6 +370,7 @@ typedef struct { uint8_t b, g, r; } Rgb;
 static const Rgb C_GLASS = {0x22, 0x9a, 0x1c}, C_GLASS_LO = {0x0c, 0x4a, 0x06}, C_GRID = {0x50, 0xe6, 0x46}, C_BEZEL0 = {0x2a, 0x12, 0x70}, C_BEZEL1 = {0x12, 0x06, 0x3a},
                  C_ROW = {0x2e, 0xa0, 0x26}, C_EDGE = {0x48, 0xe0, 0x3f}, C_INK = {0x0a, 0x30, 0x04}, C_ON0 = {0x46, 0xe0, 0x3e}, C_ON1 = {0x28, 0xb8, 0x1f}, C_EDGE_ON = {0xe0, 0xff, 0xdf},
                  C_TAB = {0x38, 0xcc, 0x2f}, C_PALE = {0xb8, 0xff, 0xb4}, C_YELLOW = {0x5c, 0xe5, 0xff}, C_WHITE = {255, 255, 255}, C_BLACK = {0, 0, 0}, C_DARK = {0x26, 0x26, 0x26};
+const unsigned char *pcmenu_font(void) { return k_font_ui; }
 static int fonts_init(void) {
     return stbtt_InitFont(&g_f_head, k_font_head, stbtt_GetFontOffsetForIndex(k_font_head, 0)) &&
            stbtt_InitFont(&g_f_ui, k_font_ui, stbtt_GetFontOffsetForIndex(k_font_ui, 0));
@@ -774,43 +774,16 @@ static void draw_panel_words(int W, int H, float s) {
 }
 
 
-/* The first-start screen (nvn_vk_draw.c prep_first_hold): the game is held at its first frame while every shader is
- * prepared; the render thread sets the numbers here about ten times a second and copies the panel over the frame. The
- * monitor and the words are drawn once a size (g_bg) and the numbers over a copy of it. */
-static struct { int on, pct, eta, reading; long long done, total; char info[96]; } g_prep;
-static uint8_t *g_bg; static int g_bg_w, g_bg_h;
+/* The first-start screen (nvn_vk_draw.c prep_first_hold): the game is held at its first frame while every shader is prepared; the
+ * render thread sets the numbers here about ten times a second. games/lm3/runtime/port_screens.c paints it. */
+void shaders_screen_paint(uint8_t *bgra, int w, int h, int percent, int seconds);
+void shaders_screen_end(void);
+static struct { int on, pct, eta; } g_prep;
 static void draw_prep(int W, int H) {
-    float s = scale_of(W, H);
     alloc_panel(W, H);
     if (!g_px) return;
     g_rect[0] = 0; g_rect[1] = 0; g_rect[2] = W; g_rect[3] = H;
-    if (g_bg && (g_bg_w != W || g_bg_h != H)) { free(g_bg); g_bg = NULL; }
-    if (!g_bg) {
-        glass(0, W, H, s, 0);
-        plate(72 * s, 60 * s, 46 * s, "First start", s);
-        text(&g_f_head, 72 * s, (int)(150 * s + 54 * s * 0.78f), "Preparing shaders", 54 * s, C_WHITE, 0);
-        text(&g_f_ui, 72 * s, (int)(596 * s), "First start only  \xC2\xB7  Closing the window keeps what is done", 16 * s, C_PALE, 0);
-        foot(0, W, H, s);
-        text_a(&g_f_ui, 72 * s, (int)(H - 32 * s + 15 * s * 0.36f), g_prep.info, 15 * s, C_WHITE, 0, 0.8f);
-        g_bg = malloc((size_t)W * H * 4); g_bg_w = W; g_bg_h = H;
-        if (g_bg) memcpy(g_bg, g_px, (size_t)W * H * 4);
-    } else memcpy(g_px, g_bg, (size_t)W * H * 4);
-    /* the numbers */
-    char t[64];
-    float big = 84 * s, x = 72 * s;
-    int pb = (int)(430 * s + big * 0.78f), bt = border_of(s);
-    snprintf(t, sizeof t, "%d", g_prep.pct);
-    x = text(&g_f_head, x, pb, t, big, C_WHITE, 0);
-    x = text(&g_f_head, x + 2 * s, pb, "%", 36 * s, C_PALE, 0) + 18 * s;
-    if (g_prep.reading) snprintf(t, sizeof t, "reading the game data");
-    else snprintf(t, sizeof t, "%lld of about %lld stages", g_prep.done, g_prep.total);
-    text(&g_f_ui, x, pb - (int)(26 * s), t, 18 * s, C_PALE, 0);
-    if (g_prep.eta >= 0) snprintf(t, sizeof t, "about %d:%02d left", g_prep.eta / 60, g_prep.eta % 60); else snprintf(t, sizeof t, "working out the time left");
-    text(&g_f_ui, x, pb, t, 18 * s, C_PALE, 0);
-    int bx = (int)(72 * s), by = (int)(536 * s), bw = (int)(560 * s), bh = (int)(22 * s);      /* the bar: bordered as a row, filling from its left end */
-    rect(bx, by, bw, bh, C_ROW, 0.7f);
-    rect(bx, by, bw * (g_prep.pct < 0 ? 0 : g_prep.pct > 100 ? 100 : g_prep.pct) / 100, bh, C_ON0, 1);
-    frame(bx, by, bw, bh, bt, C_EDGE_ON);
+    shaders_screen_paint(g_px, W, H, g_prep.pct, g_prep.eta);
 }
 /* [lm3] A list shown over the running game (kind 2), for a game's debug menu (games/lm3/runtime/debug_menu.c): a title, the
  * rows around the chosen one, a hint line. Opaque, at the top left; the game is not held and takes its own input.
@@ -884,19 +857,17 @@ static void draw_perf(int W, int H) {
     rect(0, 0, w, h, C_DARK, 1);
     text(&g_f_head, (float)pad, (int)(h * 0.72f), t, px, C_YELLOW, 0);
 }
-/* the render thread (nvn_vk_draw.c): the first-start screen's numbers; reading: the game data is still being read */
-void pcmenu_prep_show(int pct, long long done, long long total, int eta, int reading, const char *info) {
+/* the render thread (nvn_vk_draw.c): the first-start screen's numbers */
+void pcmenu_prep_show(int pct, int eta) {
     AcquireSRWLockExclusive(&g_lock);
-    if (!g_inited && fonts_init()) menu_init();
-    if (!g_prep.on || g_prep.pct != pct || g_prep.done != done || g_prep.total != total || g_prep.eta != eta || g_prep.reading != reading) g_ver++;
-    g_prep.on = 1; g_prep.pct = pct; g_prep.done = done; g_prep.total = total; g_prep.eta = eta; g_prep.reading = reading;
-    snprintf(g_prep.info, sizeof g_prep.info, "%s", info ? info : "");
+    g_prep.on = 1; g_prep.pct = pct; g_prep.eta = eta;
+    g_ver++;                                               /* its background moves */
     ReleaseSRWLockExclusive(&g_lock);
 }
 void pcmenu_prep_hide(void) {
     AcquireSRWLockExclusive(&g_lock);
     g_prep.on = 0; g_ver++;
-    free(g_bg); g_bg = NULL;
+    shaders_screen_end();
     ReleaseSRWLockExclusive(&g_lock);
 }
 

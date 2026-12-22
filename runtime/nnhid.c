@@ -1278,35 +1278,26 @@ int nnhid_pad_selftest(void) {
 
 /* ShowControllerSupport(const ControllerSupportArg &): the applet in which the players connect their controllers. It
  * succeeds once playerCountMin of them are connected (the argument's first byte, [doc] the SDK's ControllerSupportArg).
- * With too few, a panel over the game asks for more and waits while they are plugged in; B (any player) backs out as
+ * With too few, a screen (games/lm3/runtime/port_screens.c) asks for more and waits while they are plugged in; B (any player) backs out as
  * on the console (hid 3101, ResultControllerSupportCanceled), and the game returns to its menu. Luigi's Mansion 3
  * calls it on a thread of its own (main 0xb5c950) and looks only at success or not (0xb5c9a0); told "fine" with a
  * controller missing it opened the applet again at once, for ever: the flashing screen of issue 38. */
-void pcmenu_debug_list(const char *title, const char *const *rows, int n, int sel, const char *foot);      /* pcmenu.c */
+int controllers_screen(int need, int (*connected)(uint32_t player), int (*back)(void));      /* games/lm3/runtime/port_screens.c */
 static int applet_count(void) { int have = 0; for (uint32_t id = 0; id < 8; id++) have += player_connected(id); return have; }
-static int applet_btn(int vk, int btn) {    /* any player. B, not Escape: that is also Plus and the F1 menu's back key */
+static int applet_back(void) {                             /* B of any player, Escape or X */
+    if (nnhid_menu_key(VK_ESCAPE)) return 1;
     for (uint32_t id = 0; id < 8; id++) {
         NnPadState st;
-        if (key_for(id, vk, btn)) return 1;
-        if (sdl_on() && devices_live() && nnpad_get((int)id, &st) && st.buttons >> btn & 1) return 1;
+        if (key_for(id, 'X', BTN_B)) return 1;
+        if (sdl_on() && devices_live() && nnpad_get((int)id, &st) && st.buttons >> BTN_B & 1) return 1;
     }
     return 0;
 }
 static void hid_ShowControllerSupport(Ctx *c) {
-    int need = (int8_t)rd32(A0), have = applet_count(), shown = 0, back = 0, heldb = applet_btn('X', BTN_B);
-    for (; have < need; have = applet_count()) {
-        char row[72]; const char *rows[1] = {row};
-        if (!shown) printf("nn::hid: ShowControllerSupport: %d controller(s) connected, the game asks for %d: waiting for more\n", have, need);
-        snprintf(row, sizeof row, "%d of %d connected", have, need);
-        pcmenu_debug_list("Connect controllers", rows, 1, -1, "B: back");   /* every pass: LM3_DEBUG's tick hides the list it does not own */
-        shown = 1;
-        int b = applet_btn('X', BTN_B);
-        if (b && !heldb) { back = 1; break; }              /* a new press: the one that opened the applet does not count */
-        heldb = b;
-        Sleep(30);
-    }
-    if (shown) {
-        pcmenu_debug_list("", NULL, -1, 0, NULL);
+    int need = (int8_t)rd32(A0), have = applet_count(), back = 0;
+    if (have < need) {
+        printf("nn::hid: ShowControllerSupport: %d controller(s) connected, the game asks for %d: waiting for more\n", have, need);
+        back = controllers_screen(need < 8 ? need : 8, player_connected, applet_back);
         printf("nn::hid: ShowControllerSupport: %s\n", back ? "backed out (cancelled)" : "enough controllers connected");
     }
     RET(back ? 0x183aca : 0);

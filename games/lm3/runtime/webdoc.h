@@ -19,6 +19,9 @@ typedef void WebShare(void (*part)(void *arg, int i), void *arg, int n);
 Web *web_new(WebGlyph *glyph, WebPicture *picture, WebShare *share);
 void web_free(Web *w);
 int web_open(Web *w, const char *html, double now);        /* the page in this file instead of the one before; 0 = cannot be read */
+int web_text(Web *w, const char *html, const char *dir, double now);      /* a page from memory, its files looked up from the folder dir */
+void web_style(Web *w, const char *css);                     /* rules after the page's own */
+void web_font(Web *w, const unsigned char *sfnt);             /* the font of text whose own cannot be read; the bytes stay the caller's */
 void web_glyphs_changed(Web *w);                             /* the glyphs and pictures of the two callbacks are to be asked for again */
 
 WebNode *web_id(Web *w, const char *id);

@@ -244,6 +244,7 @@ static int page_open(const char *page) {
         questions("tower", f & TOWER); questions("shop", f & SHOP); questions("tv", f & TV);
         if (f & KING_BOO) for (WebNode *n = NULL; (n = web_next(G.w, n, "question-icon"));) for (WebNode *u = web_parent(n); u; u = web_parent(u)) if (web_has(G.w, u, "tag-theresa")) web_set_attr(G.w, n, "src", "../../img/qa_hotel.webp");
         on("main-content", "is-visibility-hidden", 0);
+        web_style(G.w, ".l-main-content { padding: 30px 226px 80px 30px; }");      /* E. Gadd sits over the page's right side, on the console over the text as well */
     }
     if (is_page("tower")) tab_show(0, 1);
     else if (!is_page("prologue") && !is_page("qa")) {
@@ -315,7 +316,8 @@ static int tick(int dir, int held, int ok, int back, int l, int r, float px, flo
         float max = web_scroll_max(G.w);
         if (t < 0.1 + APPEAR_S) at = 0;
         float was = at;
-        at += (float)((held == DOWN) - (held == UP)) * 600 * (float)dt - wheel * 90;
+        int way = held ? held : dir;                       /* dir alone: a tap that ended before this picture */
+        at += (float)((way == DOWN) - (way == UP)) * 600 * (held ? (float)dt : 0.1f) - wheel * 90;
         at = at < 0 ? 0 : at > max ? max : at;
         if (at != was) { web_scroll(G.w, at); on("scroll-indicator", "is-dismiss", 1); }
         return 1;
@@ -430,9 +432,15 @@ static DWORD WINAPI run(LPVOID arg) {
     return 0;
 }
 static void ended(HANDLE th) { if (th) { WaitForSingleObject(th, INFINITE); CloseHandle(th); } }
+/* the folder of the Guide's document; NULL: the setup has not unpacked it */
+const char *guide_root(char *out, size_t cap) {
+    const char *rom = getenv("HL_ROMFS");
+    snprintf(out, cap, "%s/../guide/html-document/htmlcontents.htdocs", rom && rom[0] ? rom : "../romfs");
+    return GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES ? NULL : out;
+}
 /* `page`: what the game asks its browser for, "…html/EUen/index.html?ctrl=…&flags=…"; returns when the player has closed it */
 void guide_show(const char *page) {
-    const char *l = NULL, *q = strchr(page, '?'), *flags = q ? strstr(q, "flags=") : NULL, *rom = getenv("HL_ROMFS");
+    const char *l = NULL, *q = strchr(page, '?'), *flags = q ? strstr(q, "flags=") : NULL;
     for (const char *p = page; (p = strstr(p, "html/")); p++) l = p + 5;
     printf("guide: %s\n", page);
     memset(&G, 0, sizeof G);
@@ -440,9 +448,8 @@ void guide_show(const char *page) {
     snprintf(G.lang, sizeof G.lang, "%.*s", (int)strcspn(l, "/"), l);
     l += strcspn(l, "/") + 1;
     snprintf(G.first, sizeof G.first, "%.*s", (int)strcspn(l, ".?"), l);
-    snprintf(G.root, sizeof G.root, "%s/../guide/html-document/htmlcontents.htdocs", rom && rom[0] ? rom : "../romfs");
     G.flags = flags ? (int)strtol(flags + 6, NULL, 2) : 0x3ff;
-    if (GetFileAttributesA(G.root) == INVALID_FILE_ATTRIBUTES) {
+    if (!guide_root(G.root, sizeof G.root)) {
         printf("guide: its pages are not in %s\n", G.root);
         pcmenu_note("The Guide's pages are missing: run the setup again");
         return;

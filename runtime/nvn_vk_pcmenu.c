@@ -54,7 +54,7 @@ static void pcm_stg_wait(uint64_t serial) { if (serial) cmd_wait_all(); }
 static uint64_t pcm_cmd_serial(void) { return 1; }
 #endif
 
-static int pcm_copied(int kind) { return kind == 2 || kind == 5; }      /* pictures that are whole as pcmenu.c has them */
+static int pcm_copied(int kind) { return kind != 1; }      /* pictures that are whole as pcmenu.c has them */
 
 /* ---- the GPU path ---- */
 /* One pipeline draws every sprite: the whole canvas as a quad moved right by dx, its texture premultiplied, at the opacity
@@ -293,8 +293,7 @@ void nvn_vk_pcmenu_job(void *arg) {
     (void)arg;
     if (!V.alive) return;
     int work = pcmenu_take_work();
-    if (work || g_pcm_shot.pending) cmd_wait_all();
-    pcm_shot_write();
+    if (work) cmd_wait_all();
     if (work & 1) {      /* anisotropic filtering, texture_lod_bias: new samplers from now on; the old ones may still be named by cached descriptor sets */
         if (g_nsmp_old + g_nsmp <= (int)(sizeof g_smp_old / sizeof g_smp_old[0])) {
             for (int i = 0; i < g_nsmp; i++) g_smp_old[g_nsmp_old++] = g_smp[i].s;
@@ -311,6 +310,7 @@ void nvn_vk_pcmenu_job(void *arg) {
 static void pcm_upload(int wait) {
     int r[4];
     unsigned gen;
+    if (g_pcm_shot.pending == 1) { cmd_wait_all(); pcm_shot_write(); }
     if (!g_gpu.tried) {                            /* the GPU path, unless it cannot be made */
         g_gpu.tried = 1;
         const char *e = getenv("HL_PCMENU_CPU");
@@ -336,13 +336,12 @@ static void pcm_upload(int wait) {
         }
         g_pcm.cur = next;
         memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = kind;
-        static ULONGLONG shot_at;                          /* a covering screen moves all the time: twice a second */
-        if (getenv("HL_PCMENU_SHOT") && (kind != 5 || GetTickCount64() - shot_at >= 500)) { g_pcm_shot.pending = -1; shot_at = GetTickCount64(); }       /* the next present */
+        static ULONGLONG shot_at;                          /* these move all the time: twice a second */
+        if (getenv("HL_PCMENU_SHOT") && ((kind != 5 && kind != 3) || GetTickCount64() - shot_at >= 500)) { g_pcm_shot.pending = -1; shot_at = GetTickCount64(); }       /* the next present */
     }
 }
 /* [lm3] a debug list (pcmenu_kind 2) has no job of its own: it rides on the game's presents (vk_present2, before its commands) */
 static void pcm_debug_present(void) {
-    if (g_pcm_shot.pending == 1) { cmd_wait_all(); pcm_shot_write(); }
     pcm_upload(1);
 }
 static void pcm_vk_draw(VkImage tgt) {

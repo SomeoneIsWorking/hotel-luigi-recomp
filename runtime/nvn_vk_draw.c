@@ -7960,7 +7960,7 @@ static void hdr_pass(uint32_t index, VkImage pic) {
 }
 static void vk_present2(void *arg, int progress);
 static PresentJob g_pcm_last; static void pcm_vk_draw(VkImage tgt); static void pcm_vk_free(void); static void pcm_upload(int wait);      /* [witchtime] the PC menu (nvn_vk_pcmenu.c) */
-void pcmenu_prep_show(int pct, long long done, long long total, int eta, int reading, const char *info);      /* pcmenu.c: the first-start screen */
+void pcmenu_prep_show(int percent, int seconds_left);      /* pcmenu.c: the first-start screen */
 void pcmenu_prep_hide(void);
 int pcmenu_kind(void); static void pcm_debug_present(void);
 /* Session 14: THE KEPT PRESENT. vk_present2 has blitted and submitted the frame; when display.c says the frame is to be shown
@@ -7999,7 +7999,7 @@ static void present_progress(float frac) { if (!g_ovl.bar_arg) return; g_ovl.fra
  * graphics.ini shader_prepare = first_run (default) | background | off; HL_VK_PREPARE=<the same words> wins.
  * At the game's FIRST present of a start without the preparation's marker (first start on this GPU + driver + version of
  * ours, or new game data: prep_main removed the marker), the render thread keeps that present and shows a screen of its
- * own ten times a second (dark picture, "PREPARING SHADERS NN %", stages done / known so far, time left, the bar) while
+ * own ten times a second (games/lm3/runtime/port_screens.c: percent, bar, time left) while
  * the preparation runs with EVERY worker at normal priority (g_prep_urgent): the container store, every stage of every
  * container, every stage library into the driver's pipeline cache. The game's main thread stands in its present. At the
  * end the pipeline cache and the marker are written here (a thread of its own writes the file), then the game goes on.
@@ -8058,8 +8058,6 @@ static void boot_shaders_hold(int at_present) {
     void *prev_bar = g_ovl.bar_arg;
     g_ovl.bar_arg = &dummy;
     g_ovl.screen = 1;
-    char info[96];
-    snprintf(info, sizeof info, "Vulkan  \xC2\xB7  %s  \xC2\xB7  %s", V.props.deviceName, D.drv.driverName);
     for (;;) {
         EnterCriticalSection(&g_sh_lock);
         dn = g_jq_done + g_bq_done; tot = g_jq_queued + g_bq_queued;
@@ -8072,7 +8070,7 @@ static void boot_shaders_hold(int at_present) {
         int pct = (int)(f * 100.0);
         LONG64 made = dn - dn0;
         int eta = made > 20 && el > 2.0 ? (int)(el * (double)(tot - dn) / (double)made) : -1;
-        pcmenu_prep_show(pct, (long long)dn, (long long)tot, eta, 0, info);
+        pcmenu_prep_show(pct, eta);
         if ((V.swapchain || swapchain_create()) && V.extent.width > 0 && V.extent.height > 0) {
             pcm_upload(1);
             present_progress((float)f);
@@ -8116,8 +8114,6 @@ static void prep_first_hold(LONG64 frame) {
     printf("nvn_vk_prep: FIRST-RUN PREPARATION: no marker %s for this GPU, driver and version (first start here, a new driver, or new game data): the game is held at its first frame (%lld) until every shader is prepared; %d workers at normal priority\n", g_prep_marker, (long long)frame, g_pw_nthread);
     fflush(stdout);
     g_ovl.screen = 1;
-    char info[96];
-    snprintf(info, sizeof info, "Vulkan  \xC2\xB7  %s  \xC2\xB7  %s", V.props.deviceName, D.drv.driverName);
     for (;;) {
         int st = g_prep_state;
         if (st == 2 || st == 3) break;
@@ -8131,7 +8127,7 @@ static void prep_first_hold(LONG64 frame) {
         else f = 0.10 + 0.90 * (qd > 0 ? (double)dn / (double)(qd + left_files * 90) : 0.0);
         if (f > 0.999) f = 0.999;
         int pct = (int)(f * 100.0), eta = f > 0.03 && el > 3 ? (int)(el * (1.0 - f) / f) : -1;
-        pcmenu_prep_show(pct, (long long)dn, (long long)(qd + left_files * 90), eta, st == 5 || !g_prep_nfiles, info);
+        pcmenu_prep_show(pct, eta);
         pcm_upload(1);                                 /* its pixels into the staging buffer (render thread, as here) */
         present_progress((float)f);
         if (tk() - tlog > 10 * fq.QuadPart) { tlog = tk(); printf("nvn_vk_prep: first-run screen: %d %%, %lld of about %lld stages, %.0f s so far, about %d s left\n", pct, (long long)dn, (long long)(qd + left_files * 90), el, eta); fflush(stdout); }
