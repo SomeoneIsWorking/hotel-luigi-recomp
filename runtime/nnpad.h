@@ -33,7 +33,8 @@ int  nnpad_present(int player);                  /* a device is assigned to this
 int  nnpad_get(int player, NnPadState *out);     /* 0 = none */
 void nnpad_rumble(int player, float low, float high);   /* amplitudes 0..1 of the low and high band */
 void nnpad_disconnect(int player);               /* DisconnectNpad: hidden until one of its buttons is pressed */
-int  nnpad_pick(int mode, char names[8][64]);   /* #160 controller applet: 1 open, 2 ask, 0 close and apply the L + R order, -1 close unchanged; returns how many joined */
+int  nnpad_player_name(int player, char *out, size_t cap);   /* a short name of the player's pad; 0 = none */
+int  nnpad_player_next(int player, int dir, int apply);       /* the player takes the next pad (dir 1) or the one before; 0 = there is no other */
 int  nnpad_mouse_cfg(float *sens, int *invert);  /* [Recomps#1] mouse_camera on? (+ sensitivity, invert-y) */
 int  nnpad_mouse_cam_set(const char *val);       /* [witchtime] [keyboard] mouse_camera: on / off */
 int  nnpad_mouse_sens_set(const char *val);      /* [witchtime] [keyboard] mouse_sensitivity: e.g. "1.0" */

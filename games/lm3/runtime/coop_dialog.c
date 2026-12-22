@@ -30,9 +30,7 @@ void h_dialog_run(Ctx *c) {
     if (rd_u(dialog + DIALOG_STATE)) coop_text(c); else g_coop.dialog = 0;
 }
 void h_dialog_event(Ctx *c) {                           /* as h_list_event */
-    if (c->x[0] == g_coop.dialog && (uint32_t)c->x[3] == PRESSED && (uint32_t)c->x[2] == rd_u(g_coop.dialog + DIALOG_YES)) {
-        if (game_port_pages->controllers() < COOP_PLAYERS) return;
-        game_port_pages->players_stay();
-    }
+    if (c->x[0] == g_coop.dialog && (uint32_t)c->x[3] == PRESSED && (uint32_t)c->x[2] == rd_u(g_coop.dialog + DIALOG_YES)
+        && game_port_pages->controllers() < COOP_PLAYERS) return;
     f_71000a1df0(c);
 }

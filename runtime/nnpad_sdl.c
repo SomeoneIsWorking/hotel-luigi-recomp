@@ -59,7 +59,6 @@ typedef struct {
     Uint16 rl, rh, rwant_l, rwant_h; int rpend; ULONGLONG rsent;
     int armed;                          /* [witchtime] stick axes (bit i = LX LY RX RY) of an unmapped joystick seen near the centre */
     uint64_t handover_btn;              /* #38: button state snapshot while player 1 has no pad (rising-edge handover) */
-    int pick, pick_lr;                  /* #160: order in which it pressed L + R in the controller applet (0 = not yet); both held on the last poll */
 } Dev;
 
 static const char *const g_pro[16] = {"A", "B", "X", "Y", "STICK_L", "STICK_R", "L", "R", "ZL", "ZR", "PLUS", "MINUS", "LEFT", "UP", "RIGHT", "DOWN"};
@@ -93,7 +92,6 @@ static ULONGLONG g_init_ms;
 static LARGE_INTEGER g_qpf, g_last_poll;
 static ULONGLONG g_last_cfg_check, g_last_scan_ms;
 static int g_p1_empty;                      /* #38: slot 0 had no pad on the previous poll (handover baseline armed) */
-static int g_pick;                          /* #160: the controller applet is choosing players: the next order number, 0 = closed */
 
 static void lock(void) { if (!g_cs_ready) { if (InterlockedCompareExchange(&g_cs_ready, 2, 0) == 0) { InitializeCriticalSection(&g_cs); g_cs_ready = 1; } while (g_cs_ready != 1) Sleep(0); } EnterCriticalSection(&g_cs); }
 static void unlock(void) { LeaveCriticalSection(&g_cs); }
@@ -604,6 +602,10 @@ static const char *type_name(int t) {
     static const char *const n[] = {"unknown", "standard", "Xbox 360", "Xbox One", "PS3", "PS4", "PS5", "Switch Pro", "Joy-Con left", "Joy-Con right", "Joy-Con pair", "GameCube", "Steam"};
     return t >= 0 && t < (int)(sizeof n / sizeof n[0]) ? n[t] : "other";
 }
+static const char *short_type(int t) {
+    static const char *const n[] = {"Controller", "Controller", "Xbox", "Xbox", "PS3", "PS4", "PS5", "Switch Pro", "Joy-Con", "Joy-Con", "Joy-Con", "GameCube", "Steam"};
+    return n[t >= 0 && t < (int)(sizeof n / sizeof n[0]) ? t : 0];
+}
 static void enable_sensors(Dev *d, int cycle) {
     if (!d->gp) return;
     d->has_accel = SDL_GamepadHasSensor(d->gp, SDL_SENSOR_ACCEL);
@@ -1049,15 +1051,13 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
     int any_dev = 0;
     for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) { any_dev = 1; break; }
     if (!g_sw2_off_ms && (scan_hotplug || sw2_back || !any_dev || now - g_last_scan_ms >= 250)) {     /* #162: not while SDL's Switch 2 driver is off */
-        int n = 0, sw2_pick = 0;
-        char sw2_guid[40] = "";
+        int n = 0;
         g_last_scan_ms = now;
         SDL_JoystickID *ids = SDL_GetJoysticks(&n);
         for (int i = 0; i < MAXDEV; i++) {
             int alive = 0;
             if (!g_dev[i].used) continue;
             for (int k = 0; k < n && ids; k++) if (ids[k] == g_dev[i].id) alive = 1;
-            if (!alive && sw2_back && g_dev[i].pick) { sw2_pick = g_dev[i].pick; memcpy(sw2_guid, g_dev[i].guid, sizeof sw2_guid); }
             if (!alive) dev_remove(&g_dev[i]);
         }
         for (int k = 0; k < n && ids; k++) {
@@ -1070,20 +1070,10 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
             if (!have) dev_add(ids[k]);
         }
         SDL_free(ids);
-        /* #160 + #162: the Switch 2 re-init swap keeps the pad's place in the controller applet's L + R order too (one such pad only) */
-        if (sw2_pick) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].pick && !strcmp(g_dev[i].guid, sw2_guid)) { g_dev[i].pick = sw2_pick; g_dev[i].pick_lr = 1; break; }
         for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].slot < 0) {      /* a slot may have been freed */
             g_dev[i].slot = assign_slot(&g_dev[i]);
             if (g_dev[i].slot >= 0) { remember(g_dev[i].guid, g_dev[i].slot); apply_player_index(&g_dev[i]); say("nn::pad: \"%s\" -> player %d\n", g_dev[i].name, g_dev[i].slot + 1); }
         }
-    }
-    /* #160: the controller applet is open (nnpad_pick): a pad joins when its L and R go down together, in that order */
-    if (g_pick) for (int i = 0; i < MAXDEV; i++) {
-        Dev *d = &g_dev[i];
-        if (!d->used || d->ignored) continue;
-        int lr = (dev_buttons(d) >> 6 & 3) == 3;
-        if (lr && !d->pick_lr && !d->pick) { d->pick = g_pick++; say("nn::pad: \"%s\" pressed L + R: joins as number %d\n", d->name, d->pick); }
-        d->pick_lr = lr;
     }
     /* #38: player 1's pad is gone (battery dead, switched off) while another pad is still connected as a later player: the
      * first of those to newly press a button becomes player 1, as on the console, instead of player 1 waiting for a NEW device.
@@ -1427,41 +1417,42 @@ void nnpad_disconnect(int player) {
     if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; d->rpend = 0; }
     unlock();
 }
-/* #160: the controller applet's choice of players, as on the console: mode 1 opens it, 2 only asks, 0 closes it and gives
- * the pads that pressed L + R players 1.. in that order (the others follow in the free slots), -1 closes it and changes
- * nothing. Returns how many have joined; names[k] = the k-th of them (may be NULL). A choice made here wins over [players]
- * until controllers.ini is next read. */
-int nnpad_pick(int mode, char names[8][64]) {
-    int n = 0;
-    if (!g_sdl_ok) return 0;
-    nnpad_poll(0);
+/* A short name for a player's pad, numbered when another one has the same; 0: the player has none */
+int nnpad_player_name(int player, char *out, size_t cap) {
+    if (!g_sdl_ok || g_cfg.input == 1) return 0;
     lock();
-    if (mode == 1) { g_pick = 1; for (int i = 0; i < MAXDEV; i++) { g_dev[i].pick = 0; g_dev[i].pick_lr = 1; } }      /* L + R held already: released first */
-    for (int k = 1; k < g_pick && n < 8; k++) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].pick == k) {
-        if (names) snprintf(names[n], 64, "%s", g_dev[i].name);
-        n++;
-    }
-    if (mode <= 0) {
-        if (!mode && n) {
-            int old[MAXDEV];
-            ULONGLONG now = GetTickCount64();
-            for (int i = 0; i < MAXDEV; i++) { old[i] = g_dev[i].slot; if (g_dev[i].used && !g_dev[i].ignored) g_dev[i].slot = -1; }
-            for (int k = 1; k < g_pick; k++) for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored && g_dev[i].pick == k)
-                for (int p = 0; p < 8 && g_dev[i].slot < 0; p++) if (!slot_taken(p) && !g_cfg.pnone[p] && (p != g_kb_slot || g_kb_shared)) g_dev[i].slot = p;
-            for (int i = 0; i < MAXDEV; i++) {
-                Dev *d = &g_dev[i];
-                if (!d->used || d->ignored) continue;
-                if (d->slot < 0) d->slot = assign_slot(d);
-                if (d->slot == old[i]) continue;
-                d->dropped = 0;
-                if (d->slot >= 0) slot_moved(d, now);
-                say("nn::pad: controller applet: \"%s\" player %d -> player %d\n", d->name, old[i] + 1, d->slot + 1);
-            }
-        }
-        g_pick = 0;
+    Dev *d = dev_of(player);
+    if (d) {
+        int nth = 1, same = 0;
+        const char *kind = short_type(d->gtype);
+        for (int i = 0; i < MAXDEV; i++) if (&g_dev[i] != d && g_dev[i].used && !g_dev[i].ignored && !strcmp(short_type(g_dev[i].gtype), kind)) { same = 1; nth += &g_dev[i] < d; }
+        if (same) snprintf(out, cap, "%s %d", kind, nth); else snprintf(out, cap, "%s", kind);
     }
     unlock();
-    return n;
+    return d != NULL;
+}
+/* Gives the player the next pad (dir 1) or the one before; the two change places. Without `apply` it only says whether there is another.
+ * It wins over [players] until controllers.ini is next read. */
+int nnpad_player_next(int player, int dir, int apply) {
+    Dev *to = NULL;
+    if (!g_sdl_ok || g_cfg.input == 1) return 0;
+    lock();
+    Dev *d = dev_of(player);
+    for (int k = 1, at = d ? (int)(d - g_dev) : 0; d && k < MAXDEV && !to; k++) {
+        Dev *o = &g_dev[(at + (dir < 0 ? MAXDEV - k : k)) % MAXDEV];
+        if (o->used && !o->ignored) to = o;
+    }
+    if (to && apply) {
+        ULONGLONG now = GetTickCount64();
+        int slot = to->slot;
+        to->slot = d->slot; d->slot = slot;
+        to->dropped = d->dropped = 0;
+        slot_moved(to, now);
+        if (d->slot >= 0) slot_moved(d, now);
+        say("nn::pad: \"%s\" is player %d now, \"%s\" player %d\n", to->name, to->slot + 1, d->name, d->slot + 1);
+    }
+    unlock();
+    return to != NULL;
 }
 void nnpad_rumble(int player, float low, float high) {
     Dev *d;
@@ -2519,24 +2510,14 @@ int nnpad_selftest(const NnHidHooks *h) {
             SDL_GUIDToString(SDL_GetJoystickGUIDForID(id[0]), ga, sizeof ga); SDL_GUIDToString(SDL_GetJoystickGUIDForID(id[1]), gb, sizeof gb);
             ok = a && b && !_stricmp(a->guid, ga) && !_stricmp(b->guid, gb); } unlock();
         check(ok, "and back: pad 1 presses A while player 1 is empty -> player 1; pad 2 returns as player 2");
-        /* #160: the controller applet: the pads that press L + R become players 1.. in that order */
         for (int k = 1; k >= 0; k--) {                       /* pad 2 first, then pad 1 again for the tests below */
-            char names[8][64];
-            int cancel = k, n0, n1;
-            do {
-                nnpad_pick(1, NULL);
-                SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true); settle();
-                n0 = nnpad_pick(2, NULL);
-                SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true); settle();
-                n1 = nnpad_pick(cancel ? -1 : 0, names);
-                vj_clear(js[k], SDL_GAMEPAD_BUTTON_COUNT, 6); settle();
-                if (cancel) check(n0 == 0 && n1 == 1 && g_vj[1].pidx == 1, "controller applet: L alone does not join, L + R does; backing out leaves pad 2 as player 2");
-            } while (cancel--);
+            char one[32] = "", two[32] = "";
+            ok = nnpad_player_next(0, 1, 0) && g_vj[k].pidx == 1 && nnpad_player_next(0, k ? 1 : -1, 1);
+            ok = ok && nnpad_player_name(0, one, sizeof one) && nnpad_player_name(1, two, sizeof two) && strcmp(one, two) != 0;
             SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_EAST, true); settle();
-            h->state(0, &btn, st, &attr); ok = btn & 1; h->state(1, &btn, st, &attr); ok = ok && !(btn & 1) && h->style(1) == 1 && h->style(7) == 1;
+            h->state(0, &btn, st, &attr); ok = ok && btn & 1; h->state(1, &btn, st, &attr); ok = ok && !(btn & 1);
             SDL_SetJoystickVirtualButton(js[k], SDL_GAMEPAD_BUTTON_EAST, false); settle();
-            check(ok && n1 == 1 && g_vj[k].pidx == 0 && g_vj[!k].pidx == 1, k ? "controller applet: pad 2 pressed L + R -> player 1, pad 1 moves to player 2, the others keep their slots"
-                                                                              : "controller applet: pad 1 pressed L + R -> player 1 again");
+            check(ok && g_vj[k].pidx == 0 && g_vj[!k].pidx == 1, k ? "player 1 takes the next pad: pad 2 is player 1, pad 1 player 2" : "and back: pad 1 is player 1 again");
         }
     }
 

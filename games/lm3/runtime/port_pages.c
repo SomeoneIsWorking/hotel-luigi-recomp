@@ -5,16 +5,16 @@
 #include "plat.h"
 #include "gfx_options.h"
 #include "pcmenu_rows.h"
+#include "nnpad.h"
 #include "port_pages.h"
 
-int nnhid_controllers(void); void nnhid_players_stay(void); /* nnhid.c */
-int nnpad_button_prompts(void);                             /* nnpad_sdl.c: 4 = keyboard and mouse */
+int nnhid_controllers(void);                                /* nnhid.c */
 __declspec(dllimport) extern const PortPages *volatile game_port_pages;
 __declspec(dllimport) extern volatile int game_hints, game_hints_turn;
 
-typedef enum { PLAIN, FULLSCREEN, HEIGHT, QUALITY, PERCENT, HINTS, BUTTON, KEY, DO } How;      /* how a row's value is said and changed */
+typedef enum { PLAIN, FULLSCREEN, HEIGHT, QUALITY, PERCENT, HINTS, PLAYER_1, PLAYER_2, BUTTON, KEY, DO } How;      /* how a row's value is said and changed */
 typedef struct { const char *label, *key; How how; int (*shown)(void); } Item;
-enum { PAGES = 6, ITEMS = 6, BUTTONS = 16, KEYS = 25, SURE_MS = 4000 };
+enum { PAGES = 7, ITEMS = 6, BUTTONS = 16, KEYS = 25, SURE_MS = 4000 };
 static int upscaling(void) { return pcmenu_row_at(pcmenu_row("upscaler")) > 0; }
 static int hints_given(void) { return game_hints != 0; }
 static int on_pad(void) { return nnpad_button_prompts() != 4; }
@@ -25,6 +25,7 @@ static const struct { const char *name; Item item[ITEMS]; } PAGE[PAGES] = {
     {"Sound", {{"Volume", "volume", PERCENT, NULL}}},
     {"Camera", {{"Invert Left/Right", "invert_camera_x", PLAIN, on_pad}, {"Invert Up/Down", "invert_camera_y", PLAIN, on_pad}, {"Stick Dead Zone", "deadzone", PERCENT, on_pad},
                 {"Mouse Speed", "mouse_sensitivity", PLAIN, on_mouse}}},
+    {"Controllers", {{"Player 1", NULL, PLAYER_1, NULL}, {"Player 2", NULL, PLAYER_2, NULL}}},
     {"Buttons", {{NULL, "bind_strobulb", BUTTON, on_pad}, {"All Buttons", "bind_preset", DO, on_pad},      /* a row for each action from the first on */
                  {NULL, "kb_strobulb", KEY, on_mouse}, {"All Keys", "kb_reset", DO, on_mouse}}},
     {"Game", {{"Health and Money", "hud", PLAIN, NULL}, {"Hints from E. Gadd", NULL, HINTS, hints_given}, {"Quit to Desktop", "quit", DO, NULL}}},
@@ -44,6 +45,7 @@ static const char *page_name(int page) { return PAGE[page].item[0].key && !strcm
 static const Item *g_sure;                                  /* asked once; the next press does it */
 static ULONGLONG g_sure_at;
 static int sure(const Item *it) { return g_sure == it && GetTickCount64() - g_sure_at < SURE_MS; }
+static int is_player(const Item *it) { return it->how == PLAYER_1 || it->how == PLAYER_2; }
 static int page_row(int page, int row, PortRow *out) {
     int nth;
     const Item *it = item_of(page, row, &nth);
@@ -54,6 +56,13 @@ static int page_row(int page, int row, PortRow *out) {
         snprintf(out->value, sizeof out->value, "%s", game_hints == 2 ? "On" : "Off");
         out->less = game_hints == 1;
         out->more = game_hints == 2;
+        return 1;
+    }
+    if (is_player(it)) {
+        int player = it->how - PLAYER_1;
+        if (!nnpad_player_name(player, out->value, sizeof out->value)) snprintf(out->value, sizeof out->value, "%s", nnpad_keyboard_player() == player ? "Keyboard" : "None");
+        out->less = nnpad_player_next(player, -1, 0);
+        out->more = nnpad_player_next(player, 1, 0);
         return 1;
     }
     int i = pcmenu_row(it->key) + nth, at = pcmenu_row_at(i);
@@ -91,9 +100,10 @@ static void page_step(int page, int row, int dir) {
     const Item *it = item_of(page, row, &nth);
     if (!it) return;
     if (it->how == KEY || it->how == DO) { page_press(page, row); return; }
+    if (is_player(it)) { nnpad_player_next(it->how - PLAYER_1, dir, 1); return; }
     if (it->how == HINTS) { game_hints_turn = dir > 0 ? 1 : 2; return; }
     int i = pcmenu_row(it->key) + nth, at = pcmenu_row_at(i);
     pcmenu_row_set(i, it->how == FULLSCREEN && at > 0 ? 0 : pcmenu_row_next(i, dir));
 }
-static const PortPages PAGES_OF_PORT = {"PC Settings", PAGES, page_name, page_row, page_step, page_press, pcmenu_rows_open, pcmenu_rows_close, nnhid_controllers, nnhid_players_stay};
+static const PortPages PAGES_OF_PORT = {"PC Settings", PAGES, page_name, page_row, page_step, page_press, pcmenu_rows_open, pcmenu_rows_close, nnhid_controllers};
 void port_pages_ready(void) { game_port_pages = &PAGES_OF_PORT; }
