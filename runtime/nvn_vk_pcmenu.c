@@ -16,7 +16,7 @@
  *     while it is closed.
  *   - HL_PCMENU_SHOT=<folder> (test aid): every panel change saves the next presented picture, panel included, as
  *     pcmenu_<n>.bmp (needs swapchain images with TRANSFER_SRC; the log says when they have none). */
-int pcmenu_is_open(void), pcmenu_visible(void), pcmenu_kind(void), pcmenu_settled(void);      /* kind: 1 the menu, 2 a debug list over the running game, 3 the first-start screen */
+int pcmenu_is_open(void), pcmenu_visible(void), pcmenu_kind(void), pcmenu_settled(void);      /* kind: 1 the menu, 2 a debug list over the running game, 3 the first-start screen, 5 a screen that covers the game */
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen);      /* pcmenu.c: 0 = closed; r = x, y, w, h in the window's pixels */
 void pcmenu_panel_read(void *dst, int w, int h);
 int pcmenu_take_work(void);                                         /* 1 flush the samplers, 2 present mode again, 4 resolution scale */
@@ -53,6 +53,8 @@ static uint64_t pcm_cmd_serial(void) { return R.serial + 1; }
 static void pcm_stg_wait(uint64_t serial) { if (serial) cmd_wait_all(); }
 static uint64_t pcm_cmd_serial(void) { return 1; }
 #endif
+
+static int pcm_copied(int kind) { return kind == 2 || kind == 5; }      /* pictures that are whole as pcmenu.c has them */
 
 /* ---- the GPU path ---- */
 /* One pipeline draws every sprite: the whole canvas as a quad moved right by dx, its texture premultiplied, at the opacity
@@ -318,8 +320,8 @@ static void pcm_upload(int wait) {
     }
     if (!V.extent.width || !V.extent.height) return;
     if (pcmenu_panel_size((int)V.extent.width, (int)V.extent.height, r, &gen) && (gen != g_pcm.gen || !g_pcm.ready)) {
-        int kind = pcmenu_kind(), use_gpu = g_gpu.on && kind != 2;      /* kind 2 (perf overlay / debug list) copies straight to tgt; never touch g_gpu.canvas */
-        int next = kind == 2 ? (g_pcm.cur ^ 1) : 0;
+        int kind = pcmenu_kind(), copied = pcm_copied(kind), use_gpu = g_gpu.on && !copied;      /* these copy straight to tgt; never touch g_gpu.canvas */
+        int next = copied ? (g_pcm.cur ^ 1) : 0;
         PcmStg *st = &g_pcm.stg[next];
         uint64_t one = (uint64_t)r[2] * (uint64_t)r[3] * 4, need = use_gpu ? 2 * one : one;
         if (wait) pcm_stg_wait(st->serial);                             /* only wait if THIS staging slot is still in flight */
@@ -334,7 +336,8 @@ static void pcm_upload(int wait) {
         }
         g_pcm.cur = next;
         memcpy(g_pcm.r, r, sizeof r); g_pcm.gen = gen; g_pcm.ready = 1; g_pcm.panel = kind;
-        if (getenv("HL_PCMENU_SHOT")) g_pcm_shot.pending = -1;       /* the next present */
+        static ULONGLONG shot_at;                          /* a covering screen moves all the time: twice a second */
+        if (getenv("HL_PCMENU_SHOT") && (kind != 5 || GetTickCount64() - shot_at >= 500)) { g_pcm_shot.pending = -1; shot_at = GetTickCount64(); }       /* the next present */
     }
 }
 /* [lm3] a debug list (pcmenu_kind 2) has no job of its own: it rides on the game's presents (vk_present2, before its commands) */
@@ -350,7 +353,7 @@ static void pcm_vk_draw(VkImage tgt) {
     memset(&c, 0, sizeof c);
     c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1;
     c.imageOffset.x = r[0]; c.imageOffset.y = r[1]; c.imageExtent.width = (uint32_t)r[2]; c.imageExtent.height = (uint32_t)r[3]; c.imageExtent.depth = 1;
-    if (g_gpu.on && g_pcm.panel != 2 && g_gpu.canvas && g_gpu.cw == r[2] && g_gpu.ch == r[3]) pcm_gpu_draw(tgt, r);      /* (the hint is copied as drawn) */
+    if (g_gpu.on && !pcm_copied(g_pcm.panel) && g_gpu.canvas && g_gpu.cw == r[2] && g_gpu.ch == r[3]) pcm_gpu_draw(tgt, r);      /* (the hint is copied as drawn) */
     else {
         PcmStg *st = &g_pcm.stg[g_pcm.cur];
         xfer_wait();                               /* over the blit of the game's picture */

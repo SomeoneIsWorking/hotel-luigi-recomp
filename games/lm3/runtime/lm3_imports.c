@@ -34,9 +34,9 @@ static void hid_NoControllerColor(Ctx *c) { RET(0x4b8ca); }
 /* nn::oe::GetExpectedVolumeBalance(float *main, float *library applet) */
 static void oe_GetExpectedVolumeBalance(Ctx *c) { *(float *)(uintptr_t)A0 = 1.0f; *(float *)(uintptr_t)A1 = 1.0f; }
 /* nn::web::ShowOfflineHtmlPage(OfflineHtmlPageReturnValue *out, const ShowOfflineHtmlPageArg &arg):
- * the pause-menu / ScareScraper Guide opens Switch's Offline Web library applet (HtmlDocument NCA, not in
- * ExeFS/RomFS). Report the applet as closed so the game's Launch Offline Web Viewer thread clears its flag
- * and returns cleanly to the pause menu instead of crashing in lifted nn::am service code (issue #86). */
+ * the pause-menu / ScareScraper Guide opens Switch's Offline Web library applet. guide.c shows the pages; the applet is then
+ * reported as closed, so the game's Launch Offline Web Viewer thread clears its flag and returns to its menu (issue #86). */
+void guide_show(const char *page);
 static void web_ShowOfflineHtmlPage(Ctx *c) {
     const char *doc = "?";
     char docbuf[256];
@@ -58,11 +58,11 @@ static void web_ShowOfflineHtmlPage(Ctx *c) {
             off += 8 + sz;
         }
     }
+    guide_show(doc);
     if (A0) {
         memset((void *)(uintptr_t)A0, 0, 0x1010);
         wr32(A0, 2); /* OfflineExitReason_WindowClosed */
     }
-    printf("nn::web::ShowOfflineHtmlPage: offline web applet not modelled (%s); returning closed\n", doc);
     trace_printf("     nn::web::ShowOfflineHtmlPage (%s) -> WindowClosed\n", doc);
     RET(0);
 }
@@ -131,7 +131,7 @@ static const ImportDef lm3_imports[] = {
     {"_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi", nothing},
     {"_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", oe_GetExpectedVolumeBalance},
     {"_ZN2nn2oe24SetExpectedVolumeBalanceEff", nothing},
-    /* offline web applet (pause-menu / ScareScraper Guide): no HtmlDocument NCA or browser applet on PC */
+    /* offline web applet: the Guide of the pause menu and of the ScareScraper */
     {"_ZN2nn3web19ShowOfflineHtmlPageEPNS0_26OfflineHtmlPageReturnValueERKNS0_22ShowOfflineHtmlPageArgE", web_ShowOfflineHtmlPage},
     {"_ZN2nn3web26RequestExitOfflineHtmlPageEv", nothing},
     /* the GPU driver's own memory: the runtime is the driver here */

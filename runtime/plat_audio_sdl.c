@@ -80,6 +80,27 @@ MMRESULT waveOutOpen(HWAVEOUT *out, UINT dev, const WAVEFORMATEX *f, DWORD_PTR c
     *out = (HWAVEOUT)w;
     return MMSYSERR_NOERROR;
 }
+/* A short sound beside the game's own (the Guide's, while the game is held): the WAV file at `path`, over the one before it. */
+void plat_sound(const char *path, float volume) {
+    static SDL_AudioStream *stream;
+    SDL_AudioSpec spec;
+    Uint8 *pcm = NULL;
+    Uint32 n = 0;
+    if (getenv("HL_AUDIO_MUTE") || !SDL_LoadWAV(path, &spec, &pcm, &n)) return;
+    if (!stream) {
+        if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) { SDL_free(pcm); return; }
+        stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
+        if (stream) SDL_ResumeAudioStreamDevice(stream);
+    }
+    if (stream) {
+        SDL_ClearAudioStream(stream);
+        SDL_SetAudioStreamFormat(stream, &spec, NULL);
+        SDL_SetAudioStreamGain(stream, volume);
+        SDL_PutAudioStreamData(stream, pcm, (int)n);
+        SDL_FlushAudioStream(stream);
+    }
+    SDL_free(pcm);
+}
 MMRESULT waveOutPrepareHeader(HWAVEOUT h, WAVEHDR *hdr, UINT n) { (void)h; (void)n; hdr->dwFlags &= ~WHDR_DONE; return MMSYSERR_NOERROR; }
 MMRESULT waveOutUnprepareHeader(HWAVEOUT h, WAVEHDR *hdr, UINT n) { (void)h; (void)n; (void)hdr; return MMSYSERR_NOERROR; }
 MMRESULT waveOutWrite(HWAVEOUT h, WAVEHDR *hdr, UINT n) {

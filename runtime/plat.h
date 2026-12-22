@@ -404,6 +404,7 @@ static inline int plat_protect(void *p, size_t size, int prot) {
 #define InterlockedExchange64(p, v)          __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 #define InterlockedExchangePointer(p, v)     __atomic_exchange_n((p), (v), __ATOMIC_SEQ_CST)
 #define InterlockedOr8(p, v)                 __atomic_fetch_or((p), (v), __ATOMIC_SEQ_CST)
+#define InterlockedOr(p, v)                  __atomic_fetch_or((p), (v), __ATOMIC_SEQ_CST)
 #define plat_cas_(p, x, c) __extension__({ __typeof__(*(p) + 0) e_ = (c);   /* +0 drops volatile */ __atomic_compare_exchange_n((p), &e_, (x), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); e_; })
 #define InterlockedCompareExchange(p, x, c)        plat_cas_((p), (x), (c))
 #define InterlockedCompareExchange64(p, x, c)      plat_cas_((p), (x), (c))

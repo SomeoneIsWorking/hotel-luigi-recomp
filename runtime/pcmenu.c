@@ -901,8 +901,9 @@ void pcmenu_prep_hide(void) {
 }
 
 /* render thread (nvn_vk_pcmenu.c): the panel (or the hint) for this window size, drawn again when something changed */
-int pcmenu_is_open(void) { return g_open != 0; }
-int pcmenu_kind(void) { return g_open ? 1 : g_prep.on ? 3 : g_dbg.on || perf_on() || note_on() ? 2 : 0; }      /* what is shown: the menu, the first-start screen, a debug list or the performance overlay */
+static struct { volatile LONG on; int w, h, pw, ph; uint8_t *px; } g_cover;      /* a screen of the game's own drawn elsewhere (guide.c): the size it is to have, and its picture */
+int pcmenu_is_open(void) { return g_open != 0 || g_cover.on; }
+int pcmenu_kind(void) { return g_open ? 1 : g_cover.on ? 5 : g_prep.on ? 3 : g_dbg.on || perf_on() || note_on() ? 2 : 0; }      /* what is shown: the menu, a covering screen, the first-start screen, a debug list or the performance overlay */
 int pcmenu_settled(void) { return pcmenu_kind() != 1 || (!g_close_at && GetTickCount64() - g_open_at >= 1000); }    /* the menu done opening (its slide, its rows): HL_PCMENU_SHOT waits for it */
 int pcmenu_visible(void) { return pcmenu_kind() != 0; }
 int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
@@ -911,6 +912,13 @@ int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
     if (kind == 2 && !dbg) kind = 4;                       /* the performance overlay: the renderer's kind 2, its own drawing */
     if (!kind) return 0;
     AcquireSRWLockExclusive(&g_lock);
+    if (kind == 5) {
+        int ready = g_cover.px && g_cover.pw == W && g_cover.ph == H;
+        g_cover.w = W; g_cover.h = H;
+        r[0] = r[1] = 0; r[2] = W; r[3] = H; *gen = g_gen;
+        ReleaseSRWLockExclusive(&g_lock);
+        return ready;
+    }
     if (g_drawn_ver != g_ver || g_for_w != W || g_for_h != H || drawn_kind != kind || drawn_note != note) {      /* (note: its time ran out, or the overlay was switched) */
         if (kind == 1) draw_panel(W, H); else if (kind == 2) draw_debug(W, H); else if (kind == 4) draw_perf(W, H); else draw_prep(W, H);
         g_drawn_ver = g_ver; g_for_w = W; g_for_h = H; drawn_kind = kind; drawn_note = note; g_gen++;
@@ -921,8 +929,48 @@ int pcmenu_panel_size(int W, int H, int r[4], unsigned *gen) {
 }
 void pcmenu_panel_read(void *dst, int w, int h) {
     AcquireSRWLockExclusive(&g_lock);
-    if (g_px && w == g_pw && h == g_ph) memcpy(dst, g_px, (size_t)w * h * 4);
+    if (g_cover.on) { if (g_cover.px && w == g_cover.pw && h == g_cover.ph) memcpy(dst, g_cover.px, (size_t)w * h * 4); }
+    else if (g_px && w == g_pw && h == g_ph) memcpy(dst, g_px, (size_t)w * h * 4);
     ReleaseSRWLockExclusive(&g_lock);
+}
+/* A screen that covers the game while it is held: begin holds the game, size is what to draw (0: not known yet), show takes
+ * the picture (BGRA) and has it presented, end lets the game go on. For one thread that is not the game's. */
+int pcmenu_cover_begin(void) {
+    if (g_open || InterlockedExchange(&g_cover.on, 1)) return 0;
+    display_mouse_want(0);
+    display_mouse_wheel_take();
+    InterlockedExchange(&g_guest_frozen, 1);
+    return 1;
+}
+static void cover_post(void) { if (!InterlockedExchange(&g_job, 1) && !nvn_front_post_pcmenu()) InterlockedExchange(&g_job, 0); }
+int pcmenu_cover_size(int *w, int *h) {
+    AcquireSRWLockExclusive(&g_lock);
+    *w = g_cover.w; *h = g_cover.h;
+    ReleaseSRWLockExclusive(&g_lock);
+    if (!*w) cover_post();
+    return *w > 0;
+}
+void pcmenu_cover_show(const uint8_t *bgra, int w, int h, int changed) {
+    if (changed) {
+        AcquireSRWLockExclusive(&g_lock);
+        if (w * h != g_cover.pw * g_cover.ph) { free(g_cover.px); g_cover.px = malloc((size_t)w * h * 4); }
+        g_cover.pw = w; g_cover.ph = h; g_gen++;
+        memcpy(g_cover.px, bgra, (size_t)w * h * 4);
+        ReleaseSRWLockExclusive(&g_lock);
+    }
+    cover_post();
+}
+void pcmenu_cover_end(void) {
+    float sens; int inv;
+    InterlockedExchange(&g_release, 0xff);
+    AcquireSRWLockExclusive(&g_lock);
+    InterlockedExchange(&g_cover.on, 0);
+    free(g_cover.px); g_cover.px = NULL;
+    g_cover.w = g_cover.h = g_cover.pw = g_cover.ph = 0;
+    g_gen++;
+    ReleaseSRWLockExclusive(&g_lock);
+    InterlockedExchange(&g_guest_frozen, 0);
+    if (nnpad_mouse_cfg(&sens, &inv)) display_mouse_want(1);
 }
 int pcmenu_take_work(void) { InterlockedExchange(&g_job, 0); return (int)InterlockedExchange(&g_work, 0); }
 /* The GPU path (nvn_vk_pcmenu.c): on, the panel stops composing its words here; the renderer draws them every frame
@@ -1133,7 +1181,7 @@ static int activate(int i, int dir) {                      /* A or a click on a 
 
 /* ---------------------------------------------------------------- the menu's thread */
 static int g_log = -1;
-static void mouse_at(int *x, int *y, int *down) {          /* window pixels; -1 = not over the window */
+void pcmenu_mouse_at(int *x, int *y, int *down) {          /* window pixels; -1 = not over the window */
     *x = *y = -1;
     *down = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
 #ifdef _WIN32
@@ -1169,7 +1217,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
         int step = dir && (dir != prev_dir || (rep_at && now >= t_dir + (ULONGLONG)rep_at));
         if (dir != prev_dir) { t_dir = now; rep_at = 380; } else if (step) { t_dir = now; rep_at = 90; }
         prev_dir = dir;
-        mouse_at(&mx, &my, &md);
+        pcmenu_mouse_at(&mx, &my, &md);
         AcquireSRWLockExclusive(&g_lock);
         if (g_cap >= 0) {                                  /* waiting for a controller button (a key row: a key or mouse button); what is held now must release first */
             int kb = k_rows[g_cap].apply == A_KB;
@@ -1271,7 +1319,7 @@ static DWORD WINAPI menu_thread(LPVOID arg) {
     return 0;
 }
 static void menu_open(const char *why) {
-    if (InterlockedExchange(&g_open, 1)) return;
+    if (g_cover.on || InterlockedExchange(&g_open, 1)) return;
     if (g_log < 0) g_log = getenv("HL_PCMENU_LOG") && atoi(getenv("HL_PCMENU_LOG"));
     AcquireSRWLockExclusive(&g_lock);
     if (!g_f_ui.data && !fonts_init()) { ReleaseSRWLockExclusive(&g_lock); InterlockedExchange(&g_open, 0); printf("pcmenu: the font cannot be read\n"); return; }
@@ -1355,7 +1403,7 @@ int pcmenu_gate(uint32_t id, uint64_t buttons) {
     static int prev = 1, test = -1;
     static ULONGLONG t0;
     LONG bit = id < 8 ? 1L << id : 0, o;
-    if (g_open || (id == 0 ? rows_key_read() : g_rows_key >= 0)) return 1;
+    if (g_open || g_cover.on || (id == 0 ? rows_key_read() : g_rows_key >= 0)) return 1;
     if (id == 0) {
         int f1 = nnhid_menu_key(VK_F1), combo = (buttons & 0xc00) == 0xc00;      /* Start + Select (the game uses L3 and R3) */
         {   static int p6 = 1; int f6 = nnhid_menu_key(VK_F1 + 5);      /* [hotelluigi] F6: nvn_vk_rt.c's switch. Read here: the keys are the pad thread's (nnhid.c's scripts and recorder are not for two threads) */

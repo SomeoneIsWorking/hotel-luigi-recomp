@@ -875,3 +875,74 @@ void prompts_texture_gone(const uint8_t *mem) {
     for (LiveIcon *l = g_icon; l < g_icon + ICON_MAX; l++) if (l->mem == mem) { free(l->orig); *l = (LiveIcon){0}; }
     ReleaseSRWLockExclusive(&g_lock);
 }
+
+/* ---------------------------------------------------------------- the same buttons for a screen the port draws (guide.c) */
+static void stick(uint8_t *s, char side, int press) {
+    disc(s, 20, 20, 13, 1); disc(s, 20, 20, press ? 11.8f : 11.2f, 0); disc(s, 20, 20, press ? 10.8f : 9.4f, 1);
+    if (side) text(s, (char[]){side, 0});
+}
+static int button_shape(uint8_t *s, int g, int family, int by_letter, const uint8_t *rb) {      /* s = 1 where it is; 0 = no such button */
+    int b = -1;
+    for (int k = 0; k < 16; k++) if (g_pro_glyph[k] == g) b = k;
+    memset(s, 0, S * S);
+    if (family == 4) {
+        if (g == G_DPAD) keys(s, 12);
+        else if (g == G_STICK || g == G_STICK_L) keys(s, 16);
+        else if (g == G_STICK_R && nnpad_mouse_cfg(NULL, NULL)) mouse(s, 0);
+        else if (g == G_STICK_R) keys(s, 20);
+        else if (b >= 0) key(s, b);
+        else return 0;
+        return 1;
+    }
+    if (g == G_STICK || g == G_STICK_L || g == G_STICK_R) { stick(s, g == G_STICK_L ? 'L' : g == G_STICK_R ? 'R' : 0, 0); return 1; }
+    if (g == G_DPAD) { box(s, 16, 9, 24, 31, 2, 1); box(s, 9, 16, 31, 24, 2, 1); return 1; }
+    if (b < 0) return 0;
+    int p = rb ? rb_physical_of(rb, b) : b;
+    if (p < 2 && by_letter && family == 1) p ^= 1;
+    if (p == RB_STICK_L || p == RB_STICK_R) { stick(s, p == RB_STICK_L ? 'L' : 'R', 1); return 1; }
+    if (family == 2) {
+        if (p < 4) ((void (*[])(uint8_t *)){by_letter ? ps_cross : ps_circle, by_letter ? ps_circle : ps_cross, by_letter ? ps_square : ps_triangle, by_letter ? ps_triangle : ps_square})[p](s);
+        else if (p == RB_PLUS) bars_across(s);
+        else if (p == RB_MINUS) bars_up(s);
+        else if (p == RB_L || p == RB_R) bumper(s, p == RB_L ? "L1" : "R1");
+        else if (p == RB_ZL || p == RB_ZR) trigger(s, p == RB_ZL ? "L2" : "R2");
+    } else if (p == RB_L || p == RB_R) bumper(s, p == RB_L ? "L" : "R");
+    else if (p == RB_ZL || p == RB_ZR) trigger(s, p == RB_ZL ? "ZL" : "ZR");
+    else if (p < 4 || p == RB_PLUS || p == RB_MINUS) letter_disc(s, (char[]){"ABXY      +-"[p], 0});
+    if (p >= RB_LEFT) {
+        box(s, 16, 9, 24, 31, 2, 1); box(s, 9, 16, 31, 24, 2, 1);
+        float x = p == RB_LEFT ? 12.5f : p == RB_RIGHT ? 27.5f : 20, y = p == RB_UP ? 12.5f : p == RB_DOWN ? 27.5f : 20;
+        disc(s, x, y, 2.4f, 0);
+    }
+    return 1;
+}
+/* the button of the console font's character `code` as the prompts show it now, side x side RGBA; 0 = none */
+int prompts_picture(unsigned code, int side, uint8_t *rgba) {
+    int g = 0, family = nnpad_button_prompts(), by_letter = family > 1 && family < 4 && nnpad_prompts_by_letter();
+    while (g < NSEQ && SEQ[g] != code) g++;
+    if (g == NSEQ || side < 1) return 0;
+    g = g == G_PLUS2 ? G_PLUS : g == G_MINUS2 ? G_MINUS : g;
+    uint8_t rb[16];
+    int has_rb = family != 4 && nnpad_bind_live() && nnpad_bind_get(rb) && rb_valid(rb) && !rb_is_default(rb);
+    if (family == 3) {
+        int art = xbox_art_of(g, by_letter, has_rb ? rb : NULL);
+        float w, h;
+        if (art < 0) return 0;
+        xbox_art_ink(art, &w, &h);
+        xbox_art_draw(rgba, side, side, art, side / 2.f, side / 2.f, side * 0.94f / (w > h ? w : h));
+        return 1;
+    }
+    uint8_t *s = malloc(S * S);
+    int ok = s && button_shape(s, g, family, by_letter, has_rb ? rb : NULL);
+    const float part = 27, from = (CELL - part) / 2;           /* the middle of the cell, where the shapes are */
+    for (int y = 0; ok && y < side; y++) for (int x = 0; x < side; x++) {
+        int x0 = (int)((from + x * part / side) * SS), x1 = (int)((from + (x + 1) * part / side) * SS), y0 = (int)((from + y * part / side) * SS), y1 = (int)((from + (y + 1) * part / side) * SS), in = 0;
+        if (x1 <= x0) x1 = x0 + 1;
+        if (y1 <= y0) y1 = y0 + 1;
+        for (int j = y0; j < y1; j++) for (int i = x0; i < x1; i++) in += s[j * S + i];
+        uint8_t *p = rgba + ((size_t)y * side + x) * 4;
+        p[0] = p[1] = p[2] = 255; p[3] = (uint8_t)(in * 255 / ((x1 - x0) * (y1 - y0)));
+    }
+    free(s);
+    return ok;
+}
