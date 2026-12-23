@@ -20,6 +20,9 @@ from pathlib import Path
 import build
 import package
 
+# Where the container sees the work folder: programs keep the paths they were built from, and these name no one.
+INSIDE = Path("/release")
+
 
 def outside(release: build.Release, image_dir: Path) -> None:
     changed = subprocess.run(["git", "-C", build.ROOT, "status", "--porcelain"], check=True, capture_output=True, text=True).stdout
@@ -42,9 +45,10 @@ def outside(release: build.Release, image_dir: Path) -> None:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         build.run(["podman", "run", "--rm", "--name", container, *ubuntu_build_image.run_options("podman"), "-v",
-                   f"{release.work}:{release.work}", "-w", release.source, "-e", f"HOME={home}", tag,
+                   f"{release.work}:{INSIDE}", "-w", INSIDE / release.source.relative_to(release.work),
+                   "-e", f"HOME={INSIDE / home.name}", tag,
                    "python3", "scripts/release/release.py", release.system, "--version", release.version,
-                   "--work", release.work, "--jobs", str(release.jobs), "--inside"])
+                   "--work", INSIDE, "--jobs", str(release.jobs), "--inside"])
     finally:
         subprocess.run(["podman", "rm", "--force", "--ignore", "--time", "2", container], check=False, capture_output=True)
 
@@ -62,7 +66,7 @@ def inside(release: build.Release) -> None:
     made = (package.windows(release, folder, window, build.libusb(release), output) if release.windows
             else package.linux(release, folder, window, output))
     for path in made:
-        print(f"[release] {path} ({path.stat().st_size / 1e6:.1f} MB)")
+        print(f"[release] packages/{path.name} ({path.stat().st_size / 1e6:.1f} MB)")
 
 
 def main() -> int:
