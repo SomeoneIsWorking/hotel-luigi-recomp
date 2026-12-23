@@ -323,7 +323,8 @@ static void paint(int family, int by_letter, const uint8_t *rb) {
 #define FMT_ASTC4 0x87
 #define FMT_ASTC66 0x8b                               /* 6x6: the flat R alone */
 #define FMT_ASTC85 0x8c                               /* 8x5 texels a block: what the button models wear */
-typedef struct { uint64_t hash; uint8_t g; uint16_t x, y, w, h; uint8_t cut; } Icon;      /* the letter's box; cut: the symbol is a hole in a white disc */
+typedef struct { uint64_t hash; uint8_t g; uint16_t x, y, w, h; uint8_t cut; } Icon;      /* the letter's box; cut: the symbol is a hole in a white disc, or CAP: the box is a cap's, and what is around it stays */
+enum { CAP = 2 };
 static const Icon ICONS[] = {                               /* the entries of one picture follow each other */
     {0x06ffb48253c64b6eull, G_Y, 21, 19, 20, 28, 0},
     {0x110fa4f6150eeba1ull, G_ZL, 16, 23, 32, 22, 0},
@@ -384,6 +385,8 @@ static const Icon ICONS[] = {                               /* the entries of on
     {0x8b31c21feb3145bcull, G_SL, 0, 0, 0, 0, 0}, {0x017df41724bfb187ull, G_SL, 0, 0, 0, 0, 0}, {0xefcf5b16130edc73ull, G_SL, 0, 0, 0, 0, 0},
     {0x39354f3acfd806c2ull, G_SR, 0, 0, 0, 0, 0}, {0x4ac7cc7305f0f29bull, G_SR, 0, 0, 0, 0, 0}, {0xaceddacecffd6f26ull, G_SR, 0, 0, 0, 0, 0},
     {0x4294523390939d15ull, G_STICK, 0, 0, 0, 0, 0}, {0xce074715bc5ba757ull, G_STICK_L, 0, 0, 0, 0, 0},
+    {0x4a1d0745cdb59296ull, G_STICK_L, 38, 40, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 208, 0, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 406, 7, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 80, 209, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 240, 236, 92, 92, CAP},      /* 512 x 512: the stick held each way */
+    {0x4a1d0745cdb59296ull, G_STICK_L, 378, 250, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 3, 404, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 167, 379, 92, 92, CAP}, {0x4a1d0745cdb59296ull, G_STICK_L, 344, 351, 92, 92, CAP},
     {0x17184702404f96c2ull, G_PRESS, 0, 0, 0, 0, 0}, {0xc070c5480853c600ull, G_PRESS_R, 0, 0, 0, 0, 0},
     {0xea7517269e7b3bfdull, G_HOME, 0, 0, 0, 0, 0},
     {0x751724b07226e810ull, DOT_R, 0, 0, 0, 0, 0}, {0xb5fae7027f60fdb2ull, DOT_R, 0, 0, 0, 0, 0}, {0xefda1f1e98548ca1ull, DOT_R, 0, 0, 0, 0, 0},
@@ -635,6 +638,7 @@ static const Cap CAPS[] = {
 /* the box of the cap under a letter: the shape around it that is not see-through; the whole picture's when there is no
  * letter. 0 = none, 2 = what is around the letter stays */
 static int cap_box(const uint8_t *was, int w, int h, const Icon *ic, int *b) {
+    if (ic->cut == CAP) { b[0] = ic->x; b[1] = ic->y; b[2] = ic->x + ic->w; b[3] = ic->y + ic->h; return 2; }
     for (const Cap *c = CAPS; c < CAPS + sizeof CAPS / sizeof CAPS[0]; c++) if (c->hash == ic->hash && (c->letter_x == ic->x || !c->letter_x)) {
         b[0] = c->letter_x ? c->x : ic->x + ic->w / 2 - c->w / 2; b[1] = c->letter_x ? c->y : ic->y + ic->h / 2 - c->h / 2;
         b[2] = b[0] + c->w; b[3] = b[1] + c->h;
@@ -676,7 +680,7 @@ static void replace_cap(uint8_t *rgba, const uint8_t *was, int w, int h, const I
         cy = cy < side * ih / 2 + 1 ? side * ih / 2 + 1 : cy > h - 1 - side * ih / 2 ? h - 1 - side * ih / 2 : cy;
     } else {                                                 /* by the cap's width alone: a cap pressed down is lower, not smaller */
         side = cw / (ih > iw ? ih * 1.18f : iw);
-        cy = c[1] + (ch < cw * .92f ? ch : cw * .92f) / 2;
+        cy = c[1] + (ch < cw * .92f || ic->cut == CAP ? ch : cw * .92f) / 2;
     }
     int keep = found == 2 || was[3] == 255;                  /* a model's texture has no see-through border to clear to */
     for (int y = c[1] > 4 ? c[1] - 4 : 0; !keep && y < c[3] + 4 && y < h; y++) {
