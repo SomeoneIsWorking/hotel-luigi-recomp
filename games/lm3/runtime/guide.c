@@ -284,8 +284,8 @@ static void go(int dir) {                                  /* to the nearest lin
         int across = dir == LEFT || dir == RIGHT;
         float over = across ? fmaxf(a[1], b[1]) - fminf(a[1] + a[3], b[1] + b[3]) : fmaxf(a[0], b[0]) - fminf(a[0] + a[2], b[0] + b[2]);      /* below 0: they face each other */
         if (along < 20 || (across && over >= 0)) continue;
-        float far = along + (over > 0 ? over * 3 : 0) + fabsf(across ? dy : dx) * 0.2f;
-        if (far < best) { best = far; to = n; }
+        float cost = along + (over > 0 ? over * 3 : 0) + fabsf(across ? dy : dx) * 0.2f;
+        if (cost < best) { best = cost; to = n; }
     }
     focus(to, 0);
 }
