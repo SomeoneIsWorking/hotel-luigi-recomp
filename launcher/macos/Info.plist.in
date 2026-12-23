@@ -2,9 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleName</key><string>Hotel Luigi</string>
-	<key>CFBundleDisplayName</key><string>Hotel Luigi</string>
-	<key>CFBundleIdentifier</key><string>hotel-luigi</string>
+	<key>CFBundleName</key><string>@PRODUCT_NAME@</string>
+	<key>CFBundleDisplayName</key><string>@PRODUCT_NAME@</string>
+	<key>CFBundleIdentifier</key><string>io.github.someoneisworking.@PRODUCT_ID@</string>
 	<key>CFBundleExecutable</key><string>hotel-luigi-game</string>
 	<key>CFBundleIconFile</key><string>hotel-luigi-game</string>
 	<key>CFBundlePackageType</key><string>APPL</string>

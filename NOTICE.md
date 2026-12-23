@@ -1,5 +1,8 @@
 # Notices and attribution
 
+Luigi's Mansion 3 Revamped is a fork of [Hotel Luigi](https://github.com/Zexyen/Hotel-Luigi) by Zexyen (GPL-3.0), changed since
+2026-12 by SomeoneIsWorking; the commits say what changed and when. Hotel Luigi's notice follows.
+
 Affogato is the shared base taken out of Witch Time (https://github.com/Zexyen/Witch-Time), without its game. Witch Time (called b3recomp until 2026-10-27) is a copy of B2recomp @7725c57 adapted to Bayonetta 3; changes for it are marked
 `[witchtime]` in the code. B2recomp's notice follows unchanged.
 

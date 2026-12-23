@@ -1,9 +1,8 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Hotel Luigi",
-  "handles_discord_presence": true,
-  "repo": "Zexyen/Hotel-Luigi",
+  "name": "Luigi's Mansion 3 Revamped",
+  "repo": "SomeoneIsWorking/hotel-luigi-recomp",
   "inputs": [
     {
       "id": "game",
@@ -35,7 +34,7 @@
     }
   ],
   "prepare": {
-    "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
+    "program": ["Luigis-Mansion-3-Revamped-x86_64.AppImage", "AppRun", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
     "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
@@ -71,7 +70,7 @@
     ]
   },
   "start": {
-    "program": ["Hotel-Luigi-x86_64.AppImage", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
+    "program": ["Luigis-Mansion-3-Revamped-x86_64.AppImage", "AppRun", "build/hotel-luigi-game.exe", "build/hotel-luigi-game"],
     "args": ["--play"]
   },
   "system": {

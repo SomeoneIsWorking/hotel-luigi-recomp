@@ -1,17 +1,19 @@
-# Hotel-Luigi
-
-<p align="center"><img src="docs/logo/hotel-luigi-lockup.svg" alt="Hotel Luigi logo" width="440"></p>
-
-<p align="center">
-  <a href="https://github.com/Zexyen/Hotel-Luigi/releases">
-    <img src="https://img.shields.io/github/downloads/Zexyen/Hotel-Luigi/total" alt="GitHub Downloads (all assets, all releases)">
-  </a>
-  <a href="https://discord.gg/HtNpZzJgSq">
-    <img src="https://img.shields.io/badge/Discord-Zexcomps-5865F2?logo=discord&logoColor=white" alt="Join the Zexcomps Discord">
-  </a>
-</p>
+# Luigi's Mansion 3 Revamped
 
 <p align="center"><a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a></p>
+
+A version of [Hotel Luigi](https://github.com/Zexyen/Hotel-Luigi) by [Zexyen](https://github.com/Zexyen) that makes the port feel like part
+of the game. Hotel Luigi does the hard work of bringing the game to the PC; this version adds:
+
+- **Settings in the game:** *PC Settings* in the game's own Settings, in its look, instead of a panel over the picture.
+- **Xbox buttons everywhere:** real button pictures in hints, dialogs, the map, the Controls page and over things to use, changing with the
+  controller in use. Every button can be moved in the settings, and so can every key.
+- **The Guide opens:** the pause menu's Guide shows the game's own pages, with the buttons in use.
+- **Two controllers without a detour:** the game's co-op dialog asks for the second one, and a page says whose controller is whose.
+- **Upscaling and frame rate** are offered as what the graphics card can run.
+
+It is not affiliated with Hotel Luigi. Please report problems of this version [here](https://github.com/SomeoneIsWorking/hotel-luigi-recomp/issues), not there.
+Built with AI assistance (Claude and other LLMs).
 
 A native PC port of *Luigi's Mansion 3*, built by static recompilation: the Switch binary's ARM64 code is translated to C
 on your PC, compiled, and linked against a native runtime (Vulkan 1.3 for the GPU; SDL3 for windowing, audio, and
@@ -43,7 +45,7 @@ menu):
 - **Online & LAN ScareScraper multiplayer:** bridges ScareScraper Local Wireless (`nn::ldn` + PIA) over Steam Lobbies & Steam Networking Messages (Valve SDR relay, dynamically loaded `libsteam_api.so` / `steam_api64.dll`, default AppID 480) or local UDP LAN (`multiplayer = steam | lan | off`, in *PC Settings* > *ScareScraper* or `config/graphics.ini`; see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md))
 - **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `config/graphics.ini`, or `HL_LANGUAGE`
 - **Mods:** emulator-style code patches (`.pchtxt`, `.ips`) applied at build time and data mods (`romfs/` folders) loaded at startup
-- **Discord Rich Presence:** shows your current floor, room, and money when Discord is running (`HL_DISCORD=0` disables it; `HL_DISCORD_APP_ID=<id>` uses a custom Discord app)
+- **Discord Rich Presence:** off in this version; `HL_DISCORD_APP_ID=<id>` shows your current floor, room and money through a Discord application of your own
 
 ## What you dump from your own console
 
@@ -78,7 +80,7 @@ The game is not distributed here in any form, and will not be. Do not ask for it
 
 ### Using RecompLauncher (recommended)
 
-[RecompLauncher](https://recomplauncher.com) handles setup end to end: download Hotel Luigi, point it at your copy (an
+[RecompLauncher](https://recomplauncher.com) handles setup end to end: download the port, point it at your copy (an
 `.xci`/`.nsp` with update and `prod.keys`, or an extracted dump folder), let it build, and play.
 
 ### Using a standalone release
@@ -86,7 +88,7 @@ The game is not distributed here in any form, and will not be. Do not ask for it
 Release archives bundle everything needed to build and play (the launcher, `hlbuild`, the prebuilt runtime, `clang`,
 and `lld`), so no compiler or Python installation is required.
 
-1. Download the archive for your OS from the [releases page](https://github.com/Zexyen/Hotel-Luigi/releases):
+1. Download the archive for your OS from the [releases page](https://github.com/SomeoneIsWorking/hotel-luigi-recomp/releases):
    - **Windows:** unpack the `.zip` and run `hotel-luigi-game.exe`.
    - **Linux:** unpack the `.tar.gz` and run `./hotel-luigi-game`, or run the `.AppImage` directly.
 2. Point the launcher at your extracted dump folder and start the build. The build has five stages (compiling is the
@@ -112,7 +114,7 @@ and `lld`), so no compiler or Python installation is required.
 
 - **Unpacked release folder:** the build (~8–9 GB including game data), `config/`, `mods/`, saves (`build/userdata`),
   caches, and logs (`build/run`) live inside the release folder.
-- **Linux `.AppImage`:** when run directly as a single file, writable data is stored in `~/.local/share/hotel-luigi`.
+- **Linux `.AppImage`:** when run directly as a single file, writable data is stored in `~/.local/share/luigis-mansion-3-revamped`.
 - **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep all
   writable files in that folder instead.
 
@@ -195,7 +197,7 @@ pass criteria.
 
 GPL-3.0 ([`LICENSE`](LICENSE)). The runtime and lifter descend from [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp)
 by Denkishi, by way of B2recomp by [K0NL](https://github.com/K0NL) and
-[Witch Time](https://github.com/Zexyen/Witch-Time), whose shared base this repository is built on.
+[Witch Time](https://github.com/Zexyen/Witch-Time), whose shared base Hotel Luigi is built on. This repository is a fork of [Hotel Luigi](https://github.com/Zexyen/Hotel-Luigi) by Zexyen.
 [`NOTICE.md`](NOTICE.md) lists copied files, origins, licences, and third-party components.
 
 Not affiliated with or endorsed by Nintendo or Next Level Games. *Luigi's Mansion* is a trademark of Nintendo. This

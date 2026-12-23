@@ -30,7 +30,7 @@
 #include <unistd.h>
 #endif
 
-static const char APP_ID[] = "1571944462840496240";       /* the project's Discord application (discord.com/developers/applications): its name is the "Playing ..." line */
+static const char APP_ID[] = "";       /* none: upstream's Discord application is Hotel Luigi's own, and its name is the "Playing ..." line */
 
 #define G(off) (GUEST_BASE + (uint64_t)(off))
 #define OBJECTS G(0x18868e0)

@@ -53,6 +53,12 @@ target_include_directories(hotel-luigi-game PRIVATE src src/shim "${RMLUI_BACKEN
 # gpu_vendors.cpp: the Vulkan headers only; the loader is SDL's (SDL_Vulkan_LoadLibrary)
 find_path(VULKAN_HEADERS vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include" REQUIRED)
 target_include_directories(hotel-luigi-game PRIVATE "${VULKAN_HEADERS}")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/product.h" PRODUCT_LINES REGEX "^#define PRODUCT_(NAME|ID) ")
+foreach(line IN LISTS PRODUCT_LINES)
+	string(REGEX MATCH "^#define (PRODUCT_[A-Z]+) \"([^\"]*)\"" _ "${line}")
+	set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+endforeach()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../runtime/product.h")
 set(HL_VERSION "dev build" CACHE STRING "The version shown in the launcher (release builds pass the tag, e.g. v0.1.0)")
 target_compile_definitions(hotel-luigi-game PRIVATE RMLUI_SDL_VERSION_MAJOR=3 HL_VERSION="${HL_VERSION}")
 target_link_libraries(hotel-luigi-game PRIVATE RmlUi::Core SDL3::SDL3 ${CMAKE_DL_LIBS})
@@ -66,11 +72,11 @@ endif()
 set_target_properties(hotel-luigi-game PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../build"
 	BUILD_RPATH "${HL_ORIGIN}")
 if(APPLE)
-	# build/Hotel Luigi.app: the same program in a bundle, for Finder and the Dock (macos/make_app.sh)
+	# build/<PRODUCT_NAME>.app: the same program in a bundle, for Finder and the Dock (macos/make_app.sh)
 	configure_file(macos/Info.plist.in "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" @ONLY)
 	add_custom_command(TARGET hotel-luigi-game POST_BUILD
 		COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/macos/make_app.sh" "$<TARGET_FILE:hotel-luigi-game>" "${CMAKE_CURRENT_BINARY_DIR}/Info.plist"
-			"${CMAKE_CURRENT_SOURCE_DIR}/ui/img/icon.png" "${CMAKE_CURRENT_SOURCE_DIR}/../build/Hotel Luigi.app"
+			"${CMAKE_CURRENT_SOURCE_DIR}/ui/img/icon.png" "${CMAKE_CURRENT_SOURCE_DIR}/../build/${PRODUCT_NAME}.app"
 		VERBATIM)
 endif()
 if(WIN32)

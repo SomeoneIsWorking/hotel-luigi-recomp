@@ -13,6 +13,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "gfx_options.h"           /* [Recomps#1] graphics.ini read before the game starts (frame_rate) */
+#include "product.h"
 #include "mp_net.h"                /* online & LAN multiplayer (Steamworks / LAN LDN + virtual UDP) */
 
 #include "image_layout.h"          /* [Recomps#1] entry points of our main, by exported name */
@@ -300,7 +301,7 @@ static int b3_main(int argc, char **argv) {
 #ifdef __linux__
     prctl(PR_SET_NAME, "Hotel Luigi");          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
 #endif
-    SDL_SetAppMetadata("Hotel Luigi", NULL, "hotelluigi");   /* [witchtime] window / audio stream / taskbar name; app id hotelluigi */
+    SDL_SetAppMetadata(PRODUCT_NAME, NULL, PRODUCT_ID);   /* [witchtime] window / audio stream / taskbar name */
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */
         int nnhid_pad_selftest(void), nnpad_tool(int, char **);
         int tool;

@@ -5,12 +5,12 @@
 #include <string>
 #include <vector>
 
-// The project as the player sees it: the name in the window title, the screens, the shortcut and messages; the id of
-// its windows and desktop entry; the GitHub repository whose releases the launcher updates itself from ("owner/name";
-// empty: it never looks). A project made from the template sets these three.
-#define APP_NAME "Hotel Luigi"
-#define APP_ID "recomp"
-#define UPDATE_REPO "Zexyen/Hotel-Luigi"
+// The product as the player sees it, the id of its windows and desktop entry, and the repository whose releases the launcher
+// updates itself from ("owner/name"; empty: it never looks)
+#include "../../runtime/product.h"
+#define APP_NAME PRODUCT_NAME
+#define APP_ID PRODUCT_ID
+#define UPDATE_REPO PRODUCT_REPO
 // this program's file name, in build/ and (a release) at the top of the folder
 #define LAUNCHER_NAME "hotel-luigi-game"
 

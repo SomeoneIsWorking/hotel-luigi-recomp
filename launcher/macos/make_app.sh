@@ -1,8 +1,8 @@
 #!/bin/sh
-# Hotel Luigi.app (APP_NAME, src/platform.h; the names are also in Info.plist.in) beside the launcher it was built with (launcher/CMakeLists.txt, macOS): Finder and the Dock start a
+# <PRODUCT_NAME>.app (runtime/product.h) beside the launcher it was built with (launcher/CMakeLists.txt, macOS): Finder and the Dock start a
 # bundle, not a bare program. The program inside is a copy of build/hotel-luigi-game, which finds the repository from
 # the bundle's place (Paths::find), so the bundle stays in build/; drag it to the Dock, or make an alias of it.
-#     make_app.sh <build/hotel-luigi-game> <Info.plist> <icon.png> <build/Hotel Luigi.app>
+#     make_app.sh <build/hotel-luigi-game> <Info.plist> <icon.png> <build/PRODUCT_NAME.app>
 set -e
 exe=$1 plist=$2 icon=$3 app=$4
 rm -rf "$app"

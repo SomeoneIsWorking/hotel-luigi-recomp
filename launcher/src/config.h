@@ -42,7 +42,7 @@ std::vector<ModEntry> list_mods(const Paths& paths, const std::string& mods_dir,
 
 bool file_exists(const std::string& path);
 bool writable(const std::string& dir);
-// where a program keeps its files for this user: ~/.local/share/hotel-luigi, %LOCALAPPDATA%/hotel-luigi, ...
+// where a program keeps its files for this user: ~/.local/share/<PRODUCT_ID>, %LOCALAPPDATA%/<PRODUCT_ID>, ... (runtime/product.h)
 std::string user_data_dir();
 // The build tool and the arguments before a command's own: hlbuild (tools/hlbuild; the release ships it in build/).
 // Empty in a checkout where it was never built: NO_BUILD_TOOL is what to tell the player. command: "setup", "mods-tree"...

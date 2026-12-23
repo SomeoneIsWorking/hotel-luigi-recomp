@@ -174,7 +174,7 @@ std::string user_data_dir()
 #else
 	std::string d = (v = std::getenv("XDG_DATA_HOME")) && v[0] ? v : std::string((v = std::getenv("HOME")) ? v : ".") + "/.local/share";
 #endif
-	return d + "/hotel-luigi";
+	return d + "/" PRODUCT_ID;
 }
 
 std::string ini_get(const std::string& file, const std::string& section, const std::string& key, const std::string& def)
