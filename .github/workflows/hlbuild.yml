@@ -7,7 +7,7 @@ name: hlbuild
 on:
   pull_request:
     paths: ['tools/hlbuild/**', 'lifter/**', 'games/**', 'runtime/gen_static/**', 'runtime/freestanding/**',
-            'runtime/*.h', 'runtime/mx_translate.c', 'runtime/tex_decode.c', 'runtime/tex_pack.c', 'tests/bc7_encode_test.c', 'tests/tex_pack_test.c', 'tests/plat_hash_test.c', 'tests/mx_loop_guard_test.c', 'tests/mx_quad_test.c', 'tests/mx_prev_test.c', 'tests/mv_match_test.c', 'tests/language_pick_test.c', 'tests/rebind_test.c', 'tools/lifter-check/**', '.gitattributes', '.github/workflows/hlbuild.yml']
+            'runtime/*.h', 'runtime/mx_translate.c', 'runtime/tex_decode.c', 'runtime/tex_pack.c', 'runtime/mp_net.c', 'tests/bc7_encode_test.c', 'tests/tex_pack_test.c', 'tests/plat_hash_test.c', 'tests/mx_loop_guard_test.c', 'tests/mx_quad_test.c', 'tests/mx_nan_test.c', 'tests/mx_prev_test.c', 'tests/mv_match_test.c', 'tests/language_pick_test.c', 'tests/ss_timer_test.c', 'tests/rebind_test.c', 'tests/mp_net_test.c', 'tools/lifter-check/**', '.gitattributes', '.github/workflows/hlbuild.yml']
   workflow_dispatch:
 
 jobs:
@@ -67,6 +67,11 @@ jobs:
           clang -O2 -Wall -I runtime tests/mx_quad_test.c runtime/mx_translate.c -o "$RUNNER_TEMP/mx_quad_test"
           "$RUNNER_TEMP/mx_quad_test"
 
+      - name: Maxwell float NaN / FMZ / .SAT semantics (runtime/mx_translate.c, issue 232)
+        run: |
+          clang -O2 -Wall -I runtime tests/mx_nan_test.c runtime/mx_translate.c -ldl -lm -o "$RUNNER_TEMP/mx_nan_test"
+          "$RUNNER_TEMP/mx_nan_test"
+
       - name: The depth pyramid at a resolution scale and FSR's dither phases (runtime/rs_pyramid.h, runtime/fsr_dither.h)
         run: |
           clang -O2 -Wall -I runtime tests/rs_pyramid_test.c -o "$RUNNER_TEMP/rs_pyramid_test"
@@ -79,10 +84,20 @@ jobs:
           clang -O2 -Wall -I games/lm3/runtime tests/language_pick_test.c -o "$RUNNER_TEMP/language_pick_test"
           "$RUNNER_TEMP/language_pick_test"
 
+      - name: ScareScraper timer off (games/lm3/runtime/ss_timer.h)
+        run: |
+          clang -O2 -Wall -I games/lm3/runtime tests/ss_timer_test.c -o "$RUNNER_TEMP/ss_timer_test" -lm
+          "$RUNNER_TEMP/ss_timer_test"
+
       - name: Gameplay controller button rebinding (runtime/rebind.h)
         run: |
           clang -O2 -Wall -Wextra -I runtime tests/rebind_test.c -o "$RUNNER_TEMP/rebind_test"
           "$RUNNER_TEMP/rebind_test"
+
+      - name: Online & LAN multiplayer LDN/UDP transport (runtime/mp_net.c)
+        run: |
+          clang -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -DMP_NET_STANDALONE -D'__declspec(x)=' -I runtime/posix -I runtime tests/mp_net_test.c runtime/mp_net.c runtime/plat_posix.c -lpthread -ldl -o "$RUNNER_TEMP/mp_net_test"
+          "$RUNNER_TEMP/mp_net_test"
 
   lifter-check:
     # the shipped lifter against Unicorn: random words of the forms added to the lifter, run in Unicorn and as their lifted C

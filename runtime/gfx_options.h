@@ -15,8 +15,7 @@ typedef struct {
     int overlay;             /* 1: frame rate and frame time on the picture (pcmenu.c pcmenu_perf), in the title bar and a "frame-time:" log line every second */
     int shader_skip;         /* shader_wait: 0 hold (a draw waits for its shader or pipeline: the frame is late), 1 skip (near a fight the draw is left out until they are ready; nvn_vk_m4.c skip_on; env HL_VK_NOHOLD wins) */
     int bc7_textures;       /* #54: 1 (default) = textures from `hlbuild textures`' pack where it has them (nvn_gl.c pack_on); env HL_BC7_TEXTURES wins */
-    int profile;            /* 0 custom (the keys as written), 1 low: scale, aniso and present are set by the profile (gfx_options.c) */
-    int shader_prepare;     /* track V session 14 (appended: older objects keep their offsets): 0 first_run (the game is held at its first frame until every shader of the game's data is prepared, once per GPU + driver), 1 background (as before), 2 off;  env HL_VK_PREPARE wins */
+    int shader_prepare;     /* track V session 14: 0 first_run (the game is held at its first frame until every shader of the game's data is prepared, once per GPU + driver), 1 background (as before), 2 off;  env HL_VK_PREPARE wins */
     int aspect_stretch;     /* [Recomps#1] aspect = keep (0, default: the picture keeps its shape, black bars on a wider or taller
                                window, e.g. an ultrawide monitor) | stretch (1: it fills the window); nvn_vk_draw.c present (Vulkan) */
     int frame_rate;         /* [lm3] frame_rate = 30 .. 960 (30 = the game as made; above 30 paced by gfx_pace_rate: lm3_imports.c lm3_image_options, display.c display_set_interval) */
@@ -35,6 +34,8 @@ typedef struct {
     int hud_centre;         /* [witchtime] hud_area = screen (0: wider than 16:9 the HUD's corners go to the screen's edges) | 16:9 (1: kept in the middle);
                              * handed on as RECOMPS_HUD_CENTRE=1 (game_shim_eh.c h_ui_element) */
     int hide_hud;           /* [lm3] hud = on | off (1: no health, money or map in story play; game_shim_eh.c hud_hidden through lm3_imports.c), live (#118) */
+    int ss_timer_off;       /* [lm3] scarescraper_timer = on | off (1: the ScareScraper floor clock stands still; game_shim_eh.c h_tt_update through lm3_imports.c), live (#188) */
+    int ss_traps_off;       /* [lm3] scarescraper_traps = on | off (1: with one player on this PC, ScareScraper traps let go at once; game_shim_eh.c h_trap_release_secs / h_mimic_spit), live (#188) */
     int upscaler_provider;  /* upscaler = off (0) | fsr3 (1) | dlss (2) | fsr4 (3) | xess (4); env HL_UPSCALER wins */
     int upscaler_preset;    /* upscaler_preset = native (0) | quality | balanced | performance | ultra_performance (4); env HL_UPSCALER_PRESET wins */
     int upscaler;           /* [witchtime] issue 118: the two above as one mode: off (0) | 1..5 FSR 3.1 (native AA .. ultra performance) | 6..10 DLSS (DLAA .. ultra performance)
@@ -50,6 +51,12 @@ typedef struct {
     float volume;           /* volume = 0 .. 200 in the file, 0 .. 2 here (1 = the game's own level; above it loud passages can clip); live (nnaudio.c convert) */
     float shadow_scale;     /* [lm3] issue 106: shadow map resolution multiplier (1, 2, 4; Vulkan: nvn_vk_draw.c rs_shadow_scale; env HL_SHADOW_SCALE wins) */
     int ray_tracing;        /* [hotelluigi] ray_tracing = off (0) | path_tracing (1) | hybrid (2); Vulkan hardware RT (experimental); env HL_RAY_TRACING wins */
+    int hud_upscale;        /* [hotelluigi] hud_upscale = off (0, default) | 2x (2) | 4x (4); nvn_vk_hudup.c (env HL_HUD_UPSCALE wins) */
+    int multiplayer;        /* [hotelluigi] multiplayer = off (0) | steam (1, default) | lan (2); env HL_MULTIPLAYER wins */
+    int steam_lobby_privacy;/* [hotelluigi] steam_lobby_privacy = friends (0, default) | public (1) | private (2) */
+    int steam_appid;        /* [hotelluigi] steam_appid = 480 (Spacewar default); env HL_STEAM_APPID wins */
+    int lan_port;           /* [hotelluigi] lan_port = 39876 (default); env HL_LAN_PORT wins */
+    char lan_host[128];     /* [hotelluigi] lan_host = "" (optional direct LAN host ip[:port]); env HL_LAN_HOST wins */
 } GfxOptions;
 const GfxOptions *gfx_options(void);      /* any thread; read once (the file is written with defaults when it does not exist) */
 int gfx_pace_rate(void);                  /* [Recomps#1] the rate display.c paces the game at: 60, or frame_rate above 60 (HL_PACE_120=0: 60 and the lifted limiter) */
@@ -58,4 +65,12 @@ void gfx_aspect_window(int w, int h);     /* [witchtime] aspect_ratio = auto: th
 void gfx_window_size(int mw, int mh, int *w, int *h);      /* [lm3] the windowed client size: the picture's shape, inside the screen's free area mw x mh */
 int gfx_ini_get(const char *key, char *out, size_t n);      /* [witchtime] graphics.ini's value of a key as the reader sees it; 0 = not in the file */
 int gfx_option_set(const char *key, const char *val);     /* [witchtime] rewrite the key in graphics.ini (comments and other keys kept), take over the live keys; 0 = not written */
+#define GFX_PRESET_COUNT 4
+typedef struct {
+    const char *id, *label;
+    const char *resolution_scale, *shadow_scale, *hud_upscale, *deband;      /* (no model_lod: nothing reads it in this game) */
+} GfxPreset;
+extern const GfxPreset gfx_presets[GFX_PRESET_COUNT];     /* [moonriver] #133: Low / Medium / High / Ultra; they set keys, they never lock them */
+int gfx_preset_match(const GfxOptions *o);                /* [moonriver] #133: 0 .. GFX_PRESET_COUNT - 1 when o is a preset's values, else -1 (Custom) */
+int gfx_preset_apply(int preset);                         /* [moonriver] #133: a preset's keys written to graphics.ini and taken over live; 0 = not written */
 #endif

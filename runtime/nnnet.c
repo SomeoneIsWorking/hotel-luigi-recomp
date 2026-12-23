@@ -34,6 +34,7 @@
 #include <windows.h>
 #include <wincrypt.h>
 #include "sdklift.h"
+#include "mp_net.h"
 
 #pragma comment(lib, "ws2_32.lib")
 

@@ -203,7 +203,7 @@ static void rows_init(void) {                              /* the first opening:
         else if (r->apply == A_QUIT || !gfx_ini_get(r->key, v, sizeof v)) snprintf(v, sizeof v, "%s", r->dflt);
         if ((g_cur[i] = find_val(i, v)) < 0) snprintf(g_raw[i], sizeof g_raw[i], "%s", v);
         g_start[i] = g_cur[i];
-        g_locked[i] = g_env_set[i] || (gfx_options()->profile == 1 && !strcmp(r->key, "resolution_scale"));      /* (profile = low sets it) */
+        g_locked[i] = g_env_set[i];
     }
     g_inited = 1;
 }

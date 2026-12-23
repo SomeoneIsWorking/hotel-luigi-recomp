@@ -29,6 +29,8 @@ pub const EXPORTS: &[&str] = &[
     "game_port_pages",
     "game_hints",
     "game_hints_turn",
+    "game_ss_timer_off",
+    "game_ss_traps_off",
 ];
 
 // ---- the one version this port handles
@@ -108,6 +110,12 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x71000a38a0, "coop_open"),
     (0x71000a19c0, "dialog_run"),
     (0x71000a1df0, "dialog_event"),
+    // the ScareScraper floor manager's per-frame update (one direct call, from 0x710073cd28): graphics.ini
+    // scarescraper_timer = off gives back what its countdown takes, so the floor clock stands still (#188)
+    (0x71006a6f90, "tt_update"),
+    // scarescraper_traps = off: with one player on this PC, ScareScraper traps let go at once (#188)
+    (0x71003a65d0, "trap_release_secs"),
+    (0x7100207920, "mimic_spit"),
     // the job system's "try to run one job" (0x71007a4354, 0x71007a9184, 0x71007a963c, 0x71007a9d0c): a try that ran
     // nothing but says "try again now" is a poll, and back-to-back polls go through the idle backoff
     (0x71007a91e0, "job_try"),

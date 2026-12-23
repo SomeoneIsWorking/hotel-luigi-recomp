@@ -708,3 +708,4 @@ unsigned nvn_vk_gpu_vendor(void) { return V.props.vendorID; }   /* pcmenu.c: the
 #include "nvn_vk_fgn.c"                                    /* [hotelluigi] plan 0006: AMD FSR frame generation from its GLSL */
 #endif
 #include "nvn_vk_rt.c"                                     /* [hotelluigi] HL_RAY_TRACING=1: hardware ray-traced ambient occlusion (experimental) */
+#include "nvn_vk_hudup.c"                                  /* [hotelluigi] GPU neural/EASU HUD texture upscaler (from Moon River #107) */

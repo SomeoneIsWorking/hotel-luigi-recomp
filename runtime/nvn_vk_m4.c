@@ -29,7 +29,7 @@ typedef struct VStage {
     int early;                                     /* fragment: MxOut.early_tests (2: a draw whose alpha test or alpha-to-coverage can discard takes the MX_FO_NO_EARLY variant) */
     uint64_t tbind_hash; int tbind_ok;             /* cached Set-1 binding-number hash for g_tset lookup */
 } VStage;
-#define MX_VK_VERSION 24u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
+#define MX_VK_VERSION 25u                        /* part of every hash: change it when mx_translate's Vulkan text or these records change */
 typedef struct { uint32_t magic; int32_t stage, code_len; uint32_t key[4], fo; uint64_t spv, hb; uint32_t cbufs, ssbos, ssbo_w, images, dep, tex_units, in_attr, out_attr; int32_t uses_alpha, nsmp; VSmp smp[64]; uint16_t img_fmt[8]; uint8_t img_type[8]; int32_t early; } StageRec;
 typedef struct { uint32_t magic, key[4], fo, dep, tex; uint64_t vh; } VarRec;      /* ..\cache\vk\stage\<stage>_<hb>.var: the variants of one code */
 #define STAGEREC_MAGIC (0x52545356u + MX_VK_VERSION)
@@ -146,6 +146,12 @@ static PFN_vkCmdSetSampleMaskEXT vkCmdSetSampleMaskEXT;
  *   FX_TONEMAP: PostProcessEnd (p01971), LM3's 3D-LUT tonemap into the window texture (reads upscaled output via fsr_up_view). */
 enum { FX_GRAIN = 1, FX_DOWN, FX_TAA_T0, FX_TAA_T1, FX_DOF, FX_TONEMAP };
 static int fsr_want(void);
+static int vk_notaa(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("HL_VK_NOTAA"); v = e && atoi(e) != 0; if (v) printf("nvn_vk: HL_VK_NOTAA=1: LM3 TemporalAAResolve bypassed (raw HDR pass-through)\n"); }
+    return v;
+}
+static int taa_bypass(void) { return fsr_want() || vk_notaa(); }
 static int stage_fx(Stage *st) {
     if (st->fx_code != st->code) {
         uint64_t h = fnv(0xcbf29ce484222325ULL ^ 1u, st->code, (size_t)st->code_len);
@@ -181,7 +187,7 @@ static int ssrc_of(SSrc *o, const Prog *p, int s) {
     o->stage = s; o->code = st->code; o->code_len = st->code_len; o->serial = p->serial; o->rs = s == 1 && RS_ON;
     int fx = s == 1 ? stage_fx((Stage *)st) : 0;
     o->nograin = s == 1 && gfx_options()->no_film_grain && fx == FX_GRAIN;
-    o->notaa = s == 1 && fsr_want() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
+    o->notaa = s == 1 && taa_bypass() && (fx == FX_TAA_T0 || fx == FX_TAA_T1) ? (fx == FX_TAA_T0 ? 1 : 2) : 0;
     o->hdr = s == 1 ? stage_hdr((Stage *)st) : 0;
     o->iout = s == 1 ? st->iout : 0;
     o->rtsh = s == 1 ? st->rtsh : 0; o->rtk = o->rtsh > 1 ? rt_bake() : 0.0f;           /* rtk: the bake it is made for, kept here as rs is; */ /* [hotelluigi] HL_RAY_TRACING=1: set by rt_draw: 1 a shadowed light's stage, 2 a material with light probes, 0x40 + unit a material with a lightmap at that unit */
@@ -223,6 +229,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->rtsh) { h = fnv(h, o->rtsh == 1 ? "rtsh2" : "rtbk3", 5); if (o->rtsh != 1) { h = fnv(h, &o->rtsh, sizeof o->rtsh); h = fnv(h, &o->rtk, 4); } }       /* [hotelluigi] nvn_vk_rt.c: another translation; without it the hash is the one it always was */
     if (o->notaa) h = fnv(h, "nt1", 3);        /* [hotelluigi] issue 96: LM3 TAA pass-through when upscaling is active */
     if (vk_lone_lane(o->stage)) h = fnv(h, "ll1", 3);      /* [witchtime] MxIn.lone_lane is another translation; where the GPU has subgroups in the stage the hash is the one it always was */
+    if (!mx_nanpreserve()) h = fnv(h, "np0", 3);           /* [issue 232] without SignedZeroInfNanPreserve 32 */
     if (o->rs) h = fnv(h, "rs5", 3);      /* track O: the fragment stages of a run with an internal resolution scale are another translation (MxIn.screen_scale); at 1.0 the hash is the one it always was */
     return fnv(h, &ver, 4);
 }
@@ -530,6 +537,16 @@ static void vstage_build(VStage *v, const SSrc *src) {
                 e.magic = STAGEREC_MAGIC; memcpy(e.key, v->key, 16); e.fo = v->fo; e.dep = v->dep; e.tex = v->tex_units; e.vh = v->h;
                 snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), s, (unsigned long long)v->hb);
                 if ((fp = fopen(path, "ab")) != NULL) { fwrite(&e, 1, sizeof e, fp); fclose(fp); }
+                if (s == 1 && src->iout) {         /* iout changes hb, so record it under the iout=0 base hash for variants_known on future runs */
+                    SSrc b0 = *src; b0.iout = 0;
+                    uint64_t hb0 = ssrc_hb(&b0);
+                    uint32_t have[8];
+                    int nh = 0, seen = 0;
+                    snprintf(path, sizeof path, "%s/stage/1_%016llx.iout", vkc_dir(), (unsigned long long)hb0);
+                    if ((fp = fopen(path, "rb")) != NULL) { nh = (int)fread(have, sizeof have[0], 8, fp); fclose(fp); }
+                    for (int ii = 0; ii < nh; ii++) if (have[ii] == src->iout) { seen = 1; break; }
+                    if (!seen && nh < 8 && (fp = fopen(path, "ab")) != NULL) { fwrite(&src->iout, sizeof src->iout, 1, fp); fclose(fp); }
+                }
             }
         }
     }
@@ -584,7 +601,7 @@ static VStage *vstage_get(Prog *p, int s, const uint32_t *key, uint32_t fo) {
     int how;
     if (!st->code) return NULL;
     if (s == 1 && stage_fx(st) == FX_GRAIN && st->nograin != gfx_options()->no_film_grain) { st->nograin = gfx_options()->no_film_grain; st->vk = v = NULL; }      /* issue 86: film_grain changed */
-    if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != fsr_want()) { st->notaa = fsr_want(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
+    if (s == 1 && (stage_fx(st) == FX_TAA_T0 || stage_fx(st) == FX_TAA_T1) && st->notaa != taa_bypass()) { st->notaa = taa_bypass(); st->vk = v = NULL; }      /* [hotelluigi] issue 96: upscaler toggled on/off */
     if (s == 1 && st->hdr != stage_hdr(st)) { st->hdr = stage_hdr(st); st->vk = v = NULL; }      /* [witchtime] HDR on or off, or another peak / white */
     if (s == 1 && st->iout != g_draw_iout) { st->iout = g_draw_iout; st->vk = v = NULL; }      /* [issue 131] the draw's targets changed between integer and not */
     if (s == 1 && st->rs_flips != g_rs_flips) { st->rs_flips = g_rs_flips; st->vk = v = NULL; }      /* [witchtime] the scale left or reached 1.0: the other translation (rs_apply) */
@@ -1237,7 +1254,7 @@ whole:;
     memset(ba, 0, sizeof ba);
     for (int i = 0; i < k->ncolor; i++) {
         const uint8_t *b = k->blend[i];
-        ba[i].blendEnable = k->blend_on >> i & 1; ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
+        ba[i].blendEnable = (k->blend_on >> i & 1) && k->cfmt[i] && fmt_can_blend((VkFormat)k->cfmt[i]); ba[i].colorWriteMask = D.has_eds3 ? 15 : (k->chanmask >> (i * 4)) & 15;
         ba[i].srcColorBlendFactor = blend_factor(b[0]); ba[i].dstColorBlendFactor = blend_factor(b[1]); ba[i].srcAlphaBlendFactor = blend_factor(b[2]); ba[i].dstAlphaBlendFactor = blend_factor(b[3]);
         ba[i].colorBlendOp = blend_op(b[4]); ba[i].alphaBlendOp = blend_op(b[5]);
     }
@@ -1308,13 +1325,33 @@ whole:;
  * Read at start by the workers. A predicted pipeline is written here only when a draw uses it. */
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRec;
 #define PIPEREC_MAGIC (0x31455049u + MX_VK_VERSION)
+typedef struct { uint32_t magic, kind, patch, pad; uint64_t vs_h, fs_h, gs_h, tcs_h, tes_h; PKey k; } ExtPipeRec;
+#define EXTPIPEREC_MAGIC (0x31505845u + MX_VK_VERSION) /* kind: 1 = GS, 2 = tess */
+static FILE *g_piperec_fp, *g_extpiperec_fp;
+static int g_piperec_dirty;
 static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     PipeRec r;
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    FILE *fp = fopen(vkc_file("pipes.bin"), "ab");
-    if (fp) { fwrite(&r, 1, sizeof r, fp); fclose(fp); }
+    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file("pipes.bin"), "ab");
+    if (g_piperec_fp) { fwrite(&r, 1, sizeof r, g_piperec_fp); g_piperec_dirty = 1; }
+}
+static void extpiperec_append(const PKey *k, VStage *vs, VStage *fs, VStage *gs, VStage *tcs, VStage *tes, uint32_t patch) {
+    ExtPipeRec r;
+    memset(&r, 0, sizeof r);
+    r.magic = EXTPIPEREC_MAGIC; r.kind = tcs ? 2u : 1u; r.patch = patch;
+    r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
+    r.gs_h = gs ? gs->h : 0; r.tcs_h = tcs ? tcs->h : 0; r.tes_h = tes ? tes->h : 0;
+    if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
+    if (!g_extpiperec_fp) g_extpiperec_fp = fopen(vkc_file("extpipes.bin"), "ab");
+    if (g_extpiperec_fp) { fwrite(&r, 1, sizeof r, g_extpiperec_fp); g_piperec_dirty = 1; }
+}
+static void piperec_flush(void) {
+    if (!g_piperec_dirty) return;
+    g_piperec_dirty = 0;
+    if (g_piperec_fp) fflush(g_piperec_fp);
+    if (g_extpiperec_fp) fflush(g_extpiperec_fp);
 }
 
 /* ---- prediction: pass signatures seen so far, and the stage pairs the game handed over */
@@ -1557,27 +1594,39 @@ static void warm_start(void) {                     /* after prep_start */
  * queues. shortcut: made at the draw (a hitch the first time; the driver's pipeline cache keeps it for the next run); upgrade to
  * the workers and pipes.bin if a game tessellates much more. */
 static Pipe *g_tpipes[64];
-/* A pipeline with a geometry stage (Luigi's Mansion 3), kept as the tessellated ones: made whole at its first draw. */
+static uint64_t gs_pipe_hash(const PKey *k, const VStage *gs) { return fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &gs->id, sizeof gs->id) ^ 0x6773u; }
+static uint64_t tess_pipe_hash(const PKey *k, const VStage *tcs, const VStage *tes, uint32_t patch) { return fnv(fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &tcs->id, sizeof tcs->id), &tes->id, sizeof tes->id) ^ patch; }
+/* A pipeline with a geometry stage (Luigi's Mansion 3): prewarmed from extpipes.bin and queued by look-ahead; falls back to building at the draw. */
 static Pipe *gs_pipe_get(const PKey *k, VStage *vs, VStage *gs, VStage *fs) {
-    uint64_t h = fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &gs->id, sizeof gs->id) ^ 0x6773u;
-    for (Pipe *p = g_tpipes[h & 63]; p; p = p->next) if (p->gs == gs && !p->tcs && p->fs == fs && p->vs == vs && !memcmp(&p->k, k, sizeof *k)) return p;
-    Pipe *p = calloc(1, sizeof *p);
-    p->k = *k; p->vs = vs; p->fs = fs; p->gs = gs; p->state = 1;
-    LONG64 t0 = tk();
-    pipe_build(p);
-    hold_note(H_PIPE_DRAW, tk() - t0);
-    p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p;
+    uint64_t h = gs_pipe_hash(k, gs);
+    int mine = 0, waited = 0;
+    LONG64 t0 = 0;
+    EnterCriticalSection(&g_sh_lock);
+    Pipe *p;
+    for (p = g_tpipes[h & 63]; p; p = p->next) if (p->gs == gs && !p->tcs && p->fs == fs && p->vs == vs && !memcmp(&p->k, k, sizeof *k)) break;
+    if (!p) { p = calloc(1, sizeof *p); p->k = *k; p->vs = vs; p->fs = fs; p->gs = gs; p->state = 1; p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p; mine = 1; }
+    else if (p->state == 0) { p->state = 1; mine = 1; }
+    else if (p->state == 1) { waited = 1; t0 = tk(); g_render_tid = GetCurrentThreadId(); workers_boost(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    LeaveCriticalSection(&g_sh_lock);
+    if (waited) { LONG64 dt = tk() - t0; hold_note(H_PIPE_WAIT, dt); g_tm[5] += dt; }
+    if (mine) { t0 = tk(); g_render_tid = GetCurrentThreadId(); pipe_build(p); LONG64 dt = tk() - t0; hold_note(H_PIPE_DRAW, dt); g_tm[5] += dt; }
+    if (!p->recorded) { extpiperec_append(k, vs, fs, gs, NULL, NULL, 0); p->recorded = 1; }
     return p;
 }
 static Pipe *tess_pipe_get(const PKey *k, VStage *vs, VStage *tcs, VStage *tes, VStage *fs, uint32_t patch) {
-    uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ULL, k, sizeof *k), &tcs->id, sizeof tcs->id), &tes->id, sizeof tes->id) ^ patch;
-    for (Pipe *p = g_tpipes[h & 63]; p; p = p->next) if (p->tcs == tcs && p->tes == tes && p->patch == patch && p->fs == fs && p->vs == vs && !memcmp(&p->k, k, sizeof *k)) return p;
-    Pipe *p = calloc(1, sizeof *p);
-    p->k = *k; p->vs = vs; p->fs = fs; p->tcs = tcs; p->tes = tes; p->patch = patch; p->state = 1;
-    LONG64 t0 = tk();
-    pipe_build(p);
-    hold_note(H_PIPE_DRAW, tk() - t0);
-    p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p;
+    uint64_t h = tess_pipe_hash(k, tcs, tes, patch);
+    int mine = 0, waited = 0;
+    LONG64 t0 = 0;
+    EnterCriticalSection(&g_sh_lock);
+    Pipe *p;
+    for (p = g_tpipes[h & 63]; p; p = p->next) if (p->tcs == tcs && p->tes == tes && p->patch == patch && p->fs == fs && p->vs == vs && !memcmp(&p->k, k, sizeof *k)) break;
+    if (!p) { p = calloc(1, sizeof *p); p->k = *k; p->vs = vs; p->fs = fs; p->tcs = tcs; p->tes = tes; p->patch = patch; p->state = 1; p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p; mine = 1; }
+    else if (p->state == 0) { p->state = 1; mine = 1; }
+    else if (p->state == 1) { waited = 1; t0 = tk(); g_render_tid = GetCurrentThreadId(); workers_boost(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    LeaveCriticalSection(&g_sh_lock);
+    if (waited) { LONG64 dt = tk() - t0; hold_note(H_PIPE_WAIT, dt); g_tm[5] += dt; }
+    if (mine) { t0 = tk(); g_render_tid = GetCurrentThreadId(); pipe_build(p); LONG64 dt = tk() - t0; hold_note(H_PIPE_DRAW, dt); g_tm[5] += dt; }
+    if (!p->recorded) { extpiperec_append(k, vs, fs, NULL, tcs, tes, patch); p->recorded = 1; }
     return p;
 }
 static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
@@ -1611,7 +1660,7 @@ static Pipe *pipe_get(const PKey *k, VStage *vs, VStage *fs) {
     }
     if (!p) { p = pipe_new(k, vs, fs, h, 1); mine = 1; }
     else if (p->state == 0) { p->state = 1; mine = 1; was_queued = 1; }          /* queued, no worker has begun: made here rather than waited for behind the queue */
-    else if (p->state == 1) { waited = 1; t0 = tk(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
+    else if (p->state == 1) { waited = 1; t0 = tk(); g_render_tid = GetCurrentThreadId(); workers_boost(); while (p->state < 2) WD_SLEEP(&g_sh_cv, &g_sh_lock, INFINITE); }
     if (!p->used) {
         int idx, i = sig_note(k, &idx);
         PairRec *pr0 = pair_get(vs, fs);
@@ -1774,10 +1823,11 @@ static void workers_boost(void) {
     for (int i = 0; i < g_pw_nthread; i++) if (g_pw_thread[i]) SetThreadPriority(g_pw_thread[i], THREAD_PRIORITY_NORMAL);
     g_boosts++;
 }
-static int g_pw_nthread, g_pw_n, g_pw_waited;
+static int g_pw_nthread, g_pw_n, g_pw_extn, g_pw_waited;
 typedef struct { uint32_t magic, compute; uint64_t vs_h, fs_h; PKey k; } PipeRecIn;
 static PipeRec *g_pw_rec;
-static volatile LONG g_pw_next, g_pw_left;
+static ExtPipeRec *g_pw_extrec;
+static volatile LONG g_pw_next, g_pw_extnext, g_pw_left;
 static LONG64 g_pw_t0, g_pw_t1;
 static char g_pcache_path[160];
 static VStage *pw_stage(int s, uint64_t vh) {      /* g_sh_lock held: a variant named by pipes.bin, from its record */
@@ -1914,14 +1964,35 @@ static void variants_known(const SSrc *src, uint64_t hb) {
     int n, how;
     snprintf(path, sizeof path, "%s/stage/%d_%016llx.var", vkc_dir(), src->stage, (unsigned long long)hb);
     FILE *fp = fopen(path, "rb");
-    if (!fp) return;
-    n = (int)fread(e, sizeof e[0], 32, fp);
-    fclose(fp);
-    for (int i = 0; i < n; i++) {
-        if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
-        VStage *v = stage_ensure(src, hb, e[i].key, e[i].fo, &how);
-        if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
-        if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && v->stage <= 1 && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); }
+    if (fp) {
+        n = (int)fread(e, sizeof e[0], 32, fp);
+        fclose(fp);
+        for (int i = 0; i < n; i++) {
+            if (e[i].magic != STAGEREC_MAGIC || !(e[i].key[0] | e[i].key[1] | e[i].key[2] | e[i].key[3] | e[i].fo)) continue;
+            VStage *v = stage_ensure(src, hb, e[i].key, e[i].fo, &how);
+            if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
+            if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && v->stage <= 1 && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); }
+        }
+    }
+    if (src->stage == 1 && !src->iout) {
+        uint32_t ios[8];
+        int ni = 0;
+        snprintf(path, sizeof path, "%s/stage/1_%016llx.iout", vkc_dir(), (unsigned long long)hb);
+        fp = fopen(path, "rb");
+        if (fp) { ni = (int)fread(ios, sizeof ios[0], 8, fp); fclose(fp); }
+        for (int i = 0; i < ni; i++) {
+            uint32_t io = ios[i];
+            int dup = !io;
+            for (int k = 0; k < i && !dup; k++) if (ios[k] == io) dup = 1;
+            if (dup) continue;
+            SSrc s2 = *src; s2.iout = io;
+            uint64_t hb2 = ssrc_hb(&s2);
+            static const uint32_t zero[4];
+            VStage *v = stage_ensure(&s2, hb2, zero, 0, &how);
+            if (how == 1) { InterlockedIncrement64(&g_w_stages); InterlockedIncrement64(&g_var_known); }
+            if (v && v->ok && D.has_gpl && gpl_sep() && !g_offline && stage_fits_universal(v)) { int lh; stagelib_ensure(v, 0, &lh); }
+            variants_known(&s2, hb2);
+        }
     }
 }
 /* Pre-compile the integer-sampler variant of a fragment stage when static SASS analysis sees integer consumers on its
@@ -1932,9 +2003,11 @@ static void stage_precompile_int_tex(const SSrc *src, uint64_t hb, const VStage 
     MxIn mi;
     memset(&mi, 0, sizeof mi);
     mi.stage = 1; mi.code = src->code; mi.code_len = src->code_len;
-    uint32_t itex = mx_infer_int_tex(&mi, NULL) & base->tex_units;
+    uint32_t stex = 0;
+    uint32_t itex = mx_infer_int_tex(&mi, &stex) & base->tex_units;
+    stex &= itex;
     if (!itex) return;
-    uint32_t ikey[4] = {0, 0, itex, 0};
+    uint32_t ikey[4] = {0, 0, itex, stex};
     int how;
     VStage *iv = stage_ensure(src, hb, ikey, 0, &how);
     if (how == 1) InterlockedIncrement64(&g_w_stages);
@@ -2167,8 +2240,8 @@ static void job_prep(Job *j) {
             if (j->src[1].stage == 1) {
                 MxIn mi; memset(&mi, 0, sizeof mi);
                 mi.stage = 1; mi.code = j->src[1].code; mi.code_len = j->src[1].code_len;
-                uint32_t itex = mx_infer_int_tex(&mi, NULL);
-                if (itex) { uint32_t ikey[4] = {0, 0, itex, 0}; prep_stage(&j->src[1], ikey, 0, 0); }
+                uint32_t stex = 0, itex = mx_infer_int_tex(&mi, &stex);
+                if (itex) { uint32_t ikey[4] = {0, 0, itex, stex & itex}; prep_stage(&j->src[1], ikey, 0, 0); }
             }
         }
         return;
@@ -2181,8 +2254,8 @@ static void job_prep(Job *j) {
         if (j->src[1].stage == 1) {
             MxIn mi; memset(&mi, 0, sizeof mi);
             mi.stage = 1; mi.code = j->src[1].code; mi.code_len = j->src[1].code_len;
-            uint32_t itex = mx_infer_int_tex(&mi, NULL);
-            if (itex) { uint32_t ikey[4] = {0, 0, itex, 0}; prep_stage(&j->src[1], ikey, 0, 0); }
+            uint32_t stex = 0, itex = mx_infer_int_tex(&mi, &stex);
+            if (itex) { uint32_t ikey[4] = {0, 0, itex, stex & itex}; prep_stage(&j->src[1], ikey, 0, 0); }
         }
     }
     uint32_t need = vs.ok && fs.ok ? fs.in_attr & ~vs.out_attr : 0;
@@ -2216,6 +2289,33 @@ static DWORD WINAPI pw_main(void *arg) {
         LeaveCriticalSection(&g_sh_lock);
         if (!vs || (r->fs_h && !fs)) { InterlockedIncrement64(&g_pw_failed); continue; }      /* a stage record or SPIR-V file is gone: made when the game hands the program over, as on a first run */
         if (r->compute) { vs->cp_recorded = 1; if (compute_pipe_ensure(vs) == 1 && vs->cp) InterlockedIncrement64(&g_pw_pipes); continue; }
+        if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
+    }
+    for (;;) {                                     /* 1b. geometry and tessellation pipelines of earlier runs (extpipes.bin) */
+        LONG i = InterlockedIncrement(&g_pw_extnext) - 1;
+        if (i >= g_pw_extn) break;
+        ExtPipeRec *r = &g_pw_extrec[i];
+        EnterCriticalSection(&g_sh_lock);
+        VStage *vs = pw_stage(0, r->vs_h), *fs = r->fs_h ? pw_stage(1, r->fs_h) : NULL;
+        VStage *gs = r->kind == 1 ? pw_stage(2, r->gs_h) : NULL;
+        VStage *tcs = r->kind == 2 ? pw_stage(3, r->tcs_h) : NULL;
+        VStage *tes = r->kind == 2 ? pw_stage(4, r->tes_h) : NULL;
+        Pipe *p = NULL;
+        int ok = vs && (!r->fs_h || fs) && (r->kind == 1 ? gs != NULL : tcs && tes);
+        if (ok) {
+            r->k.vs = vs->id; r->k.fs = fs ? fs->id : 0;
+            uint64_t h = r->kind == 1 ? gs_pipe_hash(&r->k, gs) : tess_pipe_hash(&r->k, tcs, tes, r->patch);
+            Pipe *ex;
+            for (ex = g_tpipes[h & 63]; ex; ex = ex->next)
+                if (ex->gs == gs && ex->tcs == tcs && ex->tes == tes && ex->patch == r->patch && ex->fs == fs && ex->vs == vs && !memcmp(&ex->k, &r->k, sizeof r->k)) break;
+            if (!ex) {
+                p = calloc(1, sizeof *p);
+                p->k = r->k; p->vs = vs; p->fs = fs; p->gs = gs; p->tcs = tcs; p->tes = tes; p->patch = r->patch; p->state = 1; p->recorded = 1;
+                p->next = g_tpipes[h & 63]; g_tpipes[h & 63] = p;
+            }
+        }
+        LeaveCriticalSection(&g_sh_lock);
+        if (!ok) { InterlockedIncrement64(&g_pw_failed); continue; }
         if (p) { pipe_build(p); InterlockedIncrement64(&g_pw_pipes); }
     }
     InterlockedExchange64(&g_pw_t1, tk());
@@ -2382,6 +2482,7 @@ void nvn_vk_program_set(void *prog) {
     LeaveCriticalSection(&g_sh_lock);
 }
 static int piperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(PipeRec)); }
+static int extpiperec_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(ExtPipeRec)); }
 /* Every translator version used to pile its libraries into one pipelines_<gpu>_<driver>.bin, read in full at every start
  * and written in full at exit. This GPU's files of other versions or drivers are deleted; an unversioned file of this
  * driver is renamed instead, once, so a player whose marker says "prepared" keeps this version's libraries. Other GPUs'
@@ -2455,6 +2556,19 @@ static void prewarm_start(void) {
                                             && (g_pw_rec[i].compute || (D.has_vids ? !pkey_vlay(&g_pw_rec[i].k) : vlay_of(pkey_vlay(&g_pw_rec[i].k)) != NULL))) g_pw_rec[kept++] = g_pw_rec[i];
         g_pw_n = kept;
     } else printf(ahead ? "nvn_vk: no ../cache/vk/pipes.bin: a first run on this PC; stages and pipelines are made when the game hands its programs over\n" : "nvn_vk: HL_VK_PREWARM=0: the pipeline list of earlier runs is not read\n");
+    FILE *efp = ahead ? fopen(vkc_file("extpipes.bin"), "rb") : NULL;
+    if (efp) {
+        fseek(efp, 0, SEEK_END); long n = ftell(efp); fseek(efp, 0, SEEK_SET);
+        g_pw_extrec = malloc((size_t)n + 1);
+        g_pw_extn = (int)(fread(g_pw_extrec, sizeof(ExtPipeRec), (size_t)n / sizeof(ExtPipeRec), efp));
+        fclose(efp);
+        int kept = 0;
+        qsort(g_pw_extrec, (size_t)g_pw_extn, sizeof(ExtPipeRec), extpiperec_cmp);
+        for (int i = 0; i < g_pw_extn; i++) if (g_pw_extrec[i].magic == EXTPIPEREC_MAGIC && (g_pw_extrec[i].kind == 1 || g_pw_extrec[i].kind == 2)
+                                                && (!kept || memcmp(&g_pw_extrec[kept - 1], &g_pw_extrec[i], sizeof(ExtPipeRec)))
+                                                && (D.has_vids ? !pkey_vlay(&g_pw_extrec[i].k) : vlay_of(pkey_vlay(&g_pw_extrec[i].k)) != NULL)) g_pw_extrec[kept++] = g_pw_extrec[i];
+        g_pw_extn = kept;
+    }
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     g_pw_nthread = (int)si.dwNumberOfProcessors - 2;
@@ -2477,7 +2591,7 @@ static void prewarm_start(void) {
  * follows then finds them made, waits for the one being made, or makes a queued one itself: the work of a frame that needs
  * many new pipelines at once (the first frame of a fight) is spread over all cores instead of done one by one at the draws.
  * Not followed: integer texture formats (taken as bound now) and, without extended dynamic state 3, anything. */
-typedef struct { Prog *prog[2]; int ncol, nattr, sig_ok, attr_new; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
+typedef struct { Prog *prog[5]; uint32_t patch; int ncol, nattr, sig_ok, attr_new; TargetRef col[8], depth; uint32_t vattr[32], ints, sints, sig_tag; uint8_t logic; PKey sig; uint32_t vstream[64], vbuf_on; uint32_t tex_int[2], tex_sint[2]; TexPool *tpool; } Scan;      /* vstream, vbuf_on (finding 116): {stride, divisor} per stream, streams with a buffer */
 static uint64_t g_scan_seen[8192];
 static struct { LONG64 gen1; TexPool *tp; Tex *t; uint64_t nh; uint8_t isint; } g_scan_tm[1024];
 static void scan_sig(Scan *s) {
@@ -2486,7 +2600,8 @@ static void scan_sig(Scan *s) {
     s->sig_tag = (uint32_t)fnv(0xcbf29ce484222325ULL, &s->sig, sizeof s->sig);
 }
 static void scan_begin(Scan *s) {
-    s->prog[0] = R.prog[0]; s->prog[1] = R.prog[1]; s->ncol = R.ncol; memcpy(s->col, R.col, sizeof s->col); s->depth = R.depth;
+    for (int i = 0; i < 5; i++) s->prog[i] = R.prog[i];
+    s->patch = R.patch; s->ncol = R.ncol; memcpy(s->col, R.col, sizeof s->col); s->depth = R.depth;
     s->nattr = R.nattr; memcpy(s->vattr, R.vattr, sizeof s->vattr); s->attr_new = 1; s->logic = R.logic;
     memcpy(s->vstream, R.vstream, sizeof s->vstream); s->vbuf_on = 0;
     for (int i = 0; i < 32; i++) if (R.vbuf[i].addr && R.vbuf[i].size) s->vbuf_on |= 1u << i;
@@ -2495,10 +2610,27 @@ static void scan_begin(Scan *s) {
     s->tpool = R.tpool;
     scan_sig(s);
 }
+static VStage *scan_find_stage(Prog *p, int st, const uint32_t *key, uint32_t fo) {
+    VStage *cur = p->st[st].vk;
+    if (cur && cur->state == 2 && cur->fo == fo && key_fits(st, key, cur->key, cur->dep, cur->tex_units)) return cur;
+    SSrc src;
+    if (!ssrc_of(&src, p, st)) return NULL;
+    uint64_t hb = ssrc_hb(&src);
+    VStage *busy = NULL, *v;
+    EnterCriticalSection(&g_sh_lock);
+    v = vstage_find(hb, st, src.code_len, key, fo, &busy);
+    LeaveCriticalSection(&g_sh_lock);
+    return v && v->state == 2 ? v : NULL;
+}
 static void scan_draw(Scan *s, unsigned prim) {
     static const uint8_t tclass[8] = {0, 1, 1, 1, 2, 2, 2, 2};
-    Prog *p0 = s->prog[0], *p1 = s->prog[1];
-    if (!p0 || prim > 7 || !s->sig_ok || !p0->st[0].code || (p1 && !p1->st[1].code) || p0->dead || (p1 && p1->dead)) return;
+    Prog *p0 = s->prog[0], *p1 = s->prog[1], *p2 = s->prog[2], *p3 = s->prog[3], *p4 = s->prog[4];
+    int tess = p3 || p4;
+    if (!tess && prim == 14 && s->patch == 3) prim = 4;
+    if (tess && prim == 4 && s->patch == 3) prim = 14;
+    if (!p0 || !s->sig_ok || !p0->st[0].code || (p1 && !p1->st[1].code) || p0->dead || (p1 && p1->dead)) return;
+    if (tess ? prim != 14 || !p3 || !p4 || p3->dead || p4->dead || !p3->st[3].code || !p4->st[4].code || !s->patch || s->patch > V.props.limits.maxTessellationPatchSize : prim > 7) return;
+    if (p2 && (p2->dead || !p2->st[2].code)) return;
     if (s->attr_new) {                             /* which attributes are integers (as draw_prepare) */
         s->ints = s->sints = 0; s->attr_new = 0;
         for (int i = 0; i < 16 && i < s->nattr; i++) {
@@ -2508,12 +2640,15 @@ static void scan_draw(Scan *s, unsigned prim) {
             if (nf == 0x6A) { s->ints |= 1u << i; s->sints |= 1u << i; }
         }
     }
+    uint8_t tc = tess ? 3 : tclass[prim];
     uint64_t tag = 0xcbf29ce484222325ULL;
 #define SCK(v) (tag = (tag ^ (uint64_t)(v)) * 0x9E3779B97F4A7C15ull, tag ^= tag >> 29)
     SCK((uint64_t)(uintptr_t)p0->st[0].code ^ ((uint64_t)p0->serial << 44));
     SCK(p1 ? (uint64_t)(uintptr_t)p1->st[1].code ^ ((uint64_t)p1->serial << 44) : 0);
+    if (p2) SCK((uint64_t)(uintptr_t)p2->st[2].code ^ ((uint64_t)p2->serial << 44) ^ 0x2000000000000000ull);
+    if (tess) { SCK((uint64_t)(uintptr_t)p3->st[3].code ^ ((uint64_t)p3->serial << 44) ^ 0x3000000000000000ull); SCK((uint64_t)(uintptr_t)p4->st[4].code ^ ((uint64_t)p4->serial << 44) ^ s->patch); }
     SCK(s->sig_tag);
-    SCK(tclass[prim] | (uint64_t)s->logic << 8 | (uint64_t)(p1 ? p1->sample_shading & 1 : 0) << 16);
+    SCK(tc | (uint64_t)s->logic << 8 | (uint64_t)(p1 ? p1->sample_shading & 1 : 0) << 16);
     SCK((uint64_t)s->ints << 32 | s->sints);
     SCK((uint64_t)s->tex_int[0] << 32 | s->tex_int[1]);
     SCK((uint64_t)s->tex_sint[0] << 32 | s->tex_sint[1]);
@@ -2537,6 +2672,62 @@ static void scan_draw(Scan *s, unsigned prim) {
     VStage *vs = p0->st[0].vk, *fs = p1 ? p1->st[1].vk : NULL;
     uint32_t io = iout_of(s->sig.cfmt, s->sig.ncolor);      /* [issue 131] the look-ahead asks for the translation the draw will take */
     int fs_made = !p1 || (fs && fs->state == 2 && fs->fo == 0 && p1->st[1].iout == io && key_fits(1, key1, fs->key, fs->dep, fs->tex_units));
+    if (tess || p2) {
+        if (!fs_made && p1) {
+            SSrc b;
+            if (ssrc_of(&b, p1, 1)) {
+                b.iout = io;
+                uint64_t hf = ssrc_hb(&b);
+                VStage *busy = NULL, *f2;
+                EnterCriticalSection(&g_sh_lock);
+                f2 = vstage_find(hf, 1, b.code_len, key1, 0, &busy);
+                LeaveCriticalSection(&g_sh_lock);
+                if (f2 && f2->state == 2) { fs = f2; fs_made = 1; }
+            }
+        }
+        if (!fs_made || (fs && !fs->ok)) return;
+        static const uint32_t zero[4];
+        VStage *gs = NULL, *tcs = NULL, *tes = NULL, *vnext = fs;
+        if (tess) {
+            tes = scan_find_stage(p4, 4, zero, 0);
+            if (tes && tes->ok && fs) { uint32_t need = fs->in_attr & ~(tes->out_attr & ~tes->fo); if (need) tes = scan_find_stage(p4, 4, zero, need); }
+            if (!tes || !tes->ok) return;
+            tcs = scan_find_stage(p3, 3, zero, 0);
+            if (tcs && tcs->ok) { uint32_t need = tes->in_attr & ~(tcs->out_attr & ~tcs->fo); if (need) tcs = scan_find_stage(p3, 3, zero, need); }
+            if (!tcs || !tcs->ok) return;
+            vnext = tcs;
+        } else {
+            uint32_t key2[4] = {0, tc, 0, 0};
+            gs = scan_find_stage(p2, 2, key2, 0);
+            if (gs && gs->ok && fs) { uint32_t need = fs->in_attr & ~(gs->out_attr & ~gs->fo); if (need) gs = scan_find_stage(p2, 2, key2, need); }
+            if (!gs || !gs->ok) return;
+            vnext = gs;
+        }
+        vs = scan_find_stage(p0, 0, key0, 0);
+        if (vs && vs->ok && vnext) { uint32_t need = vnext->in_attr & ~(vs->out_attr & ~vs->fo); if (need) vs = scan_find_stage(p0, 0, key0, need); }
+        if (!vs || !vs->ok) return;
+        PKey k = s->sig;
+        k.vs = vs->id; k.fs = fs ? fs->id : 0; k.topo_class = tc; k.logic = s->logic; k.sshade = p1 ? (uint8_t)p1->sample_shading : 0;
+        if (vl) pkey_vlay_set(&k, vl);
+        uint64_t h = tess ? tess_pipe_hash(&k, tcs, tes, s->patch) : gs_pipe_hash(&k, gs);
+        EnterCriticalSection(&g_sh_lock);
+        Pipe *pf;
+        for (pf = g_tpipes[h & 63]; pf; pf = pf->next)
+            if (pf->gs == gs && pf->tcs == tcs && pf->tes == tes && pf->patch == (tess ? s->patch : 0) && pf->fs == fs && pf->vs == vs && !memcmp(&pf->k, &k, sizeof k)) break;
+        if (!pf || pf->state == 0) {
+            if (!pf) {
+                pf = calloc(1, sizeof *pf);
+                pf->k = k; pf->vs = vs; pf->fs = fs; pf->gs = gs; pf->tcs = tcs; pf->tes = tes; pf->patch = tess ? s->patch : 0;
+                pf->next = g_tpipes[h & 63]; g_tpipes[h & 63] = pf;
+            }
+            Job *j = calloc(1, sizeof *j);
+            j->kind = 1; j->pipe = pf;
+            job_push_front(j);
+            g_scan_pipes++;
+        }
+        LeaveCriticalSection(&g_sh_lock);
+        return;
+    }
     int vs_made = fs_made && vs && vs->state == 2 && key_fits(0, key0, vs->key, vs->dep, vs->tex_units) && vs->fo == (fs && fs->ok ? fs->in_attr & ~(vs->out_attr & ~vs->fo) : 0);
     SSrc a, b;
     int has_a = 0, has_f = 0;
@@ -2633,7 +2824,8 @@ static void scan_list(uint64_t handle, int depth, Scan *s) {
             }
             break;
         }
-        case OP_PROGRAM: for (int st = 0; st < 2; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PROGRAM: for (int st = 0; st < 5; st++) if (a[1] & (1u << st)) { Prog *p = P(a[0]); s->prog[st] = p && !p->dead && p->st[st].state ? p : NULL; } break;
+        case OP_PATCHSIZE: s->patch = (uint32_t)a[0]; break;
         case OP_TARGETS: {
             const TargetRef *col = (const TargetRef *)BLOB(m), *dep = col + 8;
             int n = (int)a[0] < 8 ? (int)a[0] : 8;
@@ -2661,9 +2853,10 @@ static void prewarm_wait(void) {                   /* render thread, before its 
     LONG64 t0 = tk();
     WaitForSingleObject(g_pw_gate, INFINITE);
     printf("nvn_vk: pipelines made ahead: %lld of %d listed (%lld stages from their records, %lld entries without their stage files) in %.0f ms on %d threads; the first batch waited %.0f ms for them\n",
-           (long long)g_pw_pipes, g_pw_n, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
+           (long long)g_pw_pipes, g_pw_n + g_pw_extn, (long long)g_pw_stages, (long long)g_pw_failed, (double)(g_pw_t1 - g_pw_t0) * 1000.0 / (double)fq.QuadPart, g_pw_nthread, (double)(tk() - t0) * 1000.0 / (double)fq.QuadPart);
     fflush(stdout);
     free(g_pw_rec); g_pw_rec = NULL;
+    free(g_pw_extrec); g_pw_extrec = NULL;
 }
 #define printf rpt_printf                  /* [Recomps#1] to the #undef after m4_report: its lines in one write (hostrt.c rpt_begin) */
 static void m4_report(void) {
@@ -2738,6 +2931,9 @@ static void m4_stop(void) {
         EnterCriticalSection(&g_rs_lock); WakeAllConditionVariable(&g_rs_cv); LeaveCriticalSection(&g_rs_lock);
         WaitForSingleObject(g_rs_thread, 30000); CloseHandle(g_rs_thread); g_rs_thread = NULL;
     }
+    if (g_piperec_fp) { fflush(g_piperec_fp); fclose(g_piperec_fp); g_piperec_fp = NULL; }
+    if (g_extpiperec_fp) { fflush(g_extpiperec_fp); fclose(g_extpiperec_fp); g_extpiperec_fp = NULL; }
+    g_piperec_dirty = 0;
     m4_report();
 }
 /* ---- Session 12: WHERE the driver's pipeline cache is written. The owner's freeze (2026-10-12): the preparation thread, at
@@ -3510,9 +3706,10 @@ static void prep_start(void) {
      * library then misses in the driver's cache, and without a new marker name the old marker would suppress the preparation.
      * Version 1 keeps the marker name of sessions 10-13 (no "_k" part), so a PC prepared before today is not prepared again. */
 #define VK_KEYS_VERSION 1
-    char kv[16] = "";
+    char kv[32] = "";
     if (VK_KEYS_VERSION > 1) snprintf(kv, sizeof kv, "_k%d", VK_KEYS_VERSION);
     if (mx_quadtest()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_q%d", mx_quadtest());      /* [issue 131] other fragment stages: prepared again */
+    if (!mx_nanpreserve()) snprintf(kv + strlen(kv), sizeof kv - strlen(kv), "_np0");                 /* [issue 232] without SignedZeroInfNanPreserve 32 */
     snprintf(g_prep_marker, sizeof g_prep_marker, "%s/prepared_v%u_%s%s_s%d_%s_%04x_%04x_%08x.txt", vkc_dir(), MX_VK_VERSION, noearly_ahead() ? "int2ne" : "int2" /* int2ne: the MX_FO_NO_EARLY variants too, so those players prepare once more */, kv, RS_ON ? 6 : 0 /* s6: "rs5" (TAA quad parity in mx_fcx, issue #94); s5: "rs4" (the dither's fetch in mx_tf, Affogato issue 126); s4: "rs3" (mx_fcx); s1: v0.5.1 and v0.5.2 prepared the unscaled fragment stages; s2: their scaled stages were "rs1", these are "rs2" (mx_fcs_y): those players prepare once more */, D.has_gpl && gpl_sep() ? "lib" : "nolib" /* a pass without libraries (HL_VK_PREP=1, run s10n0) must not make a later run with libraries skip theirs */, (unsigned)V.props.vendorID, (unsigned)V.props.deviceID, (unsigned)V.props.driverVersion);
     if (on && GetFileAttributesA(g_prep_marker) != INVALID_FILE_ATTRIBUTES && !(e && atoi(e) == 2)) {
         printf("nvn_vk_prep: every container of the game's data was prepared for this GPU and driver by an earlier run (%s): only the %d container(s) kept in memory are made again, from their records (HL_VK_PREP=2 does everything again)\n", g_prep_marker, g_prep_keep > 0 ? g_prep_keep : 0);

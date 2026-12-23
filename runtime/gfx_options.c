@@ -112,12 +112,6 @@ static const char *const k_default_ini =
 ";   background or off: no screen, prepared while the game runs at low priority (HL_VK_PREP=0 skips it).\r\n"
 "shader_prepare = first_run\r\n"
 "\r\n"
-"; profile = custom | low\r\n"
-";   custom: every key of this file as written. low: the set measured for a weak or integrated GPU (2026-10-12, Intel\r\n"
-";   integrated: 4.2 ms of GPU time per fight frame instead of 9.0): resolution_scale = 0.5, the game's own texture\r\n"
-";   filtering, vsync = clock, deband = off; those keys of the file are then not used. The log says which profile is active.\r\n"
-"profile = custom\r\n"
-"\r\n"
 "; aspect = keep | stretch      (Vulkan)\r\n"
 ";   [Recomps#1] keep: the game's 16:9 picture keeps its shape; a wider or taller window (an ultrawide monitor in\r\n"
 ";   borderless or fullscreen mode) gets black bars at the sides or at the top and bottom. stretch: the picture fills\r\n"
@@ -138,6 +132,12 @@ static const char *const k_default_ini =
 "; hud = on | off      (at once)\r\n"
 ";   off: no health, money or map on screen in the story. Menus, button prompts and talk stay.\r\n"
 "hud = on\r\n"
+"\r\n"
+"; hud_upscale = off | 2x | 4x      (Vulkan)\r\n"
+";   off: the game's HUD and UI textures as authored.\r\n"
+";   2x / 4x: sharpens HUD and UI textures on the GPU (edge-directed + neural filter).\r\n"
+";   2x uses less VRAM; 4x is sharpest for 4K. Applies while the game runs.\r\n"
+"hud_upscale = off\r\n"
 "\r\n"
 "; frame_time_overlay = off | on\r\n"
 ";   on: the frame rate and the average frame time of the last second at the top right of the picture (Vulkan), in\r\n"
@@ -249,6 +249,16 @@ static const char *const k_default_ini =
 ";   The environment variable HL_LANGUAGE=<code> overrides this key.\r\n"
 "language = auto\r\n"
 "\r\n"
+"; scarescraper_timer = on | off      (at once)\r\n"
+";   off: the ScareScraper floor clock stands still, for a run without time pressure. A floor still ends\r\n"
+";   when its goal is met. In a room with other PCs (online or LAN), the host's setting is the room's.\r\n"
+"scarescraper_timer = on\r\n"
+"\r\n"
+"; scarescraper_traps = on | off      (at once)\r\n"
+";   off: with one player on this PC, a ScareScraper trap (trick door, pull trap, searchable trap or mimic\r\n"
+";   chest) lets you go at once. Two or more players on this PC, or another PC in the room, keep the traps.\r\n"
+"scarescraper_traps = on\r\n"
+"\r\n"
 "; audio_output = stereo | surround\r\n"
 ";   stereo: two channels, the game mixes its sound down itself. surround: the game's own 5.1 mix (front left and\r\n"
 ";   right, centre, subwoofer, rear left and right) goes to your 5.1 or 7.1 output; a stereo device gets it mixed\r\n"
@@ -258,11 +268,48 @@ static const char *const k_default_ini =
 "; volume = 100      (0 .. 200, percent)\r\n"
 ";   100: the game's own level. Below: quieter, 0 is silent. Above: louder, and the loudest passages can distort.\r\n"
 ";   Applies while the game runs.\r\n"
-"volume = 100\r\n";
+"volume = 100\r\n"
+"\r\n"
+"; multiplayer = off | steam | lan      (at once)\r\n"
+";   Online and LAN ScareScraper multiplayer (through ScareScraper > Local Wireless).\r\n"
+";   steam: bridges Local Wireless over Steam Lobbies and Steam Networking Sockets (Valve SDR relay, no port\r\n"
+";   forwarding). Requires libsteam_api.so (Linux) or steam_api64.dll (Windows) beside the executable and Steam\r\n"
+";   running; falls back to offline solo LDN when unavailable.\r\n"
+";   lan: UDP broadcast discovery on your local network (also discovers multiple instances on the same PC).\r\n"
+";   off: offline solo LDN (127.0.0.1). The environment variable HL_MULTIPLAYER overrides this key.\r\n"
+"multiplayer = steam\r\n"
+"\r\n"
+"; steam_lobby_privacy = friends | public | private      (at once)\r\n"
+";   Who can see and join your hosted Steam ScareScraper lobby. Friends: Steam friends and invites. Public: visible\r\n"
+";   in Join Room scans worldwide. Private: invite or lobby code only.\r\n"
+"steam_lobby_privacy = friends\r\n"
+"\r\n"
+"; steam_appid = 480\r\n"
+";   Steam AppID used when initializing Steamworks (480 = Spacewar, default). Applies at the next start.\r\n"
+";   The environment variable HL_STEAM_APPID overrides this key.\r\n"
+"steam_appid = 480\r\n"
+"\r\n"
+"; lan_port = 39876\r\n"
+";   Base UDP port for LAN multiplayer discovery and packet transport (env HL_LAN_PORT).\r\n"
+"lan_port = 39876\r\n";
 
 
-#define GFX_LOW_SCALE 0.5f
-#define GFX_LOW_SCALE_TEXT "0.50"
+/* [moonriver] #133: Medium is the file's defaults, so a new graphics.ini reads as Medium; Low is the old profile = low's scale */
+const GfxPreset gfx_presets[GFX_PRESET_COUNT] = {
+    {"low",    "Low",    "0.5", "1", "off", "off"},
+    {"medium", "Medium", "1.0", "1", "off", "on"},
+    {"high",   "High",   "1.6", "2", "2x",  "on"},
+    {"ultra",  "Ultra",  "2.0", "4", "4x",  "on"},
+};
+int gfx_preset_match(const GfxOptions *o) {
+    for (int i = 0; i < GFX_PRESET_COUNT; i++) {
+        const GfxPreset *p = &gfx_presets[i];
+        if (fabsf(o->scale - (float)atof(p->resolution_scale)) < 1e-4f && fabsf(o->shadow_scale - (float)atof(p->shadow_scale)) < 1e-4f &&
+            o->hud_upscale == atoi(p->hud_upscale) && o->no_deband == !strcmp(p->deband, "off"))
+            return i;
+    }
+    return -1;
+}
 static GfxOptions g_opt;
 static INIT_ONCE g_once = INIT_ONCE_STATIC_INIT;
 
@@ -321,11 +368,12 @@ static int gfx_pace_rate_of(int frame_rate);
 static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     (void)once; (void)ctx;
     GfxOptions *o = arg ? (GfxOptions *)arg : &g_opt;      /* [witchtime] arg: gfx_option_set reads the file again into a copy */
-    int written = 0, unknown = 0;
+    int written = 0, unknown = 0, legacy_low = 0;
     memset(o, 0, sizeof *o);
     o->bc7_textures = 1;                       /* #54: a graphics.ini from before the key */
-    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (profile = low and HL_TEXTURE_LOD_BIAS still change them) */
+    o->aniso = 16; o->texture_lod_bias = -1.0f;      /* [witchtime] fixed at the sharpest since 2026-11-10: no keys, no menu rows (HL_TEXTURE_LOD_BIAS still changes the bias) */
     o->width = 1280; o->height = 720; o->scale = 1.0f; o->shadow_scale = 1.0f; o->volume = 1.0f; o->present = 5;      /* vsync = auto when the key is missing (track V session 14) */
+    o->multiplayer = 1; o->steam_lobby_privacy = 0; o->steam_appid = 480; o->lan_port = 39876;
     opt_path(o->path);
     if (!arg && !getenv("HL_GRAPHICS_CONFIG") && !getenv("HL_CONFIG")) gfx_ini_refresh(o->path);      /* [witchtime] a test's file stays as it is */
     FILE *f = fopen(o->path, "rb");
@@ -364,7 +412,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "ray_tracing")) o->ray_tracing = ray_tracing_of(val);      /* [hotelluigi] experimental hardware ray tracing */
         else if (!_stricmp(key, "anisotropic_filtering") || !_stricmp(key, "texture_lod_bias")) { }      /* [witchtime] keys of older files: not used any more */
         else if (!_stricmp(key, "frame_time_overlay")) o->overlay = !_stricmp(val, "on") || !strcmp(val, "1");
-        else if (!_stricmp(key, "profile")) o->profile = !_stricmp(val, "low");
+        else if (!_stricmp(key, "profile")) legacy_low = !_stricmp(val, "low");      /* [moonriver] #133: a key of older files, replaced by the presets that never force */
         else if (!_stricmp(key, "shader_wait")) o->shader_skip = !_stricmp(val, "skip");
         else if (!_stricmp(key, "latency")) g_gfx_latency = !_stricmp(val, "lowest") ? 2 : !_stricmp(val, "low") ? 1 : 0;      /* track L1 (display.c latency_mode) */
         else if (!_stricmp(key, "model_lod")) o->model_lod_high = !_stricmp(val, "highest");      /* [witchtime] issue 86 */
@@ -388,10 +436,18 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         else if (!_stricmp(key, "bc7_textures")) o->bc7_textures = !_stricmp(val, "on");      /* #54 */
         else if (!_stricmp(key, "hud")) o->hide_hud = !_stricmp(val, "off");      /* [lm3] #118 */
         else if (!_stricmp(key, "hud_area")) o->hud_centre = !strcmp(val, "16:9");      /* [witchtime] */
+        else if (!_stricmp(key, "hud_upscale")) o->hud_upscale = (!_stricmp(val, "4x") || !strcmp(val, "4")) ? 4 : (!_stricmp(val, "2x") || !strcmp(val, "2")) ? 2 : 0;      /* [hotelluigi] from Moon River #107 */
         else if (!_stricmp(key, "aspect_ratio")) { float a, b; int n = sscanf(val, "%f:%f", &a, &b); o->aspect_ratio = !_stricmp(val, "auto") ? -1.0f : n == 2 && b > 0 ? a / b : n == 1 ? a : 0.0f; }      /* [witchtime] */
         else if (!_stricmp(key, "language")) { if (_stricmp(val, "auto")) snprintf(o->language, sizeof o->language, "%s", val); }      /* [lm3] */
+        else if (!_stricmp(key, "scarescraper_timer")) o->ss_timer_off = !_stricmp(val, "off");      /* [lm3] #188 */
+        else if (!_stricmp(key, "scarescraper_traps")) o->ss_traps_off = !_stricmp(val, "off");      /* [lm3] #188 */
         else if (!_stricmp(key, "audio_output")) o->surround = !_stricmp(val, "surround");      /* [lm3] #132 */
         else if (!_stricmp(key, "volume")) { float v = (float)atof(val) / 100.0f; o->volume = v < 0.0f ? 0.0f : v > 2.0f ? 2.0f : v; }
+        else if (!_stricmp(key, "multiplayer")) o->multiplayer = !_stricmp(val, "off") || !strcmp(val, "0") ? 0 : !_stricmp(val, "lan") ? 2 : 1;
+        else if (!_stricmp(key, "steam_lobby_privacy")) o->steam_lobby_privacy = !_stricmp(val, "public") ? 1 : !_stricmp(val, "private") ? 2 : 0;
+        else if (!_stricmp(key, "steam_appid")) { int v = atoi(val); if (v > 0) o->steam_appid = v; }
+        else if (!_stricmp(key, "lan_port")) { int v = atoi(val); if (v > 0 && v <= 65535) o->lan_port = v; }
+        else if (!_stricmp(key, "lan_host")) { snprintf(o->lan_host, sizeof o->lan_host, "%s", val); }
         else unknown++;
     }
     if (f) fclose(f);
@@ -434,11 +490,6 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     /* [Recomps#1] frame_rate other than 30 or 60: pace at frame_rate while game speed stays real time. */
     if (o->frame_rate > 30 && o->frame_rate != 60)
         printf("graphics options: frame_rate=%d: the game released and its pictures presented on a steady tick of %d fps (gfx_pace_rate)\n", o->frame_rate, gfx_pace_rate_of(o->frame_rate));
-    if (o->profile == 1) {       /* the low-end profile wins over the three keys it sets, wherever they stand in the file (values: O1_options.md, session 9) */
-        o->scale = GFX_LOW_SCALE; o->shadow_scale = 1.0f; o->aniso = 0; o->texture_lod_bias = 0.0f; o->present = 0;
-        if (!getenv("HL_RAY_TRACING")) o->ray_tracing = 0;
-        if (!getenv("HL_DEBAND")) o->no_deband = 1;      /* [moonriver] the deband is a full-screen pass more: never timed on an integrated GPU */
-    }
     {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, release.yml); the file is the
          * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than that
          * after unpacking an archive over an install means Rebuild was not pressed */
@@ -450,8 +501,8 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
         if (bf) { built[fread(built, 1, sizeof built - 1, bf)] = 0; fclose(bf); built[strcspn(built, "\r\n")] = 0; }
         printf("version: runtime %s; the game's code was last built by launcher %s\n", HL_VERSION, built[0] ? built : "(not recorded)");
     }
-    printf("graphics profile: %s\n", o->profile == 1 ? "low (weak or integrated GPU): resolution_scale=" GFX_LOW_SCALE_TEXT ", the game's own texture filtering, vsync=clock, deband=off; these keys of the file are not used"
-                                                     : "custom (every key of graphics.ini as written; 'profile = low' is the set for a weak or integrated GPU)");
+    if (!arg && legacy_low) printf("graphics options: profile = low in graphics.ini is not used any more and sets nothing; pick the Low preset in the settings or set the keys\n");
+    {   int p = gfx_preset_match(o); printf("graphics preset: %s\n", p >= 0 ? gfx_presets[p].label : "Custom"); }
     static const char *const k_win[3] = {"windowed", "borderless", "fullscreen"}, *const k_vs[6] = {"clock", "on", "off", "mailbox", "display", "auto"}, *const k_rt[3] = {"off", "path_tracing", "hybrid"};
     printf("graphics options: %s (%s): renderer=%s window=%s %dx%d vsync=%s gpu=%s console_mode=%s resolution_scale=%.2f shadow_scale=%.2f ray_tracing=%s anisotropic_filtering=%d frame_time_overlay=%s aspect=%s%s\n", o->path,
            written ? "written with the defaults" : f ? "read" : "NOT readable, defaults used", o->renderer ? "opengl" : "vulkan", k_win[o->window_mode], o->width, o->height, k_vs[o->present],
@@ -459,8 +510,9 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     {   char pw[16]; static const char *const k_hdr[3] = {"auto", "off", "on"};      /* [Recomps#1] finding 147 */
         if (o->hdr_paper_white > 0) snprintf(pw, sizeof pw, "%.0f", o->hdr_paper_white); else snprintf(pw, sizeof pw, "auto");
         printf("graphics options: hdr=%s hdr_format=%s hdr_paper_white=%s hdr_gamma=%s hdr_peak=%.0f (0 = auto)\n", k_hdr[o->hdr], o->hdr_scrgb ? "scrgb" : "hdr10", pw, o->hdr_srgb ? "srgb" : "2.2", o->hdr_peak); }
-    printf("graphics options: upscaler=%s upscaler_preset=%s sharpness=%.0f frame_generation=%s\n",      /* [moonriver] issue 42: a log without them could not say what was set */
-           k_upscaler[o->upscaler_provider], k_upscaler_preset[o->upscaler_preset], o->sharpness, o->frame_gen == 1 ? "fsr" : o->frame_gen == 2 ? "dlss" : o->frame_gen ? "test" : "off");
+    printf("graphics options: upscaler=%s upscaler_preset=%s sharpness=%.0f frame_generation=%s hud_upscale=%s\n",      /* [moonriver] issue 42: a log without them could not say what was set */
+           k_upscaler[o->upscaler_provider], k_upscaler_preset[o->upscaler_preset], o->sharpness, o->frame_gen == 1 ? "fsr" : o->frame_gen == 2 ? "dlss" : o->frame_gen ? "test" : "off",
+           o->hud_upscale == 4 ? "4x" : o->hud_upscale == 2 ? "2x" : "off");
     if (o->scale != 1.0f && o->renderer) printf("graphics options: resolution_scale=%.2f is ignored by the OpenGL renderer (Vulkan only)\n", o->scale);
     if (o->scale != 1.0f && (o->scale < 0.25f || o->scale > 3.0f)) printf("graphics options: resolution_scale=%.2f is outside 0.25 .. 3.0: the nearest of the two is used\n", o->scale);      /* PR #8 (stephenjayakar): above 1.0 allowed (nvn_vk_draw.c RS_MAX = 2.0) */
     fflush(stdout);
@@ -639,12 +691,22 @@ int gfx_option_set(const char *key, const char *val) {
     g_opt.window_mode = t.window_mode; g_opt.width = t.width; g_opt.height = t.height;
     g_opt.present = t.present; g_opt.aniso = t.aniso; g_opt.aspect_stretch = t.aspect_stretch; g_opt.volume = t.volume;
     g_opt.texture_lod_bias = t.texture_lod_bias; g_opt.scale = t.scale; g_opt.scale_display = t.scale_display; g_opt.shadow_scale = t.shadow_scale; g_opt.hud_centre = t.hud_centre; g_opt.hide_hud = t.hide_hud;
+    g_opt.hud_upscale = t.hud_upscale; g_opt.ss_timer_off = t.ss_timer_off; g_opt.ss_traps_off = t.ss_traps_off;
     g_opt.model_lod_high = t.model_lod_high; g_opt.no_film_grain = t.no_film_grain; g_opt.no_deband = t.no_deband; g_opt.upscaler = t.upscaler; g_opt.upscaler_provider = t.upscaler_provider; g_opt.upscaler_preset = t.upscaler_preset;
     g_opt.sharpness = t.sharpness; g_opt.frame_gen = t.frame_gen; g_opt.frame_gen_on = t.frame_gen_on;
     g_opt.frame_rate = t.frame_rate;      /* display.c display_frame_rate_apply, lm3_imports.c lm3_frame_rate_apply */
     g_opt.frame_gen_kind = t.frame_gen_kind; g_opt.frame_gen_no_hud = t.frame_gen_no_hud;
     g_opt.hdr = t.hdr; g_opt.hdr_scrgb = t.hdr_scrgb; g_opt.hdr_paper_white = t.hdr_paper_white; g_opt.hdr_peak = t.hdr_peak; g_opt.hdr_srgb = t.hdr_srgb; g_opt.overlay = t.overlay;      /* [witchtime] nvn_vk_draw.c reads them at every present */
+    g_opt.multiplayer = t.multiplayer; g_opt.steam_lobby_privacy = t.steam_lobby_privacy; g_opt.steam_appid = t.steam_appid; g_opt.lan_port = t.lan_port; snprintf(g_opt.lan_host, sizeof g_opt.lan_host, "%s", t.lan_host);
     printf("graphics options: %s = %s written to %s\n", key, val, path);
     fflush(stdout);
     return 1;
+}
+int gfx_preset_apply(int preset) {
+    if (preset < 0 || preset >= GFX_PRESET_COUNT) return 0;
+    const GfxPreset *p = &gfx_presets[preset];
+    /* a key whose environment variable is set is left as it is (the variable wins, its row in the settings is locked).
+     * shortcut: one write per key; a failed write leaves the keys before it set (Custom), fine for 4 keys of a local file */
+    return (getenv("HL_VK_SCALE") || gfx_option_set("resolution_scale", p->resolution_scale)) && (getenv("HL_SHADOW_SCALE") || gfx_option_set("shadow_scale", p->shadow_scale)) &&
+           (getenv("HL_HUD_UPSCALE") || gfx_option_set("hud_upscale", p->hud_upscale)) && (getenv("HL_DEBAND") || gfx_option_set("deband", p->deband));
 }

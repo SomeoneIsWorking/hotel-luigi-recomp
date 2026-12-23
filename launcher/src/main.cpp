@@ -1,5 +1,6 @@
 // The launcher (see app.h). hotel-luigi-game [--play] [--returned <exit code>]: --play starts the game at once and
-// ends when it does (a Steam shortcut, Playnite, a desktop entry), unless an update is out or the game needs a build;
+// ends when it does (a Steam shortcut, Playnite, a desktop entry), unless an update is out (when check_updates is on)
+// or the game needs a build;
 // --returned is how the launcher starts itself again after the game ended in its window (game_host.cpp).
 // hotel-luigi-game --prepare --dump=<folder>: the build alone, with no window (RecompLauncher's setup step, prepare_build).
 // --data <folder> (or HL_DATA): everything the game writes goes there instead of this folder (config.h, Paths).
@@ -15,6 +16,8 @@ int main(int argc, char** argv)
 			set_env("HL_DATA", argv[++i], true);
 		else if (!std::strncmp(argv[i], "--data=", 7))
 			set_env("HL_DATA", argv[i] + 7, true);
+		else if (!std::strcmp(argv[i], "+connect_lobby") && i + 1 < argc)
+			set_env("HL_JOIN_LOBBY", argv[++i], true);
 		else
 			args.push_back(argv[i]);
 	const int n = int(args.size());

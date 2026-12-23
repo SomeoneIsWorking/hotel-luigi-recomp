@@ -39,7 +39,7 @@
 		<div class="crumb"><span class="home" data-event-click="go('title')">{{ app_name }}</span><span class="sep">›</span><span>{{ built ? 'Your dump' : 'Check in' }}</span></div>
 		<div class="dlg">
 			<div class="fill"></div><div class="who">Front Desk</div>
-			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>,<br/>or the game's <em>.xci</em> or <em>.nsp</em>. Nothing is downloaded or sent anywhere.</div></div>
+			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>,<br/>or the game's <em>.nup</em>, <em>.xci</em> or <em>.nsp</em>. Nothing is downloaded or sent anywhere.</div></div>
 		</div>
 		<div class="form">
 			<div class="label">DUMP FOLDER OR GAME FILE</div>
@@ -49,11 +49,11 @@
 				<div class="btn" data-event-click="browse('game')"><div class="fill"></div><span>File</span></div>
 			</div>
 			<div class="field-row" data-if="is_package">
-				<div class="label side">UPDATE .NSP</div>
+				<div class="label side">{{ is_nup ? 'UPDATE .NUP' : 'UPDATE .NSP' }}</div>
 				<input type="text" class="text" data-value="update_file"/>
 				<div class="btn" data-event-click="browse('update')"><div class="fill"></div><span>Browse</span></div>
 			</div>
-			<div class="field-row" data-if="is_package">
+			<div class="field-row" data-if="is_package &amp;&amp; !is_nup">
 				<div class="label side">PROD.KEYS</div>
 				<input type="text" class="text" data-value="keys_file"/>
 				<div class="btn" data-event-click="browse('keys')"><div class="fill"></div><span>Browse</span></div>

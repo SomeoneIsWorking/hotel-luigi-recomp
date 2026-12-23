@@ -169,6 +169,12 @@ vtable _ZTVN2nn3hid15VibrationTargetE
 vtable _ZTVN2nn3hid15VibrationWriterE
 vtable _ZTVN2nn3hid23VibrationNodeConnectionE
 
+# nn::util::CompressDeflate (nnutilZlib_deflate) dispatches through zlib's configuration_table[0..9].func
+# (deflate_stored, deflate_fast, deflate_slow), hit when ScareScraper compresses floor data for multiplayer peers
+addr 38f6a0
+addr 390080
+addr 3905e0
+
 # the vibration nodes end in requests to the hid service: the runtime's handlers (nnhid.c) answer them
 cut _ZN2nn3hid18SendVibrationValueERKNS0_21VibrationDeviceHandleERKNS0_14VibrationValueE
 cut _ZN2nn3hid23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21VibrationDeviceHandleE

@@ -1,5 +1,7 @@
 #include "update.h"
 #include "platform.h"
+#include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -36,6 +38,7 @@ const char* const APPIMAGE_ASSET = "-x86_64.AppImage";
 struct Shared {
 	std::mutex m;
 	State state = State::none;
+	uint64_t gen = 0;
 	std::string tag, url, sha256, message;
 };
 Shared& shared()
@@ -196,14 +199,48 @@ void run_update_appimage(Paths paths, std::string tag, std::string url, std::str
 
 } // namespace
 
+bool enabled(const Paths& paths)
+{
+	const std::string v = ini_get(paths.config + "/launcher.ini", "", "check_updates", "on");
+	auto eq = [&v](const char* s) {
+		if (v.size() != std::strlen(s))
+			return false;
+		for (size_t i = 0; i < v.size(); i++)
+			if (std::tolower(static_cast<unsigned char>(v[i])) != s[i])
+				return false;
+		return true;
+	};
+	return !eq("off") && !eq("false") && !eq("0");
+}
+
+void cancel()
+{
+	std::lock_guard<std::mutex> l(shared().m);
+	if (shared().state == State::working || shared().state == State::done)
+		return;
+	shared().gen++;
+	shared().state = State::none;
+	shared().tag.clear();
+	shared().url.clear();
+	shared().sha256.clear();
+	shared().message.clear();
+}
+
 void check(const Paths& paths)
 {
+	{
+		std::lock_guard<std::mutex> l(shared().m);
+		if (shared().state != State::none)
+			return;
+	}
 	std::error_code ec;
 	const bool is_appimage = !paths.appimage.empty();
 	if (is_appimage)
 		fs::remove(to_path(paths.appimage + ".new"), ec);
 	else
 		fs::remove_all(to_path(paths.bin + "/update"), ec);    // what the last update replaced (fails harmlessly if busy)
+	if (!enabled(paths))
+		return;
 	const long long mine = version_number(HL_VERSION);
 	const char* rl = std::getenv("RECOMPLAUNCHER");
 	const fs::path appimage_dir = is_appimage ? fs::path(paths.appimage).parent_path() : fs::path();
@@ -218,25 +255,43 @@ void check(const Paths& paths)
 #else
 		ASSET;
 #endif
-	set(State::checking, "");
-	std::thread([mine, want_asset] {
+	uint64_t my_gen = 0;
+	{
+		std::lock_guard<std::mutex> l(shared().m);
+		if (shared().state != State::none)
+			return;
+		my_gen = ++shared().gen;
+		shared().state = State::checking;
+		shared().message.clear();
+	}
+	std::thread([mine, want_asset, my_gen] {
+		auto finish_none = [my_gen] {
+			std::lock_guard<std::mutex> l(shared().m);
+			if (shared().gen == my_gen && shared().state == State::checking)
+			{
+				shared().state = State::none;
+				shared().message.clear();
+			}
+		};
 		int code = -1;
 		std::string json = run_capture({"curl", "-sSfL", "--max-time", "20", "-H", "Accept: application/vnd.github+json", LATEST}, ".", &code);
 		std::vector<std::string> tags = json_strings(json, "tag_name");
 		if (code || tags.empty() || version_number(tags[0]) <= mine)
-			return set(State::none, "");
+			return finish_none();
 		std::string url;
 		for (const std::string& u : json_strings(json, "browser_download_url"))
 			if (ends_with(u, want_asset))
 				url = u;
 		if (url.empty())
-			return set(State::none, "");
+			return finish_none();
 		// GitHub lists an asset's digest ("sha256:<hash>") ahead of its download URL
 		size_t at = json.rfind("\"digest\"", json.find(url));
 		std::vector<std::string> digests = at == std::string::npos ? std::vector<std::string>{} : json_strings(json.substr(at), "digest");
 		if (digests.empty() || digests[0].size() != 71 || digests[0].compare(0, 7, "sha256:") != 0)
-			return set(State::none, "");
+			return finish_none();
 		std::lock_guard<std::mutex> l(shared().m);
+		if (shared().gen != my_gen || shared().state != State::checking)
+			return;
 		shared().tag = tags[0];
 		shared().url = url;
 		shared().sha256 = digests[0].substr(7);

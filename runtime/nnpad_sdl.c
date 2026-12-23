@@ -14,6 +14,7 @@
 #include <windows.h>
 #include <SDL3/SDL.h>
 #include "nnpad.h"
+#include "nnpad_renhdrum.h"
 
 #define MAXDEV 16
 #define MAXCFG 64
@@ -24,6 +25,7 @@ typedef struct {
     int layout;                 /* -1 unset, 0 positional, 1 labels, 2 auto */
     float dz, outer, trig, rstr;/* < 0 = unset */
     int rumble;                 /* -1 unset */
+    int hd_rumble;              /* -1 unset, 0 off, 1 on (DualSense via RenHDrum) */
     int inv_cam_x, inv_cam_y;   /* -1 unset, 0 off, 1 on */
     int inv[4];
     Src axis[4]; char has_axis[4];
@@ -176,6 +178,8 @@ static const char *const g_default_ini =
 "; Vibration: on / off and a strength factor (0..2)\r\n"
 "rumble = on\r\n"
 "rumble_strength = 1.0\r\n"
+"; DualSense HD Rumble translation via RenHDrum (USB and Bluetooth): on / off\r\n"
+"hd_rumble = on\r\n"
 "; Button prompts the game shows: auto (follows what you use, at once: a PlayStation pad -> playstation, an Xbox pad -> xbox,\r\n"
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
 ";   bound in [keyboard] below). All built in, no mod needed.\r\n"
@@ -258,14 +262,14 @@ static const char *const g_prompts_name[5] = {"auto", "switch", "playstation", "
 static int prompts_value(const char *val) { for (int i = 1; i < 5; i++) if (!_stricmp(val, g_prompts_name[i])) return i; return 0; }
 static void cfg_init_dev(DevCfg *d) {
     memset(d, 0, sizeof *d);
-    d->layout = -1; d->dz = d->outer = d->trig = d->rstr = -1.0f; d->rumble = -1;
+    d->layout = -1; d->dz = d->outer = d->trig = d->rstr = -1.0f; d->rumble = -1; d->hd_rumble = -1;
     d->inv_cam_x = d->inv_cam_y = -1;
     for (int i = 0; i < 16; i++) d->nmap[i] = -1;
 }
 static void cfg_defaults(Cfg *c) {
     memset(c, 0, sizeof *c);
     cfg_init_dev(&c->def);
-    c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1;
+    c->def.layout = 2; c->def.dz = 0.10f; c->def.outer = 0.98f; c->def.trig = 0.33f; c->def.rstr = 1.0f; c->def.rumble = 1; c->def.hd_rumble = 1;
     c->def.inv_cam_x = 0; c->def.inv_cam_y = 0;
     c->kb_player = -2;
     memcpy(c->kb_vk, g_kb_default, sizeof c->kb_vk);
@@ -385,6 +389,7 @@ static void cfg_set(Cfg *c, DevCfg *d, int in_dev, const char *key, char *val) {
     else if (!_stricmp(key, "trigger_threshold")) d->trig = (float)atof(val);
     else if (!_stricmp(key, "rumble")) d->rumble = parse_bool(val);
     else if (!_stricmp(key, "rumble_strength")) d->rstr = (float)atof(val);
+    else if (!_stricmp(key, "hd_rumble")) d->hd_rumble = parse_bool(val);
     else if (!_stricmp(key, "invert_camera_x")) d->inv_cam_x = parse_bool(val);
     else if (!_stricmp(key, "invert_camera_y")) d->inv_cam_y = parse_bool(val);
     else if (in_dev && !_stricmp(key, "name")) snprintf(d->name, sizeof d->name, "%s", val);
@@ -568,6 +573,14 @@ static int eff_layout(const Dev *d) {
     return l;
 }
 static int eff_rumble(const Dev *d) { const DevCfg *c = dev_cfg(d); return c && c->rumble >= 0 ? c->rumble : g_cfg.def.rumble; }
+static int eff_hd_rumble(const Dev *d) { const DevCfg *c = dev_cfg(d); return c && c->hd_rumble >= 0 ? c->hd_rumble : g_cfg.def.hd_rumble; }
+static void rh_sync_all_locked(void) {
+    for (int i = 0; i < MAXDEV; i++) {
+        Dev *d = &g_dev[i];
+        if (d->used && !d->ignored && d->gp && !d->virt)
+            nnpad_rh_set_pad_cfg(d->id, g_cfg.input != 1 && eff_rumble(d), eff_hd_rumble(d), EFF(d, rstr));
+    }
+}
 static int eff_inv_cam_x(const Dev *d) { const DevCfg *c = dev_cfg(d); return c && c->inv_cam_x >= 0 ? c->inv_cam_x : g_cfg.def.inv_cam_x; }
 static int eff_inv_cam_y(const Dev *d) { const DevCfg *c = dev_cfg(d); return c && c->inv_cam_y >= 0 ? c->inv_cam_y : g_cfg.def.inv_cam_y; }
 
@@ -820,6 +833,8 @@ static void dev_add(SDL_JoystickID id) {
     if (d->gp && !d->has_gyro && is_steam_controller_pad(d)) sc_side_open(d);                   /* #160 */
     else if (d->gp && !d->has_gyro && !side_used(1, NULL) && (is_steam_deck_pad(d) || is_steam_virtual_pad(d))) deck_side_open(d);
     d->added_ms = GetTickCount64();
+    if (d->gp && !d->virt)
+        nnpad_rh_attach(d->id, d->gp, d->js, d->wireless, g_cfg.input != 1 && eff_rumble(d), eff_hd_rumble(d), EFF(d, rstr));
     say("nn::pad: connected \"%s\" (%s, %s%s) GUID %s -> %s", d->name, d->gp ? "gamepad" : "joystick WITHOUT mapping (guessed layout)", d->gp ? type_name(d->gtype) : "raw",
         d->has_gyro ? ", gyro" : "", d->guid, d->slot >= 0 ? "player " : "no free slot\n");
     if (d->slot >= 0) say("%d\n", d->slot + 1);
@@ -827,6 +842,7 @@ static void dev_add(SDL_JoystickID id) {
 static void dev_remove(Dev *d) {
     side_close(d);
     if (d->used && !d->ignored) {
+        nnpad_rh_detach(d->id);
         if (d->gp) { SDL_RumbleGamepad(d->gp, 0, 0, 0); SDL_CloseGamepad(d->gp); } else if (d->js) { SDL_RumbleJoystick(d->js, 0, 0, 0); SDL_CloseJoystick(d->js); }
         say("nn::pad: disconnected \"%s\" (player %d)\n", d->name, d->slot + 1);
     }
@@ -854,7 +870,7 @@ static void dev_rumble_send(Dev *d, Uint16 rl, Uint16 rh, ULONGLONG now) {     /
     else if (d->js) SDL_RumbleJoystick(d->js, rl, rh, rl || rh ? 30000 : 0);
 }
 static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /* lock held */
-    if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1) return;
+    if (!d->rpend || (!d->gp && !d->js) || g_cfg.input == 1 || nnpad_rh_is_claimed(d->id)) return;
     Uint16 rl = d->rwant_l, rh = d->rwant_h;
     ULONGLONG dt = now >= d->rsent ? now - d->rsent : 0;
     int surge = rumble_surge(rl, rh, d->rl, d->rh);
@@ -869,6 +885,7 @@ static void dev_rumble_flush(Dev *d, ULONGLONG now) {                          /
     dev_rumble_send(d, rl, rh, now);
 }
 static void slot_moved(Dev *d, ULONGLONG now) {                               /* lock held: d->slot was just changed */
+    nnpad_rh_silence(d->id);
     if (d->rl || d->rh) dev_rumble_send(d, 0, 0, now);
     d->rpend = 0;
     remember(d->guid, d->slot); apply_player_index(d);
@@ -1106,7 +1123,27 @@ static void poll_devices(int scan_hotplug) {      /* lock held */
     } else {
         g_p1_empty = 0;
     }
-    for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) dev_rumble_flush(&g_dev[i], now);
+    for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used && !g_dev[i].ignored) {
+        Dev *d = &g_dev[i];
+        dev_rumble_flush(d, now);
+        if (d->gp && nnpad_rh_is_claimed(d->id)) {
+            int al = SDL_GetGamepadAxis(d->gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+            int ar = SDL_GetGamepadAxis(d->gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+            if (al < 0) al = 0;
+            if (ar < 0) ar = 0;
+            uint8_t dl = (uint8_t)(al * 255 / 32767), dr = (uint8_t)(ar * 255 / 32767);
+            static const SDL_GamepadButton act_btns[12] = {
+                SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
+                SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
+                SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+                SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT
+            };
+            int btn_any = 0;
+            for (int k = 0; !btn_any && k < 12; k++) btn_any = SDL_GetGamepadButton(d->gp, act_btns[k]) ? 1 : 0;
+            nnpad_rh_input_state(d->id, dl, dr, btn_any || dr > 12, btn_any || dl > 12);
+        }
+    }
+    nnpad_rh_poll();
     /* Switch Pro / Joy-Con hot-plug and Steam coexistence (#74, #108):
      * 1) Startup: if the initial EnableIMU subcommand dropped during Bluetooth/USB handshake, SDL considers the sensor
      *    enabled while GetGamepadSensorData keeps returning {0,0,0} or small calibration-offset bias (|a| << 1 G).
@@ -1201,6 +1238,7 @@ static void check_config(int force) {             /* lock held */
     memcpy(before, g_cfg.pguid, sizeof before); memcpy(bn, g_cfg.pnone, sizeof bn);
     cfg_load(0);
     say("nn::pad: %s changed, reloaded\n", g_cfg.path);
+    rh_sync_all_locked();
     if (memcmp(before, g_cfg.pguid, sizeof before) || memcmp(bn, g_cfg.pnone, sizeof bn)) reassign_all();
 }
 
@@ -1225,9 +1263,23 @@ int nnpad_init(void) {
     SDL_SetLogPriority(SDL_LOG_CATEGORY_INPUT, SDL_LOG_PRIORITY_WARN);
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");     /* the game's own focus rule decides (nnhid.c devices_live) */
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+#ifdef _WIN32
+    /* #219: Steam / gameoverlayrenderer64.dll can set SDL_GAMECONTROLLER_IGNORE_DEVICES(_EXCEPT) when Spacewar
+     * (AppID 480) or Steam Input attaches; override them to empty so SDL keeps reading physical pads on Windows
+     * (ignore = in controllers.ini still works; Linux / Steam Deck Gaming Mode keeps Steam's list for #108/#160). */
+    {
+        const char *ig = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES");
+        const char *ex = getenv("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+        if ((ig && ig[0]) || (ex && ex[0]))
+            say("nn::pad: clearing Steam SDL device ignore list (IGNORE=%s, EXCEPT=%s)\n", ig ? ig : "", ex ? ex : "");
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "", SDL_HINT_OVERRIDE);
+    }
+#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) { printf("nn::pad: SDL_Init failed: %s\n", SDL_GetError()); unlock(); return 0; }
     SDL_SetJoystickEventsEnabled(false); SDL_SetGamepadEventsEnabled(false);       /* state is read directly; events would only fill a queue */
     SDL_SetEventEnabled(SDL_EVENT_GAMEPAD_SENSOR_UPDATE, true);                    /* #108: keep sensor-update events so Switch IMU stalls are detected */
+    nnpad_rh_init(g_quiet);
     g_sdl_ok = 1;
     poll_devices(1);
     say("nn::pad: SDL %d.%d.%d ready (no video); %s\n", SDL_GetVersion() / 1000000, SDL_GetVersion() / 1000 % 1000, SDL_GetVersion() % 1000, g_cfg.path);
@@ -1240,6 +1292,7 @@ void nnpad_shutdown(void) {
     if (g_sdl_ok) {
         g_sdl_ok = 0;
         g_p1_empty = 0;
+        nnpad_rh_shutdown();
         for (int i = 0; i < MAXDEV; i++) if (g_dev[i].used) dev_remove(&g_dev[i]);
     }
     unlock();
@@ -1414,7 +1467,7 @@ int nnpad_get(int player, NnPadState *out) {
 void nnpad_disconnect(int player) {
     Dev *d;
     lock();
-    if ((d = dev_of(player)) != NULL) { d->dropped = 1; if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; d->rpend = 0; }
+    if ((d = dev_of(player)) != NULL) { d->dropped = 1; nnpad_rh_silence(d->id); if (d->gp) SDL_RumbleGamepad(d->gp, 0, 0, 0); d->rl = d->rh = 0; d->rpend = 0; }
     unlock();
 }
 /* A short name for a player's pad, numbered when another one has the same; 0: the player has none */
@@ -1454,11 +1507,25 @@ int nnpad_player_next(int player, int dir, int apply) {
     unlock();
     return to != NULL;
 }
+int nnpad_rumble_hd(int player, int dev, float amp_low, float freq_low, float amp_high, float freq_high) {
+    Dev *d;
+    int handled = 0;
+    if (!g_sdl_ok || player < 0 || player > 7 || dev < 0 || dev > 1) return 0;
+    lock();
+    if ((d = dev_of(player)) != NULL && d->gp && g_cfg.input != 1 && eff_rumble(d) && eff_hd_rumble(d)) {
+        if (nnpad_rh_push(d->id, dev, amp_low, freq_low, amp_high, freq_high)) {
+            d->rpend = 0;
+            handled = 1;
+        }
+    }
+    unlock();
+    return handled;
+}
 void nnpad_rumble(int player, float low, float high) {
     Dev *d;
     if (!g_sdl_ok || player < 0 || player > 7) return;
     lock();
-    if ((d = dev_of(player)) != NULL && (d->gp || d->js) && g_cfg.input != 1) {        /* [Recomps#1] input = keyboard: pads stay still */
+    if ((d = dev_of(player)) != NULL && (d->gp || d->js) && g_cfg.input != 1 && !nnpad_rh_is_claimed(d->id)) {        /* [Recomps#1] input = keyboard: pads stay still */
         float s = eff_rumble(d) ? EFF(d, rstr) : 0.0f;
         float l = low * s, h = high * s;
         Uint16 rl = (Uint16)(l >= 1 ? 65535 : l <= 0 ? 0 : (int)(l * 65535.0f)), rh = (Uint16)(h >= 1 ? 65535 : h <= 0 ? 0 : (int)(h * 65535.0f));
@@ -1606,6 +1673,19 @@ int nnpad_invert_camera_y_set(const char *val) {
     lock();
     int ok = cfg_key_set("invert_camera_y", on ? "on" : "off");
     if (ok) g_cfg.def.inv_cam_y = on;
+    unlock();
+    return ok;
+}
+const char *nnpad_hd_rumble_setting(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); const char *s = g_cfg.def.hd_rumble ? "on" : "off"; unlock();
+    return s;
+}
+int nnpad_hd_rumble_set(const char *val) {
+    if (!val || (_stricmp(val, "on") && _stricmp(val, "off"))) return 0;
+    int on = !_stricmp(val, "on");
+    lock();
+    int ok = cfg_key_set("hd_rumble", on ? "on" : "off");
+    if (ok) { g_cfg.def.hd_rumble = on; rh_sync_all_locked(); }
     unlock();
     return ok;
 }
@@ -2530,6 +2610,14 @@ int nnpad_selftest(const NnHidHooks *h) {
             cam_ok = cam_ok && st[2] > 0 && st[3] > 0;
             vj_clear(js[1], SDL_GAMEPAD_BUTTON_COUNT, 6);
             check(cam_ok, "invert_camera_x / invert_camera_y validate values, write [general], and flip right stick X/Y live");
+        }
+        {   /* #224: hd_rumble defaults on, validates values, writes [general], and virtual pads stay unclaimed */
+            int hd_ok = !strcmp(nnpad_hd_rumble_setting(), "on") && !nnpad_hd_rumble_set("maybe") && !nnpad_hd_rumble_set("") && !nnpad_hd_rumble_set(NULL);
+            hd_ok = hd_ok && !nnpad_rh_is_claimed(id[0]) && !nnpad_rumble_hd(0, 0, 0.5f, 160.0f, 0.25f, 320.0f);
+            hd_ok = hd_ok && nnpad_hd_rumble_set("off") && !strcmp(nnpad_hd_rumble_setting(), "off");
+            { size_t n = 0; char *t = read_file(g_cfg.path, &n); hd_ok = hd_ok && t && strstr(t, "hd_rumble = off") && strstr(t, "invert.LY = on"); free(t); }
+            hd_ok = hd_ok && nnpad_hd_rumble_set("on") && !strcmp(nnpad_hd_rumble_setting(), "on") && nnpad_rh_selftest() == 0;
+            check(hd_ok, "hd_rumble validates values, writes [general], keeps virtual pads unclaimed, and passes RenHDrum self-test");
         }
         {   /* [witchtime] issue 338: the Keys page writes [keyboard], and its reset puts the defaults back */
             int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);

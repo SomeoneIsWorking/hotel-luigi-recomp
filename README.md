@@ -34,17 +34,22 @@ menu):
 - **Internal resolution scaling:** 0.25× to 3.0× (`resolution_scale`, default `1.0`), with dynamic resolution scaling disabled
 - **Upscaling & frame generation (experimental):** FSR 3.1 on any GPU (`upscaler`), plus DLSS (NVIDIA RTX, Windows and Linux), FSR 4, Intel XeSS Super Resolution and frame generation (Windows), whose vendor files the launcher downloads once you accept their licence (*Settings → Upscaling*: Get DLSS, Get FSR 4, Get XeSS), or your own DLLs
 - **HDR output:** automatic HDR10 / scRGB output following your desktop HDR setting (`hdr`, default `auto`), with configurable white level and peak brightness
-- **Controllers and prompts:** auto-switching Xbox, PlayStation, Switch, and keyboard/mouse prompts (`button_prompts`), Nintendo or Xbox / PlayStation face buttons (`layout`), adjustable stick dead zone (`deadzone`), X/Y camera axis inversion (`invert_camera_x`, `invert_camera_y`), rumble and gyro support, and remappable pads and keys
+- **Controllers and prompts:** auto-switching Xbox, PlayStation, Switch, and keyboard/mouse prompts (`button_prompts`), Nintendo or Xbox / PlayStation face buttons (`layout`), adjustable stick dead zone (`deadzone`), X/Y camera axis inversion (`invert_camera_x`, `invert_camera_y`), rumble, DualSense HD Rumble via [RenHDrum](https://github.com/trzz1214/RenHDrum) (`hd_rumble`, USB and Bluetooth), and gyro support, and remappable pads and keys
 - **In-game settings:** *PC Settings* in the pause menu's Settings has pages for display, upscaling, controllers, buttons or keys, and the game; `frame_time_overlay = on` shows the frame rate and frame time
 - **HUD toggle:** hide health, money, and the map in the story for a clean picture (`hud = off`, default `on`); menus, prompts, and dialogue stay
 - **5.1 surround sound:** the game's own 5.1 mix on a 5.1 or 7.1 output (`audio_output = surround`, default `stereo`), in the launcher or `config/graphics.ini`
+- **ScareScraper timer:** stop the floor clock for a ScareScraper run without time pressure (`scarescraper_timer = off`, default `on`); floors still end when their goal is met; in a room with other PCs, the host's setting is the room's
+- **ScareScraper traps:** with one player on this PC, traps (trick door, pull trap, searchable trap, mimic chest) let you go at once (`scarescraper_traps = off`, default `on`); not while another PC is in the room
+- **Online & LAN ScareScraper multiplayer:** bridges ScareScraper Local Wireless (`nn::ldn` + PIA) over Steam Lobbies & Steam Networking Messages (Valve SDR relay, dynamically loaded `libsteam_api.so` / `steam_api64.dll`, default AppID 480) or local UDP LAN (`multiplayer = steam | lan | off`, set in `config/graphics.ini`; see [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md))
 - **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `config/graphics.ini`, or `HL_LANGUAGE`
 - **Mods:** emulator-style code patches (`.pchtxt`, `.ips`) applied at build time and data mods (`romfs/` folders) loaded at startup
 - **Discord Rich Presence:** shows your current floor, room, and money when Discord is running (`HL_DISCORD=0` disables it; `HL_DISCORD_APP_ID=<id>` uses a custom Discord app)
 
 ## What you dump from your own console
 
-You need either your console's packages and keys:
+The simplest is a `.nup` of your copy, made with [NUP](https://github.com/a55uka/nup): it is unencrypted, so no keys are needed, and it can hold the 1.4.0 update too (or give the update as a second `.nup`: `--dump game.nup --update update.nup`).
+
+Or your console's packages and keys:
 
 ```text
 game.xci or game.nsp     the base game (1.0.0 is fine; merged base + 1.4.0 packages work too)
@@ -87,7 +92,9 @@ and `lld`), so no compiler or Python installation is required.
 2. Point the launcher at your extracted dump folder and start the build. The build has five stages (compiling is the
    longest) and is resumable—closing the launcher keeps completed work.
 3. Once built, play directly from the launcher (or pass `--play` to skip the launcher screens, e.g. for Steam or
-   Playnite shortcuts). Settings, mods, and self-updates are available in the launcher.
+   Playnite shortcuts). Settings, mods, and self-updates are available in the launcher (turn off *Settings → General →
+   Check for updates*, or set `check_updates = off` in `config/launcher.ini`, to skip update checks and launch
+   straight into the game with `--play`).
 
 > **Building from `.xci` / `.nsp` packages without RecompLauncher:** the launcher's setup screen currently takes an
 > extracted dump folder. To build from packages, run the headless prepare step once from a terminal in the release

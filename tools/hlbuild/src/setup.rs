@@ -71,7 +71,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.nup> [--update <update.nup>] | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
                      [--accept-licenses <nvidia,amd,intel>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
 steps: deps verify convert mods tables lift compile link text check (tools/hlbuild/README.md, \"Steps\", describes them)";
 
@@ -447,7 +447,27 @@ fn step_deps(cx: &mut Ctx) -> Result<(), Fail> {
             Target::MacOS => "macOS",
             Target::Linux => "Linux",
         };
-        build_run(&[]).map_err(|e| Fail(format!("the compiler cannot build and run a {} program\n{}", os, e)))?;
+        let rejected = link::prebuilt_rejected(cx.root());
+        if let Some(why) = &rejected {
+            say(format!("  runtime: {}", why));
+        }
+        build_run(&[]).map_err(|e| {
+            Fail(match &rejected {
+                // a release's bundled clang has no system headers: the runtime can only come from prebuilt/
+                Some(why) => format!(
+                    "{}, and this PC cannot build the runtime itself. Reinstall {}{}\n{}",
+                    why.trim_end_matches(": the runtime is built here"),
+                    if t.windows() { "the release" } else { "the release, or install your distribution's C headers" },
+                    if t.windows() {
+                        ". If the antivirus removed hotel-luigi-runtime.exe from prebuilt\\, restore it and allow the game folder first"
+                    } else {
+                        ""
+                    },
+                    e
+                ),
+                None => format!("the compiler cannot build and run a {} program\n{}", os, e),
+            })
+        })?;
         let linker = t.linker();
         build_run(&linker.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|e| {
             Fail(format!(
@@ -676,7 +696,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     Ok(())
 }
 
-/// the folder the steps read: the dump, or build/dump where verify unpacks a package (.xci or .nsp) given as --dump
+/// the folder the steps read: the dump, or build/dump where verify unpacks a package (.nup, .xci or .nsp) given as --dump
 fn dump_folder(cx: &Ctx, dump: &str) -> PathBuf {
     if Path::new(dump).is_file() {
         cx.build.join("dump")
@@ -688,6 +708,21 @@ fn dump_folder(cx: &Ctx, dump: &str) -> PathBuf {
 /// a package and its update to build/dump/exefs and romfs, with the player's keys (nx.rs); from scratch each time, so a
 /// run that was cut off never leaves half a dump behind for the checks below
 fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
+    let update_nup = cx.a.update.as_deref().filter(|u| crate::nup::is_nup(u));
+    if crate::nup::is_nup(package) {
+        // unencrypted (nup.rs): no keys; the update is the .nup's own, or a second .nup's
+        if let Some(u) = cx.a.update.as_deref().filter(|_| update_nup.is_none()) {
+            return Err(Fail(format!(
+                "{} is an update package, which needs the game's .xci or .nsp to be applied: with a .nup game, give the update as a .nup too (--update <update.nup>), or a .nup with the game and its update in one",
+                u
+            )));
+        }
+        let _ = fs::remove_dir_all(out);
+        let t0 = Instant::now();
+        crate::nup::unpack(Path::new(package), update_nup.map(Path::new), Path::new(out), &|l| say(l)).map_err(Fail)?;
+        say(format!("  unpacked into build/dump in {}", fmt_secs(t0.elapsed().as_secs_f64())));
+        return Ok(());
+    }
     let Some(keys) = cx.a.keys.as_deref() else {
         return Err(Fail(format!(
             "{} is a package: it needs your console's keys to be read (--keys <prod.keys>), and the 1.4.0 update with it (--update <update.nsp>)",
@@ -701,13 +736,16 @@ fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
     let t0 = Instant::now();
     crate::nx::unpack(
         Path::new(package),
-        cx.a.update.as_deref().map(Path::new),
+        cx.a.update.as_deref().filter(|_| update_nup.is_none()).map(Path::new),
         Path::new(keys),
         cx.a.title_keys.as_deref().map(Path::new),
         Path::new(out),
         &|l| say(l),
     )
     .map_err(|e| Fail(format!("{}\n(the package is read with your keys from {})", e, keys)))?;
+    if let Some(u) = update_nup {
+        crate::nup::apply_update(Path::new(u), Path::new(out), &|l| say(l)).map_err(Fail)?; // an update .nup over it
+    }
     say(format!("  unpacked into build/dump in {}", fmt_secs(t0.elapsed().as_secs_f64())));
     Ok(())
 }

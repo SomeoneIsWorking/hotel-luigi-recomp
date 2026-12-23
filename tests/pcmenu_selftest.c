@@ -50,7 +50,7 @@ SHORT GetAsyncKeyState(int vk) { (void)vk; return 0; }
 
 void shaders_screen_paint(uint8_t *px, int w, int h, int percent, int seconds) { (void)seconds; memset(px, percent, (size_t)w * h * 4); }
 void shaders_screen_end(void) {}
-static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[16384]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
+static char *slurp(const char *path) { FILE *f = fopen(path, "rb"); static char b[65536]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strdup(b); }
 static void spit(const char *path, const char *s) { FILE *f = fopen(path, "wb"); fputs(s, f); fclose(f); }
 static void step(int i, int dir) { pcmenu_row_set(i, pcmenu_row_next(i, dir)); }
 

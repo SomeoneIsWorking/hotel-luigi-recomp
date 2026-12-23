@@ -12,6 +12,7 @@ mod lifter;
 mod link;
 mod lprof;
 mod nso;
+mod nup;
 mod nx;
 mod nvn_procs;
 mod pchtxt;

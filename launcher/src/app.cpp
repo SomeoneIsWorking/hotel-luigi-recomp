@@ -92,6 +92,8 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_time_overlay", "Performance overlay", "Frame rate and frame time at the top right of the picture", {{"off", "Off"}, {"on", "On"}}, 0},
 		{"console_mode", "Console mode", "Docked renders at 1080p; Handheld at 720p, lighter on the GPU",
 			{{"docked", "Docked (1080p)"}, {"handheld", "Handheld (720p)"}}, 1, "docked"},
+		{"graphics_preset", "Graphics preset", "Sets internal resolution, shadow resolution, HUD upscaling and debanding together; each can still be changed after",
+			{{"low", "Low"}, {"medium", "Medium"}, {"high", "High"}, {"ultra", "Ultra"}}, 1, "medium"},
 		{"resolution_scale", "Resolution", "The picture's, times the game's own (1080p docked, 720p handheld); with Upscaling on, what it outputs",
 			{{"0.4", "0.4 ×"}, {"0.5", "0.5 ×"}, {"0.6", "0.6 ×"}, {"0.75", "0.75 ×"}, {"0.8", "0.8 ×"}, {"1.0", "1.0 ×"}, {"1.2", "1.2 ×"}, {"1.6", "1.6 ×"}, {"2.0", "2.0 ×"}, {"2.4", "2.4 ×"}, {"3.0", "3.0 ×"}, {"display", "Match display"}},
 			1, "1.0"},
@@ -111,6 +113,7 @@ const std::vector<SettingDef>& setting_defs()
 			{{"16:9", "16:9"}, {"auto", "Auto"}}, 1},
 		{"aspect", "Picture fit", "Keep the picture's shape, or fill the window", {{"keep", "Keep shape"}, {"stretch", "Stretch"}}, 1},
 		{"hud", "HUD", "Off hides health, money and the map in the story", {{"on", "On"}, {"off", "Off"}}, 1, "on"},
+		{"hud_upscale", "HUD upscaling", "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.", {{"off", "Off"}, {"2x", "2x"}, {"4x", "4x"}}, 1, "off"},
 		{"upscaler", "Upscaling", UPSCALER_NOTE,
 			{{"off", "Off"}, {"fsr3", "FSR 3.1"}, {"dlss", "DLSS"}, {"fsr4", "FSR 4"}, {"xess", "XeSS"}}, 2},
 		{"upscaler_preset", "Upscaling: preset", "Native AA smooths edges (DLSS: DLAA); the others draw at the height shown and upscale to Resolution",
@@ -130,17 +133,23 @@ const std::vector<SettingDef>& setting_defs()
 			3, "0.10", "/controllers.ini", "general"},
 		{"invert_camera_x", "Invert camera X", "Flip the controller's right stick left and right", {{"off", "Off"}, {"on", "On"}}, 3, "off", "/controllers.ini", "general"},
 		{"invert_camera_y", "Invert camera Y", "Flip the controller's right stick up and down", {{"off", "Off"}, {"on", "On"}}, 3, "off", "/controllers.ini", "general"},
+		{"hd_rumble", "HD Rumble", "DualSense HD Rumble translation via RenHDrum (USB and Bluetooth)", {{"on", "On"}, {"off", "Off"}}, 3, "on", "/controllers.ini", "general"},
 		{"language", "Language", "Game language; Auto follows your system language",
 			{{"auto", "Auto"}, {"en-US", "English (US)"}, {"en-GB", "English (UK)"}, {"es", "Spanish (Spain)"},
 			 {"es-419", "Spanish (LatAm)"}, {"fr", "French"}, {"fr-CA", "French (Canada)"}, {"de", "German"},
 			 {"it", "Italian"}, {"nl", "Dutch"}, {"ja", "Japanese"}, {"ko", "Korean"},
 			 {"zh-Hans", "Chinese (Simp.)"}, {"zh-Hant", "Chinese (Trad.)"}},
 			4},
+		{"scarescraper_timer", "ScareScraper timer", "Off stops the floor clock in ScareScraper", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
+		{"scarescraper_traps", "ScareScraper traps", "Off lets a solo player go from traps at once", {{"on", "On"}, {"off", "Off"}}, 4, "on"},
+		{"multiplayer", "Multiplayer", "ScareScraper online over Steam (needs libsteam_api) or LAN", {{"steam", "Steam"}, {"lan", "LAN"}, {"off", "Off"}}, 4, "steam"},
+		{"steam_lobby_privacy", "Steam lobby privacy", "Who can see and join your hosted Steam room", {{"friends", "Friends only"}, {"public", "Public"}, {"private", "Private"}}, 4, "friends"},
 		{"audio_output", "Audio output", "5.1 surround is the game's own mix for a 5.1 or 7.1 output", {{"stereo", "Stereo"}, {"surround", "5.1 surround"}}, 4},
 		{"volume", "Volume", "100 % is the game's own level; above it loud passages can distort",
 			{{"0", "Muted"}, {"25", "25 %"}, {"50", "50 %"}, {"75", "75 %"}, {"100", "100 %"}, {"125", "125 %"}, {"150", "150 %"}, {"175", "175 %"}, {"200", "200 %"}}, 4, "100"},
-		// the launcher's own (config/launcher.ini; the game never reads it): App::sound
+		// the launcher's own (config/launcher.ini; the game never reads it): App::sound, update::check
 		{"sounds", "Launcher sounds", "Soft ticks as you move through these screens", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
+		{"check_updates", "Check for updates", "Check GitHub for newer releases on start; off skips update prompts", {{"on", "On"}, {"off", "Off"}}, 4, nullptr, "/launcher.ini"},
 	};
 	return d;
 }
@@ -196,12 +205,33 @@ int next_option(const SettingDef& d, const std::string& value, int dir)
 			best = k, b0 = o0, b1 = o1;
 	return best >= 0 ? best : dir > 0 ? 0 : n - 1;
 }
+// Moon River #133: the keys a preset sets, as runtime/gfx_options.c's gfx_presets (Medium is the file's defaults)
+static const char* const k_preset_keys[4] = {"resolution_scale", "shadow_scale", "hud_upscale", "deband"};
+static const char* const k_preset_defaults[4] = {"1.0", "1", "off", "on"};
+static const struct { const char *id, *val[4]; } k_presets[] = {
+	{"low", {"0.5", "1", "off", "off"}},
+	{"medium", {"1.0", "1", "off", "on"}},
+	{"high", {"1.6", "2", "2x", "on"}},
+	{"ultra", {"2.0", "4", "4x", "on"}},
+};
 // a row's value in its file. Window size is two keys there, width and height (runtime/pcmenu.c's A_SIZE does the same)
 std::string read_setting(const std::string& config, const SettingDef& d)
 {
 	const std::string ini = config + d.file;
 	if (!std::strcmp(d.key, "size"))
 		return ini_get(ini, "", "width", "1280") + "x" + ini_get(ini, "", "height", "720");   // gfx_options.c's defaults
+	if (!std::strcmp(d.key, "graphics_preset"))       // not a key of the file: the preset the keys match, else Custom
+	{
+		for (const auto& p : k_presets)
+		{
+			int k = 0;
+			while (k < 4 && same_value(ini_get(ini, "", k_preset_keys[k], k_preset_defaults[k]), p.val[k]))
+				k++;
+			if (k == 4)
+				return p.id;
+		}
+		return "Custom";
+	}
 	return ini_get(ini, d.section, d.key, default_value(d));
 }
 // borderless and fullscreen take the monitor's size, so the window size row is greyed out (pcmenu.c's lock 3)
@@ -212,6 +242,14 @@ bool setting_off(const std::string& config, const SettingDef& d)
 void write_setting(const std::string& config, const SettingDef& d, const std::string& value)
 {
 	const std::string ini = config + d.file;
+	if (!std::strcmp(d.key, "graphics_preset"))
+	{
+		for (const auto& p : k_presets)
+			if (same_value(value, p.id))
+				for (int k = 0; k < 4; k++)
+					ini_set(ini, "", k_preset_keys[k], p.val[k]);
+		return;
+	}
 	if (const size_t x = value.find('x'); !std::strcmp(d.key, "size") && x != std::string::npos)
 	{
 		ini_set(ini, "", "width", value.substr(0, x));
@@ -654,6 +692,7 @@ void App::bind_model()
 	c.Bind("update_file", &update_file);
 	c.Bind("keys_file", &keys_file);
 	c.Bind("is_package", &is_package);
+	c.Bind("is_nup", &is_nup);
 	c.Bind("checking", &checking);
 	c.Bind("verified", &verified);
 	c.Bind("move_dump", &move_dump);
@@ -1625,6 +1664,13 @@ void App::step_setting(int index, int dir)
 	bump_row = index;                      // the other rows go back to none, so a later refresh does not replay theirs
 	refresh_settings();
 	prompts_read();
+	if (!std::strcmp(d.key, "check_updates"))
+	{
+		if (update::enabled(paths))
+			update::check(paths);
+		else
+			update::cancel();
+	}
 	sound(0);                              // (after the write: switching the sounds on ticks, off does not)
 }
 
@@ -1704,20 +1750,32 @@ void App::remove_textures()
 }
 
 // ---------------------------------------------------------------------------------------------------- work
-// a package as the dump: the game's .xci or .nsp itself, which hlbuild unpacks with the player's keys
-static bool package_path(const std::string& path)
+static std::string extension(const std::string& path)
 {
 	std::string ext = path.size() < 4 ? "" : path.substr(path.size() - 4);
 	for (char& ch : ext)
 		ch = char(std::tolower(static_cast<unsigned char>(ch)));
-	return ext == ".xci" || ext == ".nsp";
+	return ext;
+}
+
+// a .nup as the dump: unencrypted, so hlbuild unpacks it without keys (its update in it, or in a second .nup)
+static bool nup_path(const std::string& path)
+{
+	return extension(path) == ".nup";
+}
+
+// a package as the dump: the game's .nup, or its .xci or .nsp, which hlbuild unpacks with the player's keys
+static bool package_path(const std::string& path)
+{
+	const std::string ext = extension(path);
+	return ext == ".nup" || ext == ".xci" || ext == ".nsp";
 }
 
 // what: "folder" the dump folder, "game" a package in its place, "update" and "keys" the package's two other files
 void App::browse(const std::string& what)
 {
-	static const SDL_DialogFileFilter game[] = {{"Switch game (.xci, .nsp)", "xci;nsp"}, {"All files", "*"}};
-	static const SDL_DialogFileFilter update[] = {{"Update (.nsp)", "nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter game[] = {{"Switch game (.nup, .xci, .nsp)", "nup;xci;nsp"}, {"All files", "*"}};
+	static const SDL_DialogFileFilter update[] = {{"Update (.nup, .nsp)", "nup;nsp"}, {"All files", "*"}};
 	static const SDL_DialogFileFilter keys[] = {{"Console keys (prod.keys)", "keys"}, {"All files", "*"}};
 	struct Ask { App* app; std::string what; };
 	const SDL_DialogFileCallback got = [](void* user, const char* const* list, int) {
@@ -1747,7 +1805,7 @@ std::vector<std::string> App::dump_args() const
 	{
 		if (!update_file.empty())
 			args.insert(args.end(), {"--update", update_file});
-		if (!keys_file.empty())
+		if (!keys_file.empty() && !nup_path(dump))
 			args.insert(args.end(), {"--keys", keys_file});
 	}
 	return args;
@@ -1764,7 +1822,7 @@ void App::check_dump()
 		}
 		return;
 	}
-	if (package_path(dump) && keys_file.empty())
+	if (package_path(dump) && !nup_path(dump) && keys_file.empty())
 	{
 		checks = {{"Choose your prod.keys first: a game file is read with your console's keys", "", "fail"}};
 		model.DirtyVariable("checks");
@@ -1844,6 +1902,12 @@ void App::tick()
 	{
 		is_package = !is_package;
 		model.DirtyVariable("is_package");
+		dirty = true;
+	}
+	if (nup_path(dump) != is_nup)                   // a .nup needs no keys: their row goes
+	{
+		is_nup = !is_nup;
+		model.DirtyVariable("is_nup");
 		dirty = true;
 	}
 	{

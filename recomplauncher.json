@@ -2,12 +2,14 @@
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "name": "Hotel Luigi",
+  "handles_discord_presence": true,
   "repo": "Zexyen/Hotel-Luigi",
   "inputs": [
     {
       "id": "game",
-      "label": "Your copy of Luigi's Mansion 3 (0100DCA0064A6000): its .xci or .nsp, or an extracted 1.4.0 dump (the folder with exefs and romfs inside).",
+      "label": "Your copy of Luigi's Mansion 3 (0100DCA0064A6000): its .nup, or its .xci or .nsp with keys, or an extracted 1.4.0 dump (the folder with exefs and romfs inside).",
       "formats": [
+        { "type": "file", "extensions": ["nup"] },
         { "type": "folder" },
         { "type": "file", "extensions": ["xci", "nsp"], "requires": ["keys", "title-keys"] }
       ],
@@ -15,10 +17,13 @@
     },
     {
       "id": "update",
-      "label": "With an .xci or .nsp: the 1.4.0 update (.nsp, v327680).",
+      "label": "The 1.4.0 update (v327680): its .nup, or its .nsp with keys. Not needed when your .nup already has it, or with an extracted 1.4.0 folder.",
       "role": "update",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["nsp"] }]
+      "formats": [
+        { "type": "file", "extensions": ["nup"] },
+        { "type": "file", "extensions": ["nsp"], "requires": ["keys", "title-keys"] }
+      ]
     },
     { "id": "keys", "label": "Your console's prod.keys", "role": "key", "formats": [{ "type": "file", "extensions": ["keys"] }] },
     { "id": "title-keys", "label": "Your console's title.keys (only for a package with a personalised ticket)", "role": "key", "optional": true, "formats": [{ "type": "file", "extensions": ["keys"] }] },
@@ -36,6 +41,13 @@
     "done": ["{install}/build/built_version"],
     "keeps_copy": true,
     "options": [
+      {
+        "id": "accept_modified",
+        "label": "Use a modified dump",
+        "note": "Builds from a dump that differs from the supported 1.4.0 one (modded or repacked files) instead of stopping at the check. At your own risk: such a dump is unsupported.",
+        "default": false,
+        "args": ["--accept-modified"]
+      },
       {
         "id": "dlss_files",
         "label": "NVIDIA DLSS",
@@ -146,6 +158,17 @@
         { "label": "On", "set": { "frame_time_overlay": "on" } }
       ],
       "defaults": { "frame_time_overlay": "off" }
+    },
+    {
+      "id": "graphics_preset", "label": "Graphics preset", "group": "Graphics",
+      "help": "Sets internal resolution, shadow resolution, HUD upscaling and debanding together. Each setting can still be changed on its own afterward.",
+      "choices": [
+        { "label": "Low", "set": { "resolution_scale": "0.5", "shadow_scale": "1", "hud_upscale": "off", "deband": "off" } },
+        { "label": "Medium", "set": { "resolution_scale": "1.0", "shadow_scale": "1", "hud_upscale": "off", "deband": "on" } },
+        { "label": "High", "set": { "resolution_scale": "1.6", "shadow_scale": "2", "hud_upscale": "2x", "deband": "on" } },
+        { "label": "Ultra", "set": { "resolution_scale": "2.0", "shadow_scale": "4", "hud_upscale": "4x", "deband": "on" } }
+      ],
+      "defaults": { "resolution_scale": "1.0", "shadow_scale": "1", "hud_upscale": "off", "deband": "on" }
     },
     {
       "id": "resolution_scale", "label": "Internal resolution", "group": "Graphics",
@@ -273,6 +296,16 @@
         { "label": "Off", "set": { "hud": "off" } }
       ],
       "defaults": { "hud": "on" }
+    },
+    {
+      "id": "hud_upscale", "label": "HUD upscaling", "group": "Graphics",
+      "help": "Sharpens HUD and UI textures on the GPU. 2x uses less VRAM; 4x is sharpest for 4K.",
+      "choices": [
+        { "label": "Off", "set": { "hud_upscale": "off" } },
+        { "label": "2x", "set": { "hud_upscale": "2x" } },
+        { "label": "4x", "set": { "hud_upscale": "4x" } }
+      ],
+      "defaults": { "hud_upscale": "off" }
     },
     {
       "id": "model_lod", "label": "Model detail", "group": "Graphics",
@@ -417,6 +450,15 @@
       "defaults": { "general/invert_camera_y": "off" }
     },
     {
+      "id": "hd_rumble", "label": "HD Rumble", "group": "Controls", "in": "controllers",
+      "help": "DualSense HD Rumble translation via RenHDrum (USB and Bluetooth). Off falls back to standard rumble.",
+      "choices": [
+        { "label": "On", "set": { "general/hd_rumble": "on" } },
+        { "label": "Off", "set": { "general/hd_rumble": "off" } }
+      ],
+      "defaults": { "general/hd_rumble": "on" }
+    },
+    {
       "id": "language", "label": "Language", "group": "General",
       "help": "The game's language. Auto follows your system display language.",
       "choices": [
@@ -436,6 +478,44 @@
         { "label": "Chinese (Trad.)", "set": { "language": "zh-Hant" } }
       ],
       "defaults": { "language": "auto" }
+    },
+    {
+      "id": "scarescraper_timer", "label": "ScareScraper timer", "group": "General",
+      "help": "Off stops the floor clock in ScareScraper, for a run without time pressure. A floor still ends when its goal is met. In a room with other PCs, the host's setting is the room's.",
+      "choices": [
+        { "label": "On", "set": { "scarescraper_timer": "on" } },
+        { "label": "Off", "set": { "scarescraper_timer": "off" } }
+      ],
+      "defaults": { "scarescraper_timer": "on" }
+    },
+    {
+      "id": "scarescraper_traps", "label": "ScareScraper traps", "group": "General",
+      "help": "Off: with one player on this PC, a ScareScraper trap (trick door, pull trap, searchable trap or mimic chest) lets you go at once. Two or more players on this PC, or another PC in the room, keep the traps.",
+      "choices": [
+        { "label": "On", "set": { "scarescraper_traps": "on" } },
+        { "label": "Off", "set": { "scarescraper_traps": "off" } }
+      ],
+      "defaults": { "scarescraper_traps": "on" }
+    },
+    {
+      "id": "multiplayer", "label": "Multiplayer", "group": "General",
+      "help": "Online ScareScraper through ScareScraper > Local Wireless. Steam uses Steam Lobbies and Valve SDR relay (needs libsteam_api beside the game); LAN uses local UDP broadcast.",
+      "choices": [
+        { "label": "Steam", "set": { "multiplayer": "steam" } },
+        { "label": "LAN", "set": { "multiplayer": "lan" } },
+        { "label": "Off", "set": { "multiplayer": "off" } }
+      ],
+      "defaults": { "multiplayer": "steam" }
+    },
+    {
+      "id": "steam_lobby_privacy", "label": "Steam lobby privacy", "group": "General",
+      "help": "Who can see and join your hosted Steam ScareScraper lobby.",
+      "choices": [
+        { "label": "Friends only", "set": { "steam_lobby_privacy": "friends" } },
+        { "label": "Public", "set": { "steam_lobby_privacy": "public" } },
+        { "label": "Private", "set": { "steam_lobby_privacy": "private" } }
+      ],
+      "defaults": { "steam_lobby_privacy": "friends" }
     },
     {
       "id": "audio_output", "label": "Audio output", "group": "General",

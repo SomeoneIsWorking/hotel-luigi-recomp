@@ -103,8 +103,9 @@ private:
 	Rml::String update_tag;            // a newer release to install, or empty
 	bool stale = false;                // built by another release than this launcher
 	Rml::String dump;
-	Rml::String update_file, keys_file;   // with a package (.xci/.nsp) as the dump: its update's .nsp and the prod.keys
+	Rml::String update_file, keys_file;   // with a package (.nup/.xci/.nsp) as the dump: its update's .nup/.nsp and the prod.keys
 	bool is_package = false;              // the dump is a package, not a folder (kept in step with the box by tick)
+	bool is_nup = false;                  // and that package is a .nup: no keys
 	bool checking = false, verified = false;
 	bool move_dump = false;   // setup moves the dump's game data into the build folder instead of copying it
 	bool dump_modified = false;    // the last check found files that differ from the supported version

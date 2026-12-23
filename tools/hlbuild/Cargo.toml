@@ -10,6 +10,7 @@ publish = false
 aes = "0.8"
 lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-decode"] }
 rayon = "1.12.0"
+ruzstd = "0.9.1"
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.1"
 
