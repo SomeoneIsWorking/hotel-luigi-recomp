@@ -53,6 +53,7 @@ typedef struct Tex {
     struct Tex *live_next, *live_prev;     /* nvn_gl.c: the textures not finalized (tex_initialize retires the ones whose storage a new texture takes) */
     long long ahead_seen;                  /* session 8 (nvn_vk_draw.c tex_ahead): 1 + the frame the render thread first saw this record; -1 = looked at, not taken */
     uint8_t rs_max1;                       /* [hotelluigi] issue 236: bloom pyramid target kept at game size when render scale > 1.0 */
+    uint8_t hdr_tm;                        /* [hotelluigi] HDR: the tone map's target, made in 16-bit floating point (nvn_vk_draw.c hdr_tm_target) */
 } Tex;
 Tex *nvn_front_tex_first(void);            /* the newest texture record; ->all_next = the one made before it (records are never freed) */
 typedef struct { Tex *tex; View view; } TexPoolEnt;

@@ -143,7 +143,7 @@ static int fga_context(int rw, int rh) {
     if (bad) { fga_off("the window picture's format has no name in AMD's interface", (unsigned)bad); return 0; }
     memset(&GA.cd, 0, sizeof GA.cd); memset(&GA.ver, 0, sizeof GA.ver); memset(&GA.vk, 0, sizeof GA.vk);
     GA.cd.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION; GA.cd.header.pNext = &GA.ver.header;
-    GA.cd.flags = 0;                               /* an 8-bit picture, depth 0 near with a far plane, vectors at the scene's size without jitter */
+    GA.cd.flags = G.fmt == VK_FORMAT_R16G16B16A16_SFLOAT ? FFX_FRAMEGENERATION_ENABLE_HIGH_DYNAMIC_RANGE : 0;      /* (vt_hdr) or an 8-bit picture, depth 0 near with a far plane, vectors at the scene's size without jitter */
     GA.cd.displaySize.width = (uint32_t)G.w; GA.cd.displaySize.height = (uint32_t)G.h;
     if (rw < GA.rw) rw = GA.rw;
     if (rh < GA.rh) rh = GA.rh;
@@ -228,7 +228,7 @@ static int fga_run(VTex *vt, VTex *out, int reset) {
     vt_layout(src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); vt_layout(dst, VK_IMAGE_LAYOUT_GENERAL); vt_layout(G.hud.vt, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     d.presentColor = fsr4_res(src, FFX_API_RESOURCE_STATE_COMPUTE_READ, &bad); d.presentColor.description.usage &= ~(uint32_t)FFX_API_RESOURCE_USAGE_UAV;
     d.outputs[0] = fsr4_res(dst, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, &bad); d.outputs[0].description.usage |= FFX_API_RESOURCE_USAGE_RENDERTARGET;
-    d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = 200.0f;
+    d.numGeneratedFrames = 1; d.reset = reset != 0; d.backbufferTransferFunction = vt_hdr(vt) ? FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_API_BACKBUFFER_TRANSFER_FUNCTION_SRGB; d.minMaxLuminance[1] = vt_hdr(vt) && g_hdr_var ? 80.0f * (float)g_hdr_var / 8.0f : 200.0f;      /* (scRGB: 1.0 is 80 nits) */
     d.generationRect.width = vt->w; d.generationRect.height = vt->h; d.frameID = G.id;
     ffxReturnCode_t r = bad ? FFX_API_RETURN_ERROR_PARAMETER : A4.dispatch(&GA.c, &d.header);
     R.pipe_bound = NULL; dsh_forget(); R.dyn_dirty = R.vi_dirty = R.dyn3_dirty = 1;
@@ -315,7 +315,7 @@ static int fgd_run(Tex *t, VTex *vt, VTex *out, int reset) {
     ngx_set_u(GD.par, "DLSSG.EnableInterp", 1); ngx_set_u(GD.par, "DLSSG.IsRecording", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameCount", 1); ngx_set_u(GD.par, "DLSSG.MultiFrameIndex", 1);
     ngx_set_u(GD.par, "DLSSG.DepthSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.DepthSubrectHeight", (unsigned)G.scene_h);
     ngx_set_u(GD.par, "DLSSG.MVecsSubrectWidth", (unsigned)G.scene_w); ngx_set_u(GD.par, "DLSSG.MVecsSubrectHeight", (unsigned)G.scene_h);
-    ngx_set_u(GD.par, "DLSSG.MvecJittered", 0); ngx_set_u(GD.par, "DLSSG.MvecDilated", 0); ngx_set_u(GD.par, "DLSSG.ColorBuffersHDR", 0); ngx_set_u(GD.par, "DLSSG.DepthInverted", 0);
+    ngx_set_u(GD.par, "DLSSG.MvecJittered", 0); ngx_set_u(GD.par, "DLSSG.MvecDilated", 0); ngx_set_u(GD.par, "DLSSG.ColorBuffersHDR", vt_hdr(vt)); ngx_set_u(GD.par, "DLSSG.DepthInverted", 0);
     ngx_set_u(GD.par, "DLSSG.OrthoProjection", 0); ngx_set_u(GD.par, "DLSSG.Reset", reset != 0);
     ngx_set_f(GD.par, "DLSSG.MvecScaleX", (float)G.scene_w); ngx_set_f(GD.par, "DLSSG.MvecScaleY", (float)G.scene_h);      /* ours are in UV, to the previous position */
     ngx_set_f(GD.par, "DLSSG.JitterOffsetX", F.k.jitterOffset[0]); ngx_set_f(GD.par, "DLSSG.JitterOffsetY", F.k.jitterOffset[1]);

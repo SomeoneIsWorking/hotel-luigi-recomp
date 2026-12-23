@@ -263,7 +263,7 @@ static float fsr_ratio(int mode) {
     if (V.device && fsr_unable()) return 1.0f;      /* fsr_setup's checks, once the device is made */
     return k[mode];
 }
-static int fsr_hdr(const VTex *vt) { return vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT; }
+static int fsr_hdr(const VTex *vt) { return !vt->gfmt && (vt->fmt == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || vt->fmt == VK_FORMAT_R16G16B16A16_SFLOAT); }      /* (gfmt: the tone map's target in HDR, hdr_tm_target) */
 static void fsr_off(const char *why) { if (F.ok >= 0) printf("nvn_vk_fsr: FSR is off: %s\n", why); F.ok = -1; game_fsr_w = game_fsr_h = 0; }
 
 static VkImageView fsr_view(VTex *vt, int lvl0, int nlvl) {

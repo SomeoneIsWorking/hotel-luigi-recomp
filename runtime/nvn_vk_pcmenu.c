@@ -208,7 +208,7 @@ static void pcm_tex_upload(PcmTex *t, VkBuffer buf, uint64_t off) {      /* the 
 }
 /* [moonriver] issue 74: the picture is 16 bits (color_depth = 16): the 8-bit canvas and staging go over it and back by blits (a copy
  * needs texels of one size); when it holds linear values (g_hdr.lin) through an sRGB image, whose blits encode and decode them */
-static int pcm_tgt16(VkImage tgt) { return tgt == g_hdr.img && g_hdr.fmt == VK_FORMAT_R16G16B16A16_UNORM; }
+static int pcm_tgt16(VkImage tgt) { return tgt == g_hdr.img && pic16(g_hdr.fmt); }
 static void pcm_blit(VkImage src, VkImage dst, const VkImageCopy *ic) {      /* both in TRANSFER_SRC / TRANSFER_DST */
     VkImageBlit b;
     memset(&b, 0, sizeof b);
@@ -279,6 +279,7 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
     } else vkCmdBeginRendering(R.cmd, &ri);
     vkCmdBindPipeline(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gpu.pipe);
     vkCmdSetViewport(R.cmd, 0, 1, &vp); vkCmdSetScissor(R.cmd, 0, 1, &sc);
+    int x0 = over ? r[2] : 0;                      /* the leftmost column drawn: the picture beside the panel stays as it is (the canvas has 8 bits and ends at white) */
     for (int i = 0; i < n; i++) {
         const PcmSprite *s = &sp[i];
         PcmTex *t = &g_gpu.tex[s->layer];
@@ -287,12 +288,16 @@ static void pcm_gpu_draw(VkImage tgt, const int r[4]) {
         vkCmdBindDescriptorSets(R.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, g_gpu.pl, 0, 1, &t->set, 0, NULL);
         vkCmdPushConstants(R.cmd, g_gpu.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
         vkCmdDraw(R.cmd, 6, 1, 0, 0);
+        if ((int)s->clip < x0) x0 = (int)s->clip;
     }
     if (D.use_rp) vkCmdEndRenderPass(R.cmd); else vkCmdEndRendering(R.cmd);
     R.pipe_bound = NULL; R.dyn_dirty = 1; R.dyn3_dirty = 1;
     dsh_forget();
     image_barrier(g_gpu.canvas, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-    ic.dstOffset.x = r[0]; ic.dstOffset.y = r[1];
+    if (x0 < 0) x0 = 0;
+    if (x0 >= r[2]) return;
+    ic.srcOffset.x = x0; ic.extent.width = (uint32_t)(r[2] - x0);
+    ic.dstOffset.x = r[0] + x0; ic.dstOffset.y = r[1];
     xfer_wait();                                   /* over the blit of the game's picture */
     pcm_copy(g_gpu.canvas, tgt, &ic, tgt);
 }
