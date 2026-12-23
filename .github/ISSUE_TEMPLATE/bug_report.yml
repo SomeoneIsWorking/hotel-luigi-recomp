@@ -5,8 +5,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: Hotel Luigi version
-      placeholder: v0.2.6
+      label: Version
+      description: The launcher shows it.
+      placeholder: v1.0.0
     validations:
       required: true
   - type: dropdown
@@ -57,7 +58,7 @@ body:
     attributes:
       label: Log
       description: >-
-        Drag the file in here, from the folder Hotel Luigi is installed in. Game: `build/run/hotel-luigi-runtime.log`, taken right
+        Drag the file in here, from the folder the game is installed in. Game: `build/run/hotel-luigi-runtime.log`, taken right
         after the problem (`hotel-luigi-runtime.1.log` is the run before it). Setup or build: the files in `build/logs/`.
     validations:
       required: true

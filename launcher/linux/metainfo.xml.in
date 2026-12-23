@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>@ID@</id>
+  <name>@NAME@</name>
+  <summary>Luigi's Mansion 3 on PC, built from your own copy</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="io.github.someoneisworking"><name>SomeoneIsWorking</name></developer>
+  <description>
+    <p>A version of Hotel Luigi, the PC port of Luigi's Mansion 3 by Zexyen, with its settings in the game's own menus, Xbox, PlayStation, Switch and keyboard button pictures, a working Guide, high frame rates, wide screens and upscaling. It has no game data in it: it builds the game from your own copy.</p>
+  </description>
+  <launchable type="desktop-id">@DESKTOP@.desktop</launchable>
+  <url type="homepage">https://github.com/@REPO@</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

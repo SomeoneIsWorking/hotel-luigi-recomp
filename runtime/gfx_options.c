@@ -490,7 +490,7 @@ static BOOL CALLBACK opt_load(PINIT_ONCE once, PVOID arg, PVOID *ctx) {
     /* [Recomps#1] frame_rate other than 30 or 60: pace at frame_rate while game speed stays real time. */
     if (o->frame_rate > 30 && o->frame_rate != 60)
         printf("graphics options: frame_rate=%d: the game released and its pictures presented on a steady tick of %d fps (gfx_pace_rate)\n", o->frame_rate, gfx_pace_rate_of(o->frame_rate));
-    {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, release.yml); the file is the
+    {   /* which build wrote this log. The runtime's name comes from the release (HL_VERSION, scripts/release); the file is the
          * launcher that last built the game's code here (launcher/src/platform.h BUILT_VERSION): a newer runtime than that
          * after unpacking an archive over an install means Rebuild was not pressed */
 #ifndef HL_VERSION

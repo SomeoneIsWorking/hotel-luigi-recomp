@@ -293,13 +293,13 @@ static int b3_main(int argc, char **argv) {
         if (!f) {
             fprintf(stderr, "hotel-luigi-runtime: no main.elf given. Start the game with the launcher (hotel-luigi-game, its Play button): it passes\n"
                             "the path of targets/exefs/main.elf and the game's folders and settings. By hand, as the launcher does, from build/run:\n"
-                            "  HL_ROMFS=<Hotel Luigi folder>/targets/romfs ../hotel-luigi-runtime ../../targets/exefs/main.elf\n");
+                            "  HL_ROMFS=<this version's folder>/targets/romfs ../hotel-luigi-runtime ../../targets/exefs/main.elf\n");
             return 1;
         }
         fclose(f);
     }
 #ifdef __linux__
-    prctl(PR_SET_NAME, "Hotel Luigi");          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
+    prctl(PR_SET_NAME, PRODUCT_PROCESS);          /* [witchtime] process name (B2recomp's is also game_native); threads made later inherit it */
 #endif
     SDL_SetAppMetadata(PRODUCT_NAME, NULL, PRODUCT_ID);   /* [witchtime] window / audio stream / taskbar name */
     {   /* pad tools and their self-test (nnpad_sdl.c): no game is started */

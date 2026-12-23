@@ -90,7 +90,7 @@ and `lld`), so no compiler or Python installation is required.
 
 1. Download the archive for your OS from the [releases page](https://github.com/SomeoneIsWorking/hotel-luigi-recomp/releases):
    - **Windows:** unpack the `.zip` and run `hotel-luigi-game.exe`.
-   - **Linux:** unpack the `.tar.gz` and run `./hotel-luigi-game`, or run the `.AppImage` directly.
+   - **Linux:** make the `.AppImage` executable and run it.
 2. Point the launcher at your extracted dump folder and start the build. The build has five stages (compiling is the
    longest) and is resumable—closing the launcher keeps completed work.
 3. Once built, play directly from the launcher (or pass `--play` to skip the launcher screens, e.g. for Steam or
@@ -99,12 +99,12 @@ and `lld`), so no compiler or Python installation is required.
    straight into the game with `--play`).
 
 > **Building from `.xci` / `.nsp` packages without RecompLauncher:** the launcher's setup screen currently takes an
-> extracted dump folder. To build from packages, run the headless prepare step once from a terminal in the release
-> folder, then start the launcher as usual:
+> extracted dump folder. To build from packages, run the headless prepare step once from a terminal in the folder of the
+> download, then start the launcher as usual:
 >
 > ```sh
-> # Linux (or run the .AppImage with the same flags)
-> ./hotel-luigi-game --prepare --dump=game.xci --update=update.nsp --keys=prod.keys
+> # Linux
+> ./Luigis-Mansion-3-Revamped-*.AppImage --prepare --dump=game.xci --update=update.nsp --keys=prod.keys
 >
 > # Windows
 > hotel-luigi-game.exe --prepare --dump=game.xci --update=update.nsp --keys=prod.keys
@@ -114,7 +114,7 @@ and `lld`), so no compiler or Python installation is required.
 
 - **Unpacked release folder:** the build (~8–9 GB including game data), `config/`, `mods/`, saves (`build/userdata`),
   caches, and logs (`build/run`) live inside the release folder.
-- **Linux `.AppImage`:** when run directly as a single file, writable data is stored in `~/.local/share/luigis-mansion-3-revamped`.
+- **Linux `.AppImage`:** writable data is stored in `~/.local/share/luigis-mansion-3-revamped`.
 - **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep all
   writable files in that folder instead.
 
@@ -137,6 +137,9 @@ cmake -S launcher -B build/launcher -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/launcher
 build/hotel-luigi-game
 ```
+
+The release packages are built by [`scripts/release/release.py`](scripts/release/release.py) (`--help`): an AppImage for
+Linux and a `.zip` for Windows, both made in an Ubuntu 22.04 container from pinned sources.
 
 `hlbuild setup` runs these steps in order, writing per-step logs to `build/logs/`:
 
@@ -175,7 +178,7 @@ Useful `hlbuild setup` options:
 | [`config/`](config) | Default `graphics.ini` and `controllers.ini` (every key is documented inline) |
 | [`tests/`](tests) | Standalone runtime unit tests (no game dump needed) |
 | [`tools/lifter-check/`](tools/lifter-check) | Developer verification of the ARM64 lifter against Unicorn |
-| [`scripts/`](scripts) | Headless scripted playtest and Ghidra export scripts |
+| [`scripts/`](scripts) | Release packages, headless scripted playtest and Ghidra export scripts |
 | [`docs/TESTING.md`](docs/TESTING.md) | Test matrix, debug menu (`LM3_DEBUG=1`), and pass criteria |
 
 ## Testing
@@ -186,8 +189,8 @@ Without a game dump:
 cargo test --release --manifest-path tools/hlbuild/Cargo.toml
 ```
 
-Additional standalone C tests in `tests/` and the Unicorn lifter check in `tools/lifter-check/` are listed in
-[`.github/workflows/hlbuild.yml`](.github/workflows/hlbuild.yml).
+The C tests in `tests/` stand alone: each one's first lines give the command that builds and runs it. The Unicorn check of
+the lifter is in `tools/lifter-check/`.
 
 With a built game, `scripts/playtest.sh <name> 300` runs a headless scripted playthrough from the title screen into the
 hotel lobby and reports frame times and screenshots. See [docs/TESTING.md](docs/TESTING.md) for the full test matrix and

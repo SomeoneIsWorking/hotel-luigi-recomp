@@ -1,17 +1,17 @@
 name: Feature request
-description: A setting or feature Hotel Luigi should have
+description: A setting or feature this version should have
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: >-
-        Hotel Luigi is a port of the game as it shipped. Requests that change the game's own rules or content (cheats, new
+        This is a port of the game as it shipped. Requests that change the game's own rules or content (cheats, new
         mechanics, balance) are usually left to mods.
   - type: textarea
     id: what
     attributes:
       label: What you want
-      description: What it should do, and where it would be (launcher, PC Settings panel, the game's Options).
+      description: What it should do, and where it would be (launcher, PC Settings in the game).
     validations:
       required: true
   - type: textarea
@@ -22,5 +22,5 @@ body:
   - type: input
     id: version
     attributes:
-      label: Hotel Luigi version
-      placeholder: v0.2.6
+      label: Version
+      placeholder: v1.0.0

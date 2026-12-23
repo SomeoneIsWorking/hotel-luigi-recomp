@@ -76,6 +76,7 @@ private:
 	bool rml_inited = false;
 	bool draw_err_logged = false;
 	SDL_Window* window = nullptr;
+	std::string picture;    // LAUNCHER_PICTURE
 	SDL_GPUDevice* gpu = nullptr;
 	std::vector<unsigned> gpus;            // the PCI vendors of the Vulkan GPUs here (gpu_vendors), for the upscaler choices
 	std::unique_ptr<UiRender> render;
@@ -171,6 +172,8 @@ private:
 	void back();
 	void tick();
 	void draw();
+	void paint(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, Uint32 w, Uint32 h);
+	void save_picture();
 	void rescale();
 	void focus_first();
 
