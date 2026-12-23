@@ -1,6 +1,6 @@
 # Hotel-Luigi
 
-<p align="center"><img src="docs/logo/hotel-luigi-lockup.svg" alt="Hotel Luigi logo" width="440"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo/hotel-luigi-lockup.svg"><img src="docs/logo/hotel-luigi-lockup-on-light.svg" alt="Hotel Luigi logo" width="440"></picture></p>
 
 <p align="center">
   <a href="https://github.com/Zexyen/Hotel-Luigi/releases">
