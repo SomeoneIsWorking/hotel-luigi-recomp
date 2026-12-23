@@ -327,12 +327,21 @@
     },
     {
       "id": "deband", "label": "Debanding", "group": "Graphics",
-      "help": "Smooths the colour bands of dark fog, glows and walls. Not on macOS yet.",
+      "help": "Smooths the colour bands of dark fog, glows and walls. Always off in HDR. Not on macOS yet.",
       "choices": [
         { "label": "On", "set": { "deband": "on" } },
         { "label": "Off", "set": { "deband": "off" } }
       ],
       "defaults": { "deband": "on" }
+    },
+    {
+      "id": "color_depth", "label": "Color depth", "group": "Graphics",
+      "help": "16-bit keeps fine colour steps in dark fog, glows and walls. Costs some GPU time.",
+      "choices": [
+        { "label": "8-bit (Game)", "set": { "color_depth": "8" } },
+        { "label": "16-bit", "set": { "color_depth": "16" } }
+      ],
+      "defaults": { "color_depth": "8" }
     },
     {
       "id": "hdr", "label": "HDR", "group": "Graphics",

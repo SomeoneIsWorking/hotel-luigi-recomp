@@ -165,7 +165,7 @@ static int stage_fx(Stage *st) {
     }
     return st->fx;
 }
-static uint32_t stage_hdr(Stage *st) { return g_hdr_var && stage_fx(st) == FX_GRAIN ? (uint32_t)g_hdr_var : 0; }      /* [witchtime] SSrc.hdr of a fragment stage: hdr_stage_text */
+static uint32_t stage_hdr(Stage *st) { return g_hdr_var && stage_fx(st) == FX_TONEMAP ? (uint32_t)g_hdr_var : 0; }      /* [witchtime] SSrc.hdr of a fragment stage: hdr_stage_text */
 /* [issue 131] Stage.iout / SSrc.iout: which colour targets of a draw have an integer format (bits 0..7) and which of those
  * are signed (bits 8..15); the fragment stage is translated with outputs of that type (MxIn.int_out). */
 static uint32_t g_draw_iout;                       /* of the draw being prepared (draw_prepare) */
@@ -221,7 +221,7 @@ static uint64_t ssrc_hb(const SSrc *o) {
     if (o->stage == 3 || o->stage == 4) h = fnv(h, "tess3", 5);    /* [witchtime] the tessellation stages' own version: change it when their text changes (not MX_VK_VERSION: that makes every stage again) */
     if (o->cdata) h = fnv(h ^ o->cdata_size, o->cdata, o->cdata_size);
     if (o->stage != 5 && ld) h = fnv(h, &ld, 4);              /* [issue 26] HL_VK_LOOPDEBUG is another translation */
-    if (o->hdr) { h = fnv(h, "hdr3", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
+    if (o->hdr) { h = fnv(h, "lm31", 4); h = fnv(h, &o->hdr, 4); }      /* [witchtime] HDR: another translation per peak / white; without it the hash is the one it always was */
     if (o->stage == 1 && vk_earlyz_off()) h = fnv(h, "ez0", 3);      /* mx_translate: fragment stages without early fragment tests are another translation */
     if (o->iout) { h = fnv(h, "io1", 3); h = fnv(h, &o->iout, 4); }      /* [issue 131] integer colour targets: another translation; without them the hash is the one it always was */
     if (o->stage == 1 && mx_quadtest()) { uint32_t qt = (uint32_t)mx_quadtest(); h = fnv(h, "qt1", 3); h = fnv(h, &qt, 4); }      /* [issue 131] the SHFL variant is another translation; without it the hash is the one it always was */
@@ -396,52 +396,37 @@ static void rs_pre_queue(const SSrc *src, const uint32_t *key, uint32_t fo) {   
     LeaveCriticalSection(&g_rs_lock);
     InterlockedIncrement64(&g_rs_pre_queued);
 }
-/* [witchtime] HDR, the scene's bright parts above white. The four tone map stages (stage_fx FX_GRAIN) put each channel x of the
- * scene through the game's curve: a toe, a straight part of slope k = c4[17], and from x0 = c4[20] a shoulder
- * y = W - S * exp(-(x - x0) * k / S) that ends at W = c4[16] (S = c4[21]; 0 in Shibuya: y is cut off at W). Then grain and
- * vignette, a clamp to 0..1, the sRGB encoding and, in three of them, the grading table. The translation made here leaves all
- * of that as it is and multiplies the result by one gain per pixel: with x the largest channel going into the curve and y the
- * largest coming out, the shoulder that starts at the same place with the same slope but ends at P * W (P = peak / white,
- * var in eighths) gives h = P * W - Sh * exp(-(x - x0) * k / Sh), Sh = P * W - (W - S), and the gain is h / y: 1 up to x0,
- * towards P for the brightest things of the scene. One gain for the three channels keeps the hue the game's curve and
- * grading gave the pixel. The gain is of light, so it goes through the curve the HDR pass reads the picture with (var bit
- * 30: sRGB, else gamma 2.2). The text is found by its shape: the three comparisons with c4[20], and three lines "y * g,
- * clamped" after the grain's line, g the same in all. A stage where it is not found stays as it is (white at most) and says so. */
+/* [hotelluigi] HDR, the scene's bright parts above white. LM3's tone map (stage_fx FX_TONEMAP) puts the square root of each channel
+ * of the exposed scene, scaled (c3[0..2]) and moved by half a texel (c3[64..66]), through a 3D table that holds the curve and the
+ * grading, clamped to the table's edge: whatever is brighter comes out as the edge, white. With e the light of the largest
+ * channel over the light at the edge, the grey axis of the table (measured in the lobby, e = 0.31 .. 1.1) is a straight line up to
+ * about e = 0.4, y = 0.55, and then f = 1 - 0.45 * ((1 - e) / 0.6)^1.5. The translation made here leaves the game's colour as it
+ * is and multiplies it by one gain per pixel, h / f, where h goes on from the same point with the same slope (1.125) but ends at
+ * P (peak / white, var in eighths) and not at 1: the gain is 1 up to e = 0.4 and tends to P for the brightest lights. One gain
+ * for the three channels keeps the hue the game's table gave the pixel. A stage without the text looked for stays as it is
+ * (white at most) and says so. */
 static void hdr_stage_text(char **glsl, uint32_t var) {
-    char *t = *glsl, *g = strstr(t, "(F(c4[13u]))"), *m = strstr(t, "\nvoid main() {"), *fe = NULL, *at[6], *o, *w;
-    int a[3], b[3], x[3], c, n = 0, nx = 0;
-    for (char *f = t; (f = strstr(f, " frag0 = vec4(")) != NULL; f++) fe = f;
-    if (fe) fe = strstr(fe, ");");
-    for (char *l = m ? strchr(m + 1, '\n') : NULL; l; l = strchr(l + 1, '\n'))
-        if (!strncmp(l + 1, "{ uint res = (((F(r", 19) && strstr(l + 1, ")) >= (F(c4[20u])))") == strchr(l + 1, ')')) { if (nx < 3) { at[nx] = l + 1; x[nx] = atoi(l + 20); } nx++; }
-    for (char *l = g ? strchr(g, '\n') : NULL; l && n < 3; l = strchr(l + 1, '\n'))
-        if (sscanf(l + 1, "{ float f = (F(r%d)) * (F(r%d)); f = clamp(f, 0.0, 1.0); r%d = U(f); }", &a[n], &b[n], &c) == 3 && (at[3 + n] = strstr(l + 1, "f = clamp(")) != NULL) n++;
-    int ys = n == 3 && b[0] == b[1] && b[1] == b[2] ? 0 : n == 3 && a[0] == a[1] && a[1] == a[2] ? 1 : -1;
-    if (ys < 0 || nx != 3 || !fe || fe < at[5] || fe < at[2] || !strstr(t, "c4[16u]") || !strstr(t, "c4[17u]") || !strstr(t, "c4[21u]") || !(o = malloc(strlen(t) + 2000))) {
-        printf("nvn_vk_hdr: a tone map stage does not have the text looked for: its picture stays at white or below\n"); fflush(stdout);
+    char *t = *glsl, *at[3], *m = strstr(t, "\nvoid main() {"), *o, *w, *from;
+    int n = 0;
+    for (char *f = t; n < 3 && (f = strstr(f, "u]))); f = mx_sat(f);")) != NULL; f++) {
+        int k = f - t >= 5 ? atoi(f - 2) : 0;
+        if (k >= 64 && k <= 66 && !strncmp(f - 5, "c3[", 3)) at[n++] = f + 7;
+    }
+    if (n != 3 || !m || !strstr(t, " frag0 = vec4(") || !(o = malloc(strlen(t) + 2000))) {
+        printf("nvn_vk_hdr: the tone map stage does not have the text looked for: its picture stays at white or below\n"); fflush(stdout);
         return;
     }
-    w = o;
-#define PUT(from, to) do { memcpy(w, from, (size_t)((to) - (from))); w += (to) - (from); } while (0)
-    PUT(t, m + 1);
-    w += sprintf(w, "float mx_hdr_x = 0.0, mx_hdr_y = 0.0;\n"
-                    "vec3 mx_hdr_out(vec3 c) {\n"
-                    "  float W = F(c4[16u]), x0 = F(c4[20u]), k = F(c4[17u]), T = %u.%03u * W, Sh = T - (W - F(c4[21u]));\n"
-                    "  if (!(mx_hdr_x > x0 && mx_hdr_y > 1e-4 && k > 0.0 && Sh > 0.0)) return c;\n"      /* (false for a NaN too) */
-                    "  float g = max((T - Sh * exp((x0 - mx_hdr_x) * k / Sh)) / mx_hdr_y, 1.0);\n"
-                    "%s}\n", (var & 0xffff) / 8, (var & 7) * 125, var & (1u << 30)
-                    ? "  vec3 l = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))) * g;\n"
-                      "  return mix(l * 12.92, 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055, greaterThan(l, vec3(0.0031308)));\n"
-                    : "  return c * pow(g, 1.0 / 2.2);\n");
-    char *from = m + 1;
-    for (int i = 0, j = 3; i < 3 || j < 6; ) {      /* the six places in the text's order (a comparison can come after the first y) */
-        if (j == 6 || (i < 3 && at[i] < at[j])) { PUT(from, at[i]); w += sprintf(w, "mx_hdr_x = max(mx_hdr_x, F(r%d));\n", x[i]); from = at[i++]; }
-        else { PUT(from, at[j]); w += sprintf(w, "mx_hdr_y = max(mx_hdr_y, F(r%d)); ", ys ? b[j - 3] : a[j - 3]); from = at[j++]; }
-    }
-    PUT(from, fe + 2);
-    w += sprintf(w, " frag0.rgb = mx_hdr_out(frag0.rgb);");
-    strcpy(w, fe + 2);
+    w = o; from = t;
+#define PUT(to) do { memcpy(w, from, (size_t)((to) - from)); w += (to) - from; from = (to); } while (0)
+    PUT(m + 1);
+    w += sprintf(w, "float mx_hdr_u = 0.0;\nvoid mx_main() {"); from += strlen("void main() {");
+    for (int i = 0; i < 3; i++) { PUT(at[i]); w += sprintf(w, "{ float hf = F(c3[%du]); mx_hdr_u = max(mx_hdr_u, (f - hf) / (1.0 - 2.0 * hf)); } ", atoi(at[i] - 9)); }
+    PUT(t + strlen(t));
 #undef PUT
+    sprintf(w, "\nvoid main() {\n  mx_main();\n"
+               "  float e = min(mx_hdr_u * mx_hdr_u, 1e6), T = %u.%03u - 0.55;\n"
+               "  if (e > 0.4) frag0.rgb *= max((0.55 + T * (1.0 - exp((0.4 - e) * 1.125 / T))) / (1.0 - 0.45 * pow((1.0 - min(e, 1.0)) / 0.6, 1.5)), 1.0);\n"
+               "}\n", var / 8, (var & 7) * 125);
     free(t);
     *glsl = o;
 }
@@ -486,7 +471,7 @@ static void vstage_build(VStage *v, const SSrc *src) {
         }
         else {
             uint64_t spv_hash = 0;
-            if (src->hdr) hdr_stage_text(&out.glsl, src->hdr);      /* [witchtime] before the grain's text goes */
+            if (src->hdr) hdr_stage_text(&out.glsl, src->hdr);
             if (src->nograin) { char *g = strstr(out.glsl, "(F(c4[13u]))"); if (g) memcpy(g, "(0.0       )", 12); }      /* issue 86, stage_fx */
             if (src->notaa) {          /* [hotelluigi] issue 96: bypass LM3's built-in TAA blend when FSR/DLSS is active, preserving colour/depth pass-through */
                 char *m = strstr(out.glsl, "void main()");
@@ -1334,7 +1319,7 @@ static void piperec_append(const PKey *k, VStage *vs, VStage *fs, int compute) {
     memset(&r, 0, sizeof r);
     r.magic = PIPEREC_MAGIC; r.compute = (uint32_t)compute; r.vs_h = vs->h; r.fs_h = fs ? fs->h : 0;
     if (k) { r.k = *k; r.k.vs = r.k.fs = 0; }
-    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file("pipes.bin"), "ab");
+    if (!g_piperec_fp) g_piperec_fp = fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "ab");      /* [moonriver] issue 74: the 16-bit targets' keys of their own (color_depth = 16) */
     if (g_piperec_fp) { fwrite(&r, 1, sizeof r, g_piperec_fp); g_piperec_dirty = 1; }
 }
 static void extpiperec_append(const PKey *k, VStage *vs, VStage *fs, VStage *gs, VStage *tcs, VStage *tes, uint32_t patch) {
@@ -2543,7 +2528,7 @@ static void prewarm_start(void) {
     if (getenv("HL_VK_CSCAN_REACH") && atoi(getenv("HL_VK_CSCAN_REACH")) > 0) g_cscan_reach = (uint64_t)atoi(getenv("HL_VK_CSCAN_REACH"));
     if (!D.has_vids) vlay_load();                  /* finding 116: the layout numbers pipes.bin's keys hold */
     int ahead = !(getenv("HL_VK_PREWARM") && !atoi(getenv("HL_VK_PREWARM")));
-    FILE *fp = ahead ? fopen(vkc_file("pipes.bin"), "rb") : NULL;
+    FILE *fp = ahead ? fopen(vkc_file(rt16_on() ? "pipes16.bin" : "pipes.bin"), "rb") : NULL;
     if (fp) {
         fseek(fp, 0, SEEK_END); long n = ftell(fp); fseek(fp, 0, SEEK_SET);
         g_pw_rec = malloc((size_t)n + 1);
