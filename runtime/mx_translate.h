@@ -114,6 +114,8 @@ typedef struct {
 /* MxIn.force_out of a FRAGMENT stage: the variant for a draw with NVN's advanced blend OVERLAY on a GPU without
  * VK_EXT_blend_operation_advanced (nvn_vk_draw.c OP_BLEND): frag0.rgb becomes 0.5 + a * (rgb - 0.5) for a 2 * src * dst blend */
 #define MX_FO_ADV_OVERLAY 0x40000000u
+/* the same for SCREEN: frag0.rgb becomes a * rgb for a src + (1 - src) * dst blend */
+#define MX_FO_ADV_SCREEN 0x20000000u
 int mx_quadtest(void);                /* [issue 131] the fragment SHFL emulation's variant (mx_translate.c) */
 void mx_quadtest_set(int bits);
 int mx_nanpreserve(void);             /* [issue 232] SPV_KHR_float_controls SignedZeroInfNanPreserve 32 (mx_translate.c) */

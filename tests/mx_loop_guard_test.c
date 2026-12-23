@@ -169,6 +169,15 @@ int main(int argc, char **argv) {
                   aout_ne.glsl && aout_ne.early_tests == 0 && strstr(aout_ne.glsl, "if (!mx_alpha_ok(frag0.a)) discard;");
         if (!aok) { if (aout.glsl) puts(aout.glsl); if (aout_ne.glsl) puts(aout_ne.glsl); }
         ok = ok && aok;
+
+        /* an advanced blend equation drawn with fixed functions: SCREEN writes the source times its alpha, after the alpha test */
+        MxOut scr; memset(&scr, 0, sizeof scr);
+        ain.force_out = MX_FO_ADV_SCREEN | MX_FO_NO_EARLY;
+        mx_translate(&ain, &scr);
+        const char *test = scr.glsl ? strstr(scr.glsl, "mx_alpha_ok(frag0.a)) discard;") : NULL;
+        int scr_ok = test && strstr(test, "frag0.rgb = clamp(frag0.a, 0.0, 1.0) * clamp(frag0.rgb, 0.0, 1.0);") && !strstr(aout.glsl, "frag0.rgb =");
+        if (!scr_ok && scr.glsl) puts(scr.glsl);
+        ok = ok && scr_ok;
     }
     printf("mx_loop_guard_test: %s\n", ok ? "ok" : "FAILED");
     return !ok;
