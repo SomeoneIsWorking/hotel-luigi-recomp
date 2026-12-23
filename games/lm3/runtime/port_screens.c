@@ -17,6 +17,7 @@ void pcmenu_cover_show(const uint8_t *bgra, int w, int h, int changed), pcmenu_c
 const char *guide_root(char *out, size_t cap);             /* guide.c: the document's folder, NULL: there is none */
 extern volatile LONG g_display_close;
 
+/* ccache does not see a change in an #embed file: edit this file too, or run once with CCACHE_RECACHE=1. */
 static const char k_frame[] = {
 #embed "screens/frame.html" suffix(, 0)
 }, k_plain[] = {
@@ -35,10 +36,11 @@ static double seconds_now(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(
 static uint8_t *picture(const char *name, WebArt *a) {
     enum { DENSE = 3, W = 176 * DENSE, H = 130 * DENSE };
     float w, h;
-    if (strcmp(name, "pad") != 0) return NULL;
+    int art = !strcmp(name, "pad") ? XA_gamepad_front : !strcmp(name, "keyboard") ? XA_keyboard : -1;
+    if (art < 0) return NULL;
     uint8_t *out = calloc(H, (size_t)W * 4);
-    xbox_art_ink(XA_gamepad_front, &w, &h);
-    xbox_art_draw(out, W, H, XA_gamepad_front, W / 2.0f, H / 2.0f, fminf(W / w, H / h));
+    xbox_art_ink(art, &w, &h);
+    xbox_art_draw(out, W, H, art, W / 2.0f, H / 2.0f, fminf(W / w, H / h));
     *a = (WebArt){W, H, 1, 1, DENSE};
     return out;
 }
@@ -91,9 +93,12 @@ static void slots(Web *w, const Wait *a, int have, unsigned here) {
         snprintf(id, sizeof id, "slot-%d", i + 1);
         on(w, id, "is-hidden", i >= a->need && !(here >> i & 1));
         on(w, id, "is-here", here >> i & 1);
+        int pad = nnpad_player_name(i, t, sizeof t), keys = here >> i & 1 && !pad && nnpad_keyboard_player() == i;
+        snprintf(id, sizeof id, "pic-%d", i + 1);
+        web_set_attr(w, web_id(w, id), "src", keys ? "keyboard" : "pad");
         snprintf(id, sizeof id, "name-%d", i + 1);
         if (!(here >> i & 1)) snprintf(t, sizeof t, "Not Connected");
-        else if (!nnpad_player_name(i, t, sizeof t)) snprintf(t, sizeof t, "%s", nnpad_keyboard_player() == i ? "Keyboard" : "Connected");
+        else if (!pad) snprintf(t, sizeof t, "%s", keys ? "Keyboard" : "Connected");
         web_set_text(w, web_id(w, id), t);
     }
     if (a->need - have == 1) snprintf(t, sizeof t, "Connect %s controller to go on.", NTH[have]); else snprintf(t, sizeof t, "Connect %d more controllers to go on.", a->need - have);
