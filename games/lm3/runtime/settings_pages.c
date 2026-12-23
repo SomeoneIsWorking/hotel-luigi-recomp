@@ -245,12 +245,12 @@ static void page_show(Ctx *c, uint64_t page) {
     char name[PORT_TEXT];
     if (rows > PORT_ROWS) {
         list_show(c, page, rows);
-        snprintf(name, sizeof name, "%s (%d/%d)", pp->name(g_pp.page), g_pp.chosen + 1, rows);
     } else {
         for (int k = 0; k < g_pp.nspare; k++) show(g_pp.spare[k], 0);
         for (int n = 0; n < PORT_ROWS; n++) row_show(c, page, n, n, ROW_Y[n]);
-        snprintf(name, sizeof name, "%s", pp->name(g_pp.page));
     }
+    if (rows > LIST_ROWS) snprintf(name, sizeof name, "%s (%d/%d)", pp->name(g_pp.page), g_pp.chosen + 1, rows);      /* some are out of sight */
+    else snprintf(name, sizeof name, "%s", pp->name(g_pp.page));
     say(c, title, TEXT_TITLE, name);
 }
 static void page_game_again(uint64_t page) {      /* as the game left it: the parts' keys stay in memory for the next page */
