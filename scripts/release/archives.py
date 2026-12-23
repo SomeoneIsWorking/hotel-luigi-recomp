@@ -113,7 +113,7 @@ def unpack(archive: Archive, cache: Path) -> Path:
         partial = destination.with_name(destination.name + ".part")
         shutil.rmtree(partial, ignore_errors=True)
         with tarfile.open(fetch(archive, cache)) as bundle:
-            bundle.extractall(partial, filter="data")
+            bundle.extractall(partial, filter="tar")  # `data` in Python 3.10 refuses relative links that stay inside
         partial.rename(destination)
     children = list(destination.iterdir())
     return children[0] if len(children) == 1 and children[0].is_dir() else destination
