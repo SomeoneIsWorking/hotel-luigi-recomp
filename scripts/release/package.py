@@ -20,6 +20,7 @@ LEFT_OUT = (".github", ".claude", ".mcp.json", ".gitattributes", ".gitignore", "
             "games/lm3/hlbuild", "launcher/src", "launcher/CMakeLists.txt", "launcher/macos", "launcher/win32",
             "launcher/linux", "launcher/README.md", "lifter/README.md")
 NEWEST_RUNTIME = {"GLIBC": (2, 35), "GLIBCXX": (3, 4, 30), "CXXABI": (1, 3, 13)}
+ELF_OBJECT = 1  # e_type of a .o
 VERSION_NEED = re.compile(r"\((GLIBC|GLIBCXX|CXXABI)_(\d+(?:\.\d+)*)\)")
 
 
@@ -79,7 +80,11 @@ def check_runtime(folder: Path) -> None:
     """Refuses a program or library that needs a newer C or C++ runtime than Ubuntu 22.04's."""
     problems = []
     for path in sorted(folder.rglob("*")):
-        if path.is_symlink() or not path.is_file() or path.open("rb").read(4) != b"\x7fELF":
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as file:
+            start = file.read(18)
+        if start[:4] != b"\x7fELF" or start[16] == ELF_OBJECT:
             continue
         listed = subprocess.run(["objdump", "-T", path], check=True, capture_output=True, text=True).stdout
         for name, version in sorted(set(VERSION_NEED.findall(listed))):
