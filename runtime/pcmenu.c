@@ -40,6 +40,7 @@ unsigned nvn_vk_gpu_vendor(void);                          /* nvn_vk.c: the PCI 
 void display_frame_rate_apply(void);                       /* display.c */
 void lm3_frame_rate_apply(void);                           /* [lm3] games/lm3/runtime/lm3_imports.c: the game's frame time constants */
 int display_window_apply(void);
+void mp_options_changed(void);                             /* mp_net.c */
 void display_quit(void);
 void display_mouse_want(int on);
 int display_mouse_wheel_take(void);
@@ -59,9 +60,9 @@ int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(unsigned char *out);
 int nnpad_bind_set(const unsigned char *b);
 
-/* A_LIVE and A_SCALE: keys of graphics.ini, as A_RATE and A_WINDOW, which have more to apply. A_DEADZONE .. A_KB: of controllers.ini.
+/* A_LIVE and A_SCALE: keys of graphics.ini, as A_RATE, A_WINDOW and A_ONLINE, which have more to apply. A_DEADZONE .. A_KB: of controllers.ini.
  * A_SCALE counts when the pages close. A_QUIT, A_PRESET and A_KB_RESET are pressed, not changed. */
-enum { A_LIVE, A_RATE, A_WINDOW, A_SCALE, A_QUIT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_MOUSE_SENS, A_PRESET, A_BIND, A_KB_RESET, A_KB };
+enum { A_LIVE, A_RATE, A_WINDOW, A_ONLINE, A_SCALE, A_QUIT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_MOUSE_SENS, A_PRESET, A_BIND, A_KB_RESET, A_KB };
 #define ROW_VALUES 12
 typedef struct {
     const char *key, *label, *env, *dflt;                  /* dflt: the reader's value when the key is not in the file */
@@ -88,6 +89,14 @@ static const Row k_rows[] = {
      {"on", "off"}, {"On", "Off"}, 0},
     {"volume", "Volume", NULL, "100", A_LIVE,
      {"0", "25", "50", "75", "100", "125", "150", "175", "200"}, {"Muted", "25 %", "50 %", "75 %", "100 %", "125 %", "150 %", "175 %", "200 %"}, 0},
+    {"scarescraper_timer", "ScareScraper timer", NULL, "on", A_LIVE,
+     {"on", "off"}, {"On", "Off"}, 0},
+    {"scarescraper_traps", "ScareScraper traps", NULL, "on", A_LIVE,
+     {"on", "off"}, {"On", "Off"}, 0},
+    {"multiplayer", "Online play", "HL_MULTIPLAYER", "steam", A_ONLINE,
+     {"steam", "lan", "off"}, {"Steam", "Local Network", "Off"}, 0},
+    {"steam_lobby_privacy", "Who can join", NULL, "friends", A_ONLINE,
+     {"friends", "public", "private"}, {"Friends", "Anyone", "Invited Only"}, 0},
     {"quit", "Quit to desktop", NULL, "quit", A_QUIT,
      {"quit"}, {"Quit"}, 0},
     {"deadzone", "Stick dead zone", NULL, "0.10", A_DEADZONE,
@@ -564,6 +573,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     g_cur[i] = k;
     if (r->apply == A_RATE) { display_frame_rate_apply(); lm3_frame_rate_apply(); }
     else if (r->apply == A_WINDOW) display_window_apply();
+    else if (r->apply == A_ONLINE) mp_options_changed();
     printf("pcmenu: %s = %s%s\n", r->key, r->val[k], r->apply == A_SCALE ? " (when the pages close)" : "");
 }
 /* a value's first two numbers (1.4; 1366x768; 16:10); 0 when it starts with none (auto, game) */

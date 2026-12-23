@@ -12,6 +12,8 @@ int nnhid_menu_key(int vk) { (void)vk; return 0; }
 int nvn_front_post_pcmenu(void) { return 1; }
 int display_window_apply(void) { g_win_applied++; return 1; }
 void display_quit(void) { g_quit_called++; }
+static int g_online_changed;
+void mp_options_changed(void) { g_online_changed++; }
 void display_frame_rate_apply(void) {}
 void lm3_frame_rate_apply(void) {}
 float rs_display_scale(void) { return 2.0f; }
@@ -132,6 +134,10 @@ int main(int argc, char **argv) {
         pcmenu_row_press(pcmenu_row("kb_reset")); assert(!memcmp(g_tkb, g_tkb_def, sizeof g_tkb) && fabsf(g_msens - 1.0f) < 0.01f);
         assert(fonts_init());
         for (int vk = 1; vk < 256; vk++) { char lb[24]; for (const char *c = kb_vk_label(vk, lb, sizeof lb); *c; ) { int cp = utf8(&c); assert(cp == ' ' || stbtt_FindGlyphIndex(&g_f_head, cp)); } }
+        int timer = pcmenu_row("scarescraper_timer"), online = pcmenu_row("multiplayer"), who = pcmenu_row("steam_lobby_privacy");
+        step(timer, 1); assert(gfx_options()->ss_timer_off && !g_online_changed); step(timer, -1); assert(!gfx_options()->ss_timer_off);
+        step(online, 1); assert(gfx_options()->multiplayer == 2 && g_online_changed == 1); step(online, -1); assert(gfx_options()->multiplayer == 1);
+        step(who, 1); step(who, 1); assert(gfx_options()->steam_lobby_privacy == 2 && g_online_changed == 4);
         pcmenu_row_press(pcmenu_row("quit")); assert(g_quit_called == 1);
     }
     pcmenu_rows_close(); pcmenu_take_work();

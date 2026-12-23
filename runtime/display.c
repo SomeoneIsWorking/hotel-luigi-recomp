@@ -1592,6 +1592,17 @@ void register_display_imports(void) {
     register_imports(vi_imports, (int)(sizeof vi_imports / sizeof vi_imports[0]));
 }
 
+#ifndef _WIN32
+typedef struct { const char *in; char *out; size_t cap; int ok; } Clipboard;
+static void clipboard_on_main(void *p) {      /* SDL's clipboard belongs to the window's thread */
+    Clipboard *b = p;
+    if (b->in) { b->ok = SDL_SetClipboardText(b->in); return; }
+    char *t = SDL_GetClipboardText();
+    if (t) snprintf(b->out, b->cap, "%s", t);
+    SDL_free(t);
+    b->ok = b->out[0] != 0;
+}
+#endif
 int display_clipboard_set(const char *text) {
     if (!text) return 0;
 #ifdef _WIN32
@@ -1606,7 +1617,8 @@ int display_clipboard_set(const char *text) {
     CloseClipboard();
     return mem != NULL;
 #else
-    return SDL_SetClipboardText(text) ? 1 : 0;
+    Clipboard b = {text, NULL, 0, 0};
+    return SDL_RunOnMainThread(clipboard_on_main, &b, true) && b.ok;
 #endif
 }
 
@@ -1624,10 +1636,7 @@ int display_clipboard_get(char *out, size_t cap) {
     CloseClipboard();
     return ok;
 #else
-    char *t = SDL_GetClipboardText();
-    if (!t) return 0;
-    snprintf(out, cap, "%s", t);
-    SDL_free(t);
-    return out[0] != '\0';
+    Clipboard b = {NULL, out, cap, 0};
+    return SDL_RunOnMainThread(clipboard_on_main, &b, true) && b.ok;
 #endif
 }

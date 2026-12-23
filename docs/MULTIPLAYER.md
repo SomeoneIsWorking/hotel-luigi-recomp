@@ -18,7 +18,7 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
   - Supports Steam Rich Presence (`+connect_lobby`), native Steam Friends **Invite Friends** overlay, **Join Game** requests (`GameLobbyJoinRequested_t`), shareable `HL-XXXXXXXX` lobby codes, and automatically uses your Steam display name (`ISteamFriends::GetPersonaName`) as your in-game username (`HL_NICKNAME` still overrides it).
 - **LAN / Localhost transport (`multiplayer = lan`):**
   - Discovers hosts via UDP broadcast (`255.255.255.255:<lan_port>`, default `39876`) and localhost port range (`127.0.0.1:39876..39883`) so multiple instances on the same PC or local network find each other automatically.
-  - Supports direct IP connections (`lan_host = ip[:port]`, `HL_LAN_HOST`, or pasting `ip:port` in the F1 Multiplayer menu) for VPNs such as Tailscale or ZeroTier.
+  - Supports direct IP connections (`lan_host = ip[:port]`, or `HL_LAN_HOST`) for VPNs such as Tailscale or ZeroTier.
 - **Offline fallback (`multiplayer = off`, or Steam unavailable):**
   - Keeps solo offline `nn::ldn` (`127.0.0.1`, `Scan` returns 0 rooms) so the game always boots and plays cleanly even without Steam.
 
@@ -27,8 +27,8 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 1. Have the Steam desktop client running and logged in (launching Hotel-Luigi directly or as a Non-Steam Game both work).
 2. Hotel-Luigi **automatically discovers** Valve's 64-bit Steamworks library (`steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib`, SDK 1.50+) from your local Steam library folders (`libraryfolders.vdf` -> `steamapps/common`) and caches the path for fast startup.
    - If you have no 64-bit Steam games installed yet, you can either install Spacewar (`steam://install/480`) or drop `steam_api64.dll` / `libsteam_api.so` / `libsteam_api.dylib` manually into your main Hotel-Luigi folder (beside `hotel-luigi-game.exe` / `hotel-luigi-game`, or inside `build/`, or set `HL_STEAM_API=/path/to/lib`).
-3. Ensure `multiplayer = steam` in `config/graphics.ini` (the default; you can also switch live in the **F1 → Multiplayer** menu).
-   - Steamworks initializes lazily when you enter **ScareScraper → Local Wireless**, open **F1 → Multiplayer**, or launch with a Steam invite (`+connect_lobby` / `HL_JOIN_LOBBY`), so Steam does not attach during normal Story Mode play.
+3. Ensure `multiplayer = steam` in `config/graphics.ini` (the default; the pause menu's **Settings → PC Settings → ScareScraper** changes it while the game runs).
+   - Steamworks initializes lazily when you enter **ScareScraper → Local Wireless**, join with a room code in the settings, or launch with a Steam invite (`+connect_lobby` / `HL_JOIN_LOBBY`), so Steam does not attach during normal Story Mode play.
    - **Windows controllers & Steam Input:** Once Steam attaches on AppID `480` (Spacewar), Valve's Spacewar Steam Input profile can intercept Xbox or other controllers on Windows. If your controller stops responding in ScareScraper while `multiplayer = steam` is active, open **Spacewar → Properties → Controller** in Steam (run `steam://install/480` if Spacewar is not in your library) and set **Override for Spacewar** to **Disable Steam Input**.
 
 ### Hosting and Joining ScareScraper
@@ -36,13 +36,10 @@ On Nintendo Switch, ScareScraper Local Wireless supports up to **4 consoles (8 p
 - **Host:**
   1. In-game, open **ScareScraper → Local Wireless → Create Room** (works with 1 or 2 local players on your PC).
   2. Hotel-Luigi automatically creates a Steam lobby (respecting `steam_lobby_privacy = friends | public | private`).
-  3. Press **F1 → Multiplayer** to:
-     - Check live room status (`Steam host (1/4)`),
-     - Click **Invite Steam friends** to open the Steam Friends invite overlay, or
-     - Click **Copy lobby code** to copy your `HL-...` code to the clipboard.
+  3. With `steam_lobby_privacy = private` the room's `HL-...` code is copied to the clipboard as soon as the room exists. **Settings → PC Settings → ScareScraper** shows and copies the code of any room, and invites Steam friends.
 - **Join:**
   - **Via Steam Invite / Join Game:** Accept a friend's Steam invite or right-click **Join Game** on their profile (works both while the game is running and when launching via `+connect_lobby`), then open **ScareScraper → Local Wireless → Join Room** — the invited room appears at the top of the list.
-  - **Via Lobby Code:** Copy the host's `HL-...` code (or `steam://joinlobby/...` URL), press **F1 → Multiplayer → Join from clipboard**, then open **ScareScraper → Local Wireless → Join Room**.
+  - **Via Lobby Code:** Copy the host's `HL-...` code (or `steam://joinlobby/...` URL), choose **Join with a Code** in **Settings → PC Settings → ScareScraper**, then open **ScareScraper → Local Wireless → Join Room**.
   - **Via Public Browse / LAN:** Open **ScareScraper → Local Wireless → Join Room** directly; `nn::ldn::Scan` lists public Steam lobbies or LAN hosts.
 
 ### Configuration (`config/graphics.ini` and Environment Variables)

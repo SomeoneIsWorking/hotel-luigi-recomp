@@ -56,10 +56,11 @@ enum {
 
 /* ---- Lifecycle & configuration (called from boot.c, gfx_options.c, pcmenu.c) ---- */
 void mp_boot_args(int argc, char **argv);      /* inspect +connect_lobby <id> from Steam launch */
-void mp_boot_init(void);                       /* read config at boot; defer Steamworks/LAN until ScareScraper or F1 > Multiplayer unless an invite is queued */
+void mp_boot_init(void);                       /* read config at boot; defer Steamworks/LAN until ScareScraper or a room code unless an invite is queued */
 void mp_init(void);                            /* initialize active transport from graphics.ini / env */
 void mp_shutdown(void);
-void mp_apply_options(void);                   /* live reload when graphics.ini / F1 menu changes */
+void mp_apply_options(void);                   /* take graphics.ini's options over; starts Steam / LAN */
+void mp_options_changed(void);                 /* the same, once it is started */
 int  mp_is_active(void);                       /* 1 when Steam (connected) or LAN transport is running */
 int  mp_active_mode(void);                     /* MP_MODE_OFF | MP_MODE_STEAM | MP_MODE_LAN */
 int  mp_steam_ready(void);                     /* 1 when Steamworks DLL is loaded & initialized */
@@ -93,8 +94,8 @@ int  mp_vudp_recvfrom(int sock_id, void *buf, size_t cap, int peek, int nonblock
                       uint32_t *out_src_ip_host, uint16_t *out_src_port_host);
 int  mp_vudp_readable(int sock_id);            /* 1 if at least one datagram is queued */
 
-/* ---- F1 PC menu & UI integration (called from pcmenu.c) ---- */
-void mp_status_text(char *buf, size_t cap);    /* short status string for F1 menu */
+/* ---- the settings' ScareScraper page (games/lm3/runtime/port_pages.c) ---- */
+void mp_status_text(char *buf, size_t cap);    /* short status string */
 int  mp_node_count(void);                      /* consoles in the current room, this one included; 0 outside a room */
 int  mp_is_host(void);                         /* 1 while this PC hosts the room (the LDN access point) */
 int  mp_lobby_code(char *buf, size_t cap);     /* returns 1 and writes shareable code/address when in a lobby */

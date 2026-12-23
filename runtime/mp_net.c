@@ -2182,6 +2182,9 @@ void mp_apply_options(void) {
     ReleaseSRWLockExclusive(&g_mp_init_lock);
 }
 
+/* before the first room or code there is nothing to change yet, and Steam is not started for it */
+void mp_options_changed(void) { if (g_mp_inited) mp_apply_options(); }
+
 void mp_boot_init(void) {
     AcquireSRWLockExclusive(&g_mp_init_lock);
     if (g_mp_inited) { ReleaseSRWLockExclusive(&g_mp_init_lock); return; }
@@ -2190,7 +2193,7 @@ void mp_boot_init(void) {
         mp_apply_options_locked();
         g_mp_inited = 1;
     } else if (g_cfg_mode == MP_MODE_STEAM) {
-        printf("mp_net: Steam multiplayer armed (deferred until ScareScraper or F1 > Multiplayer)\n");
+        printf("mp_net: Steam multiplayer armed (deferred until ScareScraper or a room code)\n");
     }
     ReleaseSRWLockExclusive(&g_mp_init_lock);
 }
@@ -2480,7 +2483,7 @@ int mp_scan(uint8_t *out_infos, int max_count, const uint8_t *scan_filter, int i
         wr_be16(req + 8, g_lan_bound_port);
         wr_be16(req + 10, 0);
 
-        /* Direct configured peer (HL_LAN_HOST / F1 menu / test override) */
+        /* Direct configured peer (HL_LAN_HOST / lan_host / test override) */
         if (g_lan_test_pinned && g_lan_test_peer_host[0] && g_lan_test_peer_port) {
             uint32_t ip = 0; uint16_t port = g_lan_test_peer_port;
             if (mp_parse_host_port(g_lan_test_peer_host, &ip, &port)) {
@@ -2656,7 +2659,7 @@ void mp_disconnect(void) {
     }
 }
 
-/* ================================================================== F1 PC menu helpers */
+/* ================================================================== for the settings' ScareScraper page */
 int mp_node_count(void) {      /* no lock: read on each pad read, and the lock is held across Steam calls; a byte read is atomic */
     return *(volatile int *)&g_role ? *(volatile uint8_t *)&g_net_info[0x67] : 0;
 }
