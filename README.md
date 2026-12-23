@@ -15,11 +15,21 @@ of the game. Hotel Luigi does the hard work of bringing the game to the PC; this
 It is not affiliated with Hotel Luigi. Please report problems of this version [here](https://github.com/SomeoneIsWorking/hotel-luigi-recomp/issues), not there.
 Built with AI assistance (Claude and other LLMs).
 
+## Showcase
+
+| | |
+|---|---|
+| ![Luigi above a canal with a rubber duck in it](docs/screenshots/play.jpg) The game, from the Windows package | ![A page of the game's Settings with PC options](docs/screenshots/settings.jpg) PC settings in the game's own menu |
+| ![The page that changes what each button does](docs/screenshots/buttons.jpg) Every button can be moved | ![A page of the Guide with an Xbox X button](docs/screenshots/guide.jpg) The Guide, with the buttons in use |
+
+## What it is
+
 A native PC port of *Luigi's Mansion 3*, built by static recompilation: the Switch binary's ARM64 code is translated to C
 on your PC, compiled, and linked against a native runtime (Vulkan 1.3 for the GPU; SDL3 for windowing, audio, and
 controllers). It is not an emulator and contains nothing from the game—you build it locally from your own copy.
 
-**Platforms:** Linux (x86-64, glibc 2.35+) and Windows (10/11, x86-64), with a Vulkan 1.3–capable GPU and driver.
+**Platforms:** Linux (x86-64, glibc 2.35+) and Windows (10/11, x86-64), with a Vulkan 1.3–capable GPU and driver. There is no Mac
+package of this version yet.
 
 ## Status
 
@@ -46,6 +56,8 @@ menu):
 - **Language selection:** follows your system language by default (`language = auto`), or choose any of the game's 13 supported languages (including Spanish for Spain and Latin America) in the launcher, `config/graphics.ini`, or `HL_LANGUAGE`
 - **Mods:** emulator-style code patches (`.pchtxt`, `.ips`) applied at build time and data mods (`romfs/` folders) loaded at startup
 - **Discord Rich Presence:** off in this version; `HL_DISCORD_APP_ID=<id>` shows your current floor, room and money through a Discord application of your own
+
+Not tried yet in this version: playing the ScareScraper online over Steam, and two real controllers at once. Reports of either are welcome.
 
 ## What you dump from your own console
 
@@ -139,7 +151,8 @@ build/hotel-luigi-game
 ```
 
 The release packages are built by [`scripts/release/release.py`](scripts/release/release.py) (`--help`): an AppImage for
-Linux and a `.zip` for Windows, both made in an Ubuntu 22.04 container from pinned sources.
+Linux and a `.zip` for Windows, both made in an Ubuntu 22.04 container. The exact source of every library in them is pinned in
+[`scripts/release/archives.py`](scripts/release/archives.py).
 
 `hlbuild setup` runs these steps in order, writing per-step logs to `build/logs/`:
 
@@ -198,7 +211,8 @@ pass criteria.
 
 ## Credits and licence
 
-GPL-3.0 ([`LICENSE`](LICENSE)). The runtime and lifter descend from [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp)
+The whole of it, source and packages, is GPL-3.0 ([`LICENSE`](LICENSE)); parts taken from projects with a freer licence, such as the
+Xbox button pictures (MIT), keep that licence for themselves and are listed in [`NOTICE.md`](NOTICE.md). The runtime and lifter descend from [ssbu-recomp](https://github.com/Denkishi/ssbu-recomp)
 by Denkishi, by way of B2recomp by [K0NL](https://github.com/K0NL) and
 [Witch Time](https://github.com/Zexyen/Witch-Time), whose shared base Hotel Luigi is built on. This repository is a fork of [Hotel Luigi](https://github.com/Zexyen/Hotel-Luigi) by Zexyen.
 [`NOTICE.md`](NOTICE.md) lists copied files, origins, licences, and third-party components.
