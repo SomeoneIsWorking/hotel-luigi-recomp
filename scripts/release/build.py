@@ -173,7 +173,8 @@ def ffmpeg(release: Release) -> Path:
     """Decoders for the movies: shared and LGPL, with nothing of the build machine in them."""
     options = [*FFMPEG_OPTIONS]
     if release.windows:
-        options += ["--target-os=mingw32", "--arch=x86_64", "--enable-cross-compile", f"--cross-prefix={MINGW}-", f"--cc=ccache {MINGW}-clang"]
+        options += ["--target-os=mingw32", "--arch=x86_64", "--enable-cross-compile", f"--cross-prefix={MINGW}-", f"--cc=ccache {MINGW}-clang",
+                    "--host-cc=clang-20"]
     else:
         options += ["--cc=ccache clang-20"]
 
