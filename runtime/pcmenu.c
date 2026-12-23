@@ -21,7 +21,7 @@
  * subsets of Russo One and M PLUS Rounded 1c (SIL OFL 1.1, third_party/OFL-*.txt), embedded with #embed; opaque, the
  * whole window: the launcher's look (launcher/ui/launcher.rcss). The same drawing makes the first-start screen
  * (draw_prep) for nvn_vk_draw.c.
- * Some rows are not graphics.ini's: button_prompts, layout, deadzone, invert_camera_x and invert_camera_y, of controllers.ini;
+ * Some rows are not graphics.ini's: button_prompts, xbox_buttons, layout, deadzone, invert_camera_x and invert_camera_y, of controllers.ini;
  * the Rebind keys page (Controls) writes its [keyboard]: two keys an action, the mouse camera, a reset. The wheel moves through the rows.
  * Test aids: HL_PCMENU_SHOT=<folder> (nvn_vk_pcmenu.c), HL_PCMENU_OPEN=<seconds> opens it that long after the first pad
  * read (for scripted runs without keys), HL_PCMENU_LOG=1 logs each input step. */
@@ -87,6 +87,8 @@ const char *nnpad_invert_camera_y_setting(void);
 int nnpad_invert_camera_y_set(const char *val);
 const char *nnpad_hd_rumble_setting(void);
 int nnpad_hd_rumble_set(const char *val);
+const char *nnpad_xbox_buttons_setting(void);
+int nnpad_xbox_buttons_set(const char *val);
 int nnpad_button_prompts(void);
 int nnpad_prompts_by_letter(void);
 int nnpad_bind_get(unsigned char *out);
@@ -95,7 +97,7 @@ int nnpad_bind_set(const unsigned char *b);
 /* A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y: keys of controllers.ini. A_PAGE: opens the page in slot.
  * A_GFX_PRESET: [moonriver] #133, writes a preset's keys of graphics.ini (gfx_presets); shows Custom when they match none.
  * A_QUIT: ends the game. A_PRESET / A_BIND: page 2 (Button bindings) rows. A_KB_RESET .. A_KB: page 3 (Rebind keys), [keyboard] of controllers.ini. */
-enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_GFX_PRESET, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_HD_RUMBLE, A_PAGE, A_QUIT, A_PRESET, A_BIND,
+enum { A_LIVE, A_VSYNC, A_WINDOW, A_SIZE, A_SCALE, A_GFX_PRESET, A_RESTART, A_PROMPTS, A_LAYOUT, A_DEADZONE, A_INV_CAM_X, A_INV_CAM_Y, A_HD_RUMBLE, A_XBOX_BUTTONS, A_PAGE, A_QUIT, A_PRESET, A_BIND,
        A_KB_RESET, A_MOUSE_CAM, A_MOUSE_SENS, A_MOUSE_INV, A_KB, A_MP_LIVE, A_MP_STATUS, A_MP_INVITE, A_MP_COPY, A_MP_JOIN, A_MP_LEAVE };
 #define ROW_VALUES 21
 typedef struct {
@@ -182,6 +184,8 @@ static const Row k_rows[] = {
     /* ---- Tab 1: Controls ---- */
     {"button_prompts", "Button prompts", "Which buttons the game shows. Auto follows what you use, pad, keyboard or mouse. The others always show that set.", NULL, "auto", A_PROMPTS, 0,
      {"auto", "playstation", "xbox", "switch", "keyboard"}, {"Auto", "PlayStation", "Xbox", "Switch", "Keyboard"}, 0, 1},
+    {"xbox_buttons", "Xbox buttons", "How the Xbox prompts look. Plain: white, in the shape of the game's own. Coloured: as on the pad, with its sticks, bumpers and triggers.", NULL, "plain", A_XBOX_BUTTONS, 0,
+     {"plain", "coloured"}, {"Plain", "Coloured"}, 0, 1},
     {"layout", "Face buttons", "Which button is A, and so confirms. Nintendo: the right one. Xbox / PlayStation: the one marked A, or Cross. Menus, gameplay and prompts follow.", NULL, "auto", A_LAYOUT, 0,
      {"auto", "positional", "labels"}, {"Auto", "Nintendo", "Xbox / PlayStation"}, 0, 1},
     {"deadzone", "Stick dead zone", "Radial dead zone for both controller sticks, to cancel stick drift. Increase if the character or camera moves on its own.", NULL, "0.10", A_DEADZONE, 0,
@@ -348,7 +352,7 @@ static void menu_init(void) {                              /* the first opening:
     for (int i = 0; i < NROW; i++) {
         const Row *r = &k_rows[i];
         if (r->apply == A_BIND || r->page == 3) { g_shown[i] = 1; g_lock_why[i] = 0; continue; }      /* (binds_load fills them) */
-        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_HD_RUMBLE || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
+        int have = r->apply == A_SIZE || r->apply == A_PROMPTS || r->apply == A_LAYOUT || r->apply == A_DEADZONE || r->apply == A_INV_CAM_X || r->apply == A_INV_CAM_Y || r->apply == A_HD_RUMBLE || r->apply == A_XBOX_BUTTONS || r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS || gfx_ini_get(r->key, v, sizeof v);
         if (r->apply == A_WINDOW) { static const char *const w[3] = {"windowed", "borderless", "fullscreen"}; snprintf(v, sizeof v, "%s", w[o->window_mode]); have = 1; }      /* what runs: Big Picture's borderless included (gfx_options.c) */
         else if (r->apply == A_SIZE) snprintf(v, sizeof v, "%dx%d", o->width, o->height);      /* HL_WINDOW included */
         else if (r->apply == A_PROMPTS) snprintf(v, sizeof v, "%s", nnpad_prompts_setting());
@@ -357,6 +361,7 @@ static void menu_init(void) {                              /* the first opening:
         else if (r->apply == A_INV_CAM_X) snprintf(v, sizeof v, "%s", nnpad_invert_camera_x_setting());
         else if (r->apply == A_INV_CAM_Y) snprintf(v, sizeof v, "%s", nnpad_invert_camera_y_setting());
         else if (r->apply == A_HD_RUMBLE) snprintf(v, sizeof v, "%s", nnpad_hd_rumble_setting());
+        else if (r->apply == A_XBOX_BUTTONS) snprintf(v, sizeof v, "%s", nnpad_xbox_buttons_setting());
         else if (r->apply == A_PAGE || r->apply == A_QUIT || r->apply == A_PRESET || r->apply == A_GFX_PRESET || r->apply >= A_MP_STATUS) snprintf(v, sizeof v, "%s", r->dflt);
         else if (!have) snprintf(v, sizeof v, "%s", r->dflt);
         g_shown[i] = !r->optional || have;
@@ -1128,6 +1133,7 @@ static void set_value(int i, int k) {                    /* value k of row i: wr
     else if (r->apply == A_INV_CAM_X) ok = nnpad_invert_camera_x_set(r->val[k]);
     else if (r->apply == A_INV_CAM_Y) ok = nnpad_invert_camera_y_set(r->val[k]);
     else if (r->apply == A_HD_RUMBLE) ok = nnpad_hd_rumble_set(r->val[k]);
+    else if (r->apply == A_XBOX_BUTTONS) ok = nnpad_xbox_buttons_set(r->val[k]);
     else if (r->apply == A_MOUSE_CAM) ok = nnpad_mouse_cam_set(r->val[k]);
     else if (r->apply == A_MOUSE_SENS) ok = nnpad_mouse_sens_set(r->val[k]);
     else if (r->apply == A_MOUSE_INV) ok = nnpad_mouse_inv_set(r->val[k]);

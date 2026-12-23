@@ -32,6 +32,8 @@ const char *nnpad_invert_camera_y_setting(void) { return "off"; }
 int nnpad_invert_camera_y_set(const char *v) { (void)v; return 1; }
 const char *nnpad_hd_rumble_setting(void) { return "on"; }
 int nnpad_hd_rumble_set(const char *v) { (void)v; return 1; }
+const char *nnpad_xbox_buttons_setting(void) { return "plain"; }
+int nnpad_xbox_buttons_set(const char *v) { (void)v; return 1; }
 int nnpad_button_prompts(void) { return 1; }
 int nnpad_prompts_by_letter(void) { return 0; }
 int nnpad_bind_get(unsigned char *o) { (void)o; return 0; }

@@ -41,6 +41,7 @@ typedef struct {
     int mouse_cam, mouse_inv;           /* [Recomps#1] [keyboard] mouse_camera (default on), mouse_invert_y */
     float mouse_sens;                   /* [Recomps#1] [keyboard] mouse_sensitivity (default 1.0) */
     int prompts;                        /* [Recomps#1] [general] button_prompts: 0 auto, 1 switch, 2 playstation, 3 xbox */
+    int xbox_coloured;                  /* [general] xbox_buttons: 0 plain, 1 coloured */
     int input;                          /* [Recomps#1] [general] input: 0 both, 1 keyboard (pads unused), 2 controller (keyboard and mouse unused) */
     int bind_on;                        /* [lm3] [general] bind_controls: 1 = custom gameplay Pro button permutation in bind[16] */
     unsigned char bind[16];
@@ -186,6 +187,9 @@ static const char *const g_default_ini =
 ";   other pads -> switch, keyboard or mouse -> keyboard, and no pad -> keyboard), switch, playstation, xbox, keyboard (the keys\r\n"
 ";   bound in [keyboard] below). All built in, no mod needed.\r\n"
 "button_prompts = auto\r\n"
+"; How Xbox prompts look: plain (white, in the shape of the game's own) or coloured (the green A, red B, blue X and yellow Y,\r\n"
+";   with sticks, bumpers and triggers as on the pad)\r\n"
+"xbox_buttons = plain\r\n"
 "; Gameplay controller button layout (set from F1 > Controls): game (default), or 16 comma-separated Pro button names\r\n"
 ";   in order A B X Y STICK_L STICK_R L R ZL ZR PLUS MINUS LEFT UP RIGHT DOWN. Applies to gameplay and prompts only.\r\n"
 "bind_controls = game\r\n"
@@ -442,6 +446,7 @@ static void cfg_parse(Cfg *c, char *text) {
             c->input = !_stricmp(val, "keyboard") ? 1 : !_stricmp(val, "controller") ? 2 : 0;
         else if (sect == 1 && !_stricmp(key, "button_prompts"))                                /* [Recomps#1] */
             c->prompts = prompts_value(val);
+        else if (sect == 1 && !_stricmp(key, "xbox_buttons")) c->xbox_coloured = !_stricmp(val, "coloured");
         else if (sect == 1 && !_stricmp(key, "bind_controls")) {
             unsigned char tmp[16];
             if (parse_bind(val, tmp)) { memcpy(c->bind, tmp, 16); c->bind_on = 1; }
@@ -1649,6 +1654,21 @@ int nnpad_prompts_set(const char *val) {
     unlock();
     return ok;
 }
+/* [general] xbox_buttons: prompts.c draws the Xbox prompts as coloured pictures */
+int nnpad_xbox_coloured(void) {
+    lock(); if (!g_cfg.path[0]) cfg_load(1); int on = g_cfg.xbox_coloured; unlock();
+    return on;
+}
+const char *nnpad_xbox_buttons_setting(void) { return nnpad_xbox_coloured() ? "coloured" : "plain"; }
+int nnpad_xbox_buttons_set(const char *val) {
+    if (!val || (_stricmp(val, "plain") && _stricmp(val, "coloured"))) return 0;
+    int on = !_stricmp(val, "coloured");
+    lock();
+    int ok = cfg_key_set("xbox_buttons", on ? "coloured" : "plain");
+    if (ok) g_cfg.xbox_coloured = on;
+    unlock();
+    return ok;
+}
 /* [witchtime] layout (face buttons) */
 const char *nnpad_layout_setting(void) {
     lock(); if (!g_cfg.path[0]) cfg_load(1); int l = g_cfg.def.layout; unlock();
@@ -2678,6 +2698,13 @@ int nnpad_selftest(const NnHidHooks *h) {
             { size_t n = 0; char *t = read_file(g_cfg.path, &n); hd_ok = hd_ok && t && strstr(t, "hd_rumble = off") && strstr(t, "invert.LY = on"); free(t); }
             hd_ok = hd_ok && nnpad_hd_rumble_set("on") && !strcmp(nnpad_hd_rumble_setting(), "on") && nnpad_rh_selftest() == 0;
             check(hd_ok, "hd_rumble validates values, writes [general], keeps virtual pads unclaimed, and passes RenHDrum self-test");
+        }
+        {   /* xbox_buttons defaults to plain, validates values and writes [general] */
+            int xok = !strcmp(nnpad_xbox_buttons_setting(), "plain") && !nnpad_xbox_buttons_set("red") && !nnpad_xbox_buttons_set(NULL);
+            xok = xok && nnpad_xbox_buttons_set("coloured") && nnpad_xbox_coloured();
+            { size_t n = 0; char *t = read_file(g_cfg.path, &n); xok = xok && t && strstr(t, "xbox_buttons = coloured") && strstr(t, "invert.LY = on"); free(t); }
+            xok = xok && nnpad_xbox_buttons_set("plain") && !nnpad_xbox_coloured();
+            check(xok, "xbox_buttons validates values and writes [general]");
         }
         {   /* [witchtime] issue 338: the F1 panel's Rebind keys page writes [keyboard], and its reset puts the defaults back */
             int kok = nnpad_kb_set(0, KB2('K', VK_RETURN)) && nnpad_kb_vk(0) == KB2('K', VK_RETURN);

@@ -16,6 +16,9 @@ typedef struct {
 
 int  nnpad_button_prompts(void);                /* [Recomps#1] [general] button_prompts: 1 switch, 2 playstation, 3 xbox, 4 keyboard (auto resolved) */
 void nnpad_prompts_used(int keyboard);          /* player 1 used a pad (0) or the keyboard / mouse (1): button_prompts = auto follows */
+int  nnpad_xbox_coloured(void);                 /* [general] xbox_buttons = coloured: the Xbox prompts are coloured pictures */
+const char *nnpad_xbox_buttons_setting(void);   /* [general] xbox_buttons ("plain" / "coloured") */
+int  nnpad_xbox_buttons_set(const char *val);   /* write [general] xbox_buttons to controllers.ini and apply live */
 int  nnpad_prompts_by_letter(void);             /* [Recomps#1] finding 148: player 1's face buttons by printed letter (A = the bottom button) */
 int  nnpad_bind_get(unsigned char *out);        /* [lm3] [general] bind_controls: fills 16-byte Pro button permutation; 0 = game default */
 int  nnpad_bind_set(const unsigned char *b);    /* [lm3] write bind_controls (NULL = game default) to controllers.ini; 0 = not written */

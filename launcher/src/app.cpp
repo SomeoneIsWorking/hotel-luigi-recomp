@@ -125,6 +125,7 @@ const std::vector<SettingDef>& setting_defs()
 		{"frame_generation_hud", "Frame generation: HUD", "Keeps HUD and prompts sharp on generated frames (turn off if HUD flickers)", {{"on", "On"}, {"off", "Off"}}, 2},
 		{"button_prompts", "Button prompts", "Auto follows what you use",
 			{{"auto", "Auto"}, {"playstation", "PlayStation"}, {"xbox", "Xbox"}, {"switch", "Switch"}, {"keyboard", "Keyboard"}}, 3, nullptr, "/controllers.ini", "general"},
+		{"xbox_buttons", "Xbox buttons", "Plain, or in the colours of the pad", {{"plain", "Plain"}, {"coloured", "Coloured"}}, 3, "plain", "/controllers.ini", "general"},
 		{"layout", "Face buttons", "Which button is A and confirms: the right one (Nintendo) or the one marked A",
 			{{"auto", "Auto"}, {"positional", "Nintendo"}, {"labels", "Xbox / PlayStation"}}, 3, nullptr, "/controllers.ini", "general"},
 		{"deadzone", "Stick dead zone", "Cancels stick drift on both controller sticks",
