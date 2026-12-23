@@ -110,6 +110,8 @@ pub const HOST_OVERRIDES: &[(i64, &str)] = &[
     (0x71000a38a0, "coop_open"),
     (0x71000a19c0, "dialog_run"),
     (0x71000a1df0, "dialog_event"),
+    // the reading of a language's text table (reached through a pointer only): ../runtime/pc_texts.h
+    (0x7100802250, "text_table"),
     // the ScareScraper floor manager's per-frame update (one direct call, from 0x710073cd28): graphics.ini
     // scarescraper_timer = off gives back what its countdown takes, so the floor clock stands still (#188)
     (0x71006a6f90, "tt_update"),

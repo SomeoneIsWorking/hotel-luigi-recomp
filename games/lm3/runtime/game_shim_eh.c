@@ -8,6 +8,7 @@
 #include "settings_pages.c"
 #include "coop_dialog.c"
 #include "ss_timer.h"
+#include "pc_texts.h"
 
 typedef struct { uint64_t lp; void (*fn)(Ctx *, uint64_t); } NroResume;
 extern const NroResume resume_table_main[];
@@ -77,6 +78,15 @@ void h_ui_key(Ctx *c) {
         controls_page_key(*(UiKey **)(uintptr_t)(track + 16), game_xbox_pad);
     }
     f_71007f8fb0(c);
+}
+
+/* A language's text table is read: x0 = {its number and count, the ids and places, the texts} */
+void f_7100802250(Ctx *c);
+void h_text_table(Ctx *c) {
+    f_7100802250(c);
+    const uint64_t *table = (const uint64_t *)(uintptr_t)c->x[0];
+    const uint32_t *head = (const uint32_t *)(uintptr_t)table[0];
+    pc_texts_apply(head[0], head[1], (const uint32_t *)(uintptr_t)table[1], (uint16_t *)(uintptr_t)table[2]);
 }
 
 /* graphics.ini scarescraper_timer = off (#188; lm3_imports.c hands it over each pad read): the ScareScraper floor clock
