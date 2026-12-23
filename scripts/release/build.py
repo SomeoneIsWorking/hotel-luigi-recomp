@@ -263,7 +263,7 @@ def launcher(release: Release) -> Path:
     release.cmake(release.source / "launcher", build, [
         f"-DSDL3_DIR={sdl(release)}/lib/cmake/SDL3", f"-DFREETYPE_LIBRARY={letters}/lib/libfreetype.a",
         f"-DFREETYPE_INCLUDE_DIRS={letters}/include/freetype2", f"-DRMLUI_SOURCE_DIR={release.unpack(archives.RMLUI)}",
-        f"-DHL_VERSION={release.version}"])
+        f"-DVULKAN_HEADERS={release.unpack(archives.VULKAN_HEADERS)}/include", f"-DHL_VERSION={release.version}"])
     return build
 
 
