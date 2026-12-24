@@ -39,7 +39,7 @@
 		<div class="crumb"><span class="home" data-event-click="go('title')">{{ app_name }}</span><span class="sep">›</span><span>{{ built ? 'Your dump' : 'Check in' }}</span></div>
 		<div class="dlg">
 			<div class="fill"></div><div class="who">Front Desk</div>
-			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>,<br/>or the game's <em>.nup</em>, <em>.xci</em> or <em>.nsp</em>. Nothing is downloaded or sent anywhere.</div></div>
+			<div class="say"><div>Point the launcher at your <em>dump</em>: a folder with <em>exefs</em> and <em>romfs</em>,<br/>or the game's <em>.nup</em>, <em>.xci</em> or <em>.nsp</em>. The game is played from it: keep it where it is.</div></div>
 		</div>
 		<div class="form">
 			<div class="label">DUMP FOLDER OR GAME FILE</div>
@@ -58,10 +58,6 @@
 				<input type="text" class="text" data-value="keys_file"/>
 				<div class="btn" data-event-click="browse('keys')"><div class="fill"></div><span>Browse</span></div>
 			</div>
-			<div class="row" data-if="!is_package">
-				<div class="switch" data-class-on="move_dump" data-event-click="toggle_move()"><div class="knob"></div></div>
-				<div class="what"><div class="name">{{ move_dump ? 'Move the game data here' : 'Copy the game data here' }}</div><div class="note">{{ move_dump ? 'The romfs leaves your dump folder for the game folder; nothing is stored twice.' : 'Your dump stays whole: free on the same drive, about 15 GB from another.' }}</div></div>
-			</div>
 			<div class="row" data-if="dump_modified || accept_modified">
 				<div class="switch" data-class-on="accept_modified" data-event-click="toggle_accept_modified()"><div class="knob"></div></div>
 				<div class="what"><div class="name">Use a modified dump</div><div class="note">Some files differ from the supported version (another version, or mods). It may build and run, or it may not; it is unsupported.</div></div>
@@ -79,7 +75,7 @@
 				<div class="btn primary" data-if="verified" data-event-click="start_build()"><div class="fill"></div><span>Begin build</span></div>
 			</div>
 		</div>
-		<div class="fl">About 15 minutes on 16 threads  ·  About 9 GB of free space  ·  Close the window any time; it resumes</div>
+		<div class="fl">About 15 minutes on 16 threads  ·  About 2 GB of free space  ·  Close the window any time; it resumes</div>
 	</div>
 	<div class="foot">
 		<div class="hint" key="back"><img class="gl" data-attr-src="glyph_back"/><span>Back</span></div>

@@ -5,7 +5,7 @@
  * does not have the other four. A directory that is never found is wrong for save data the game has
  * written itself, so OpenDirectory is REPLACED here (this file registers after nnfs.c) and the rest added.
  * The mount-name mapping is the one documented at the top of nnfs.c and must stay identical to it:
- *   rom   -> %HL_ROMFS% or ..\romfs,   any other mount -> ..\userdata\<mount name>
+ *   rom   -> the RomFS mods, then the game's own files (rom_source.h),   any other mount -> ..\userdata\<mount name>
  *
  * OpenDirectory(&handle, path, 3); GetDirectoryEntryCount(&count, handle); count * 0x310 bytes;
  * ReadDirectory(&read, entries, handle, count): DirectoryHandle is one 8-byte value passed in a register and
@@ -20,6 +20,7 @@
 #include <string.h>
 #include <windows.h>
 #include "sdklift.h"
+#include "rom_source.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -38,7 +39,7 @@ typedef struct { uint32_t magic; int count, pos; HostEntry *entries; } HostDir;
 static int entry_cmp(const void *a, const void *b) { return strcmp(((const HostEntry *)a)->name, ((const HostEntry *)b)->name); }
 
 #define FS_DIR_ROOTS 18                                   /* = nnfs.c's: RomFS mods (ROM_MOD_MAX 16) + working + committed folder */
-int fs_dir_roots(const char *guest, char roots[][MAX_PATH], uint32_t *result);   /* nnfs.c: mount table, save data journal, RomFS mods */
+int fs_dir_roots(const char *guest, char roots[][MAX_PATH], int64_t *packed, uint32_t *result);   /* nnfs.c: mount table, save data journal, RomFS mods */
 int fs_dir_hidden(const char *guest_dir, const char *name);
 uint32_t fs_delete_directory(const char *guest);
 static int dir_host_path(const char *guest, char *out) {  /* superseded by fs_dir_roots (kept for the self-test's scratch folder) */
@@ -56,6 +57,24 @@ static int dir_host_path(const char *guest, char *out) {  /* superseded by fs_di
     return 1;
 }
 
+/* One entry of a folder, unless an earlier folder has the name. An entry the open mode does not ask for is kept (keep_all) so
+ * that it still hides its twin. */
+static void dir_add(HostDir *d, int *cap, const char *name, int is_file, int64_t size, int mode, int keep_all) {
+    for (int k = 0; k < d->count; k++) if (_stricmp(d->entries[k].name, name) == 0) return;
+    if (!keep_all && !(mode & (is_file ? 2 : 1))) return;
+    if (d->count == *cap) {
+        int more = *cap ? *cap * 2 : 32;
+        HostEntry *grown = realloc(d->entries, sizeof(HostEntry) * (size_t)more);
+        if (!grown) return;
+        d->entries = grown;
+        *cap = more;
+    }
+    HostEntry *e = &d->entries[d->count++];
+    memset(e, 0, sizeof *e);
+    snprintf(e->name, sizeof e->name, "%s", name);
+    e->is_file = is_file;
+    e->size = is_file ? size : 0;
+}
 static void fs_OpenDirectory(Ctx *c) {                    /* (DirectoryHandle *out, const char *path, int mode) -> Result */
     uint64_t out = A0;
     int mode = (int)A2;
@@ -64,7 +83,9 @@ static void fs_OpenDirectory(Ctx *c) {                    /* (DirectoryHandle *o
     if (out) wr64(out, 0);
     /* the folders that make up this directory: for journaled save data the working folder, then the committed one; for the
      * rom the RomFS mods, then the game's folder. An entry of an earlier folder hides the same name in later ones. */
-    int nroots = fs_dir_roots((const char *)(uintptr_t)A1, roots, &result);
+    int64_t packed;
+    int nroots = fs_dir_roots((const char *)(uintptr_t)A1, roots, &packed, &result);
+    int layered = nroots + (packed >= 0) >= 2;
     if (result) { RET(result); return; }
     HostDir *d = calloc(1, sizeof *d);
     int cap = 0;
@@ -78,7 +99,7 @@ static void fs_OpenDirectory(Ctx *c) {                    /* (DirectoryHandle *o
         if (h == INVALID_HANDLE_VALUE) continue;
         do {
             if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
-            int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0, dup = 0;
+            int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             char name[0x301];
             memset(name, 0, sizeof name);
             if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, name, 0x300, NULL, NULL)) continue;
@@ -87,22 +108,20 @@ static void fs_OpenDirectory(Ctx *c) {                    /* (DirectoryHandle *o
                 WideCharToMultiByte(CP_ACP, 0, fd.cFileName, -1, ansi, sizeof ansi, NULL, NULL);
                 if (fs_dir_hidden((const char *)(uintptr_t)A1, ansi)) continue;
             }
-            for (int k = 0; k < d->count && !dup; k++) dup = _stricmp(d->entries[k].name, name) == 0;
-            if (dup) continue;
-            if (is_dir ? !(mode & 1) : !(mode & 2)) {
-                if (nroots < 2) continue;                    /* still remembered (below) so the committed twin is not listed either */
-            }
-            if (d->count == cap) { cap = cap ? cap * 2 : 32; d->entries = realloc(d->entries, sizeof(HostEntry) * (size_t)cap); }
-            HostEntry *e = &d->entries[d->count];
-            memset(e, 0, sizeof *e);
-            memcpy(e->name, name, sizeof e->name);
-            e->is_file = !is_dir;
-            e->size = is_dir ? 0 : (int64_t)(((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow);
-            d->count++;
+            dir_add(d, &cap, name, !is_dir, (int64_t)(((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow), mode, layered);
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
-    if (nroots >= 2) {                                       /* drop the entries the open mode does not ask for */
+    if (packed >= 0) {
+        SwitchPackageCursor at = {0};
+        SwitchPackageEntry e;
+        while (switch_package_list(rom_source_package(), (uint32_t)packed, &at, &e)) {
+            char name[0x301];
+            snprintf(name, sizeof name, "%.*s", (int)e.name_length, e.name);
+            dir_add(d, &cap, name, !e.is_folder, (int64_t)e.size, mode, layered);
+        }
+    }
+    if (layered) {                                           /* drop the entries the open mode does not ask for */
         int n = 0;
         for (int k = 0; k < d->count; k++) if (d->entries[k].is_file ? (mode & 2) : (mode & 1)) d->entries[n++] = d->entries[k];
         d->count = n;

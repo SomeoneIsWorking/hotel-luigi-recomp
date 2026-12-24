@@ -82,9 +82,11 @@ or a single folder with the decrypted, extracted contents of your copy:
 ```
 
 Only **version 1.4.0** is supported (title `0100DCA0064A6000`, `main` build ID `79e5950ffa85acf6`, nnSdk 7.3.2). The
-`verify` step checks ExeFS SHA-256 hashes and the RomFS manifest and reports anything that differs. Packages are
-unpacked into `build/dump` first (a few seconds) and then moved into `targets/`; your keys are read in place and never
-copied. Compressed packages (`.nsz`, `.xcz`) are not supported—decompress them first.
+`verify` step checks ExeFS SHA-256 hashes and the RomFS manifest and reports anything that differs.
+
+**Keep these files where they are:** the game is played from them, and setup makes no second copy of the 7 GB of game data.
+Packages are decrypted while the game reads them, with your key file, which is read in place too and never copied. When a
+file has moved, the launcher shows the setup screen again, names the file and asks where it is. Compressed packages (`.nsz`, `.xcz`) are not supported—decompress them first.
 
 The game is not distributed here in any form, and will not be. Do not ask for it in issues.
 
@@ -124,7 +126,7 @@ and `lld`), so no compiler or Python installation is required.
 
 ### Where files are stored
 
-- **Unpacked release folder:** the build (~8–9 GB including game data), `config/`, `mods/`, saves (`build/userdata`),
+- **Unpacked release folder:** the build (~2 GB; the game data stays in your own files), `config/`, `mods/`, saves (`build/userdata`),
   caches, and logs (`build/run`) live inside the release folder.
 - **Linux `.AppImage`:** writable data is stored in `~/.local/share/luigis-mansion-3-revamped`.
 - **Custom location:** pass `--data <folder>` (or set `HL_DATA=<folder>`) every time you start the launcher to keep all
@@ -159,8 +161,8 @@ Linux and a `.zip` for Windows, both made in an Ubuntu 22.04 container. The exac
 | Step | What it does |
 |---|---|
 | `deps` | Locates `clang`, `lld`, and required libraries |
-| `verify` | Unpacks `.xci`/`.nsp` packages (`nx.rs`) if given, then verifies the dump matches 1.4.0 |
-| `convert` | Converts NSOs to ELF and places ExeFS and RomFS under `targets/` |
+| `verify` | Opens the `.xci`/`.nsp` packages (`nx.rs`) or the dump folder and verifies that it matches 1.4.0 |
+| `convert` | Converts NSOs to ELF under `targets/` and notes in `targets/romfs/source.txt` where the game data is read from |
 | `mods` | Patches enabled `.pchtxt` / `.ips` code mods into `targets/exefs/main.elf` |
 | `tables` | Extracts runtime tables from your dump's `sdk` and `main` |
 | `lift` | Translates ARM64 code to C (`build/gen_eh/`) |
@@ -177,14 +179,13 @@ Useful `hlbuild setup` options:
 - `--accept-licenses nvidia,amd,intel` downloads the vendors' upscaler files before the build (as `hlbuild runtimes` does): NVIDIA
   DLSS (Windows and Linux), AMD FSR 4 and Intel XeSS (Windows), each from the vendor's GitHub at one pinned commit, checked against
   its SHA-256 and put beside the game. A failed download is a warning and the build goes on.
-- `--move-dump` moves RomFS into `targets/` instead of hard-linking or copying it.
 - `clang` is searched in `--llvm <folder>`, `deps/llvm/bin`, `$LLVM_ROOT/bin`, and then `PATH`.
 
 ## Layout
 
 | Path | What |
 |---|---|
-| [`tools/hlbuild/`](tools/hlbuild) | Rust build tool: package unpacking, dump verification, NSO-to-ELF, mod patching, ARM64 lifter, compile, link |
+| [`tools/hlbuild/`](tools/hlbuild) | Rust build tool: package reading, dump verification, NSO-to-ELF, mod patching, ARM64 lifter, compile, link |
 | [`runtime/`](runtime) | Native runtime: OS/SDK services, NVN-to-Vulkan renderer, audio, input, and the options of the in-game settings pages |
 | [`games/lm3/`](games/lm3) | Game-specific code: supported version hashes, patches, imports, button prompts, debug menu, Discord presence |
 | [`launcher/`](launcher) | Desktop launcher (C++, SDL3 + RmlUi) |

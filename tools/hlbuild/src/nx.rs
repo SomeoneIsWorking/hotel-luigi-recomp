@@ -625,10 +625,16 @@ fn patched_romfs(base: &Nca, upd: Option<&Nca>, upd_label: &str) -> R<Arc<dyn St
     }
 }
 
-/// `game` (.xci or .nsp, standalone or merged with its update) and optional `update` (.nsp) to out/exefs and out/romfs,
-/// as an extracted dump has them. say: a line for the log now and then (the RomFS is about 7.5 GB).
+/// a game out of its packages: the ExeFS and the RomFS as the update leaves them
+pub struct Game {
+    program: Nca,
+    romfs: Arc<dyn Storage>,
+    files: Vec<(String, u64, u64)>,
+}
+
+/// `game` (.xci or .nsp, standalone or merged with its update) and optional `update` (.nsp). say: a line for the log.
 /// title_keys: the player's title.keys (--title-keys); without it, a title.keys beside prod.keys or the packages is read.
-pub fn unpack(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: Option<&Path>, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
+pub fn open(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: Option<&Path>, say: &(dyn Fn(String) + Sync)) -> R<Game> {
     let mut keys = Keys::read(keys_file)?;
     keys.read_titles(title_keys, &[keys_file, game, update.unwrap_or(game)])?;
     let (base, embedded_upd) = package_programs(game, &keys)?;
@@ -655,27 +661,51 @@ pub fn unpack(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: 
     if update.is_none() && upd.is_some() {
         say("  merged package: applying embedded update".into());
     }
-    // the ExeFS: the update's when there is one (an update's program is whole), else the game's
-    let exe = upd.as_ref().unwrap_or(&base);
-    let i = exe.find(1)?;
-    let (_, s) = exe.section(i, vec![])?;
-    let pfs = u64le(&exe.header[0x400 + i * 0x200..], 0x40);
-    for (n, o, l) in container(&*s, pfs)? {
-        write_out(&*s, o, l, &out.join("exefs").join(&n))?;
-    }
     let romfs = patched_romfs(&base, upd.as_ref(), &upd_label)?;
     let files = romfs_files(&*romfs)?;
-    let total: u64 = files.iter().map(|f| f.2).sum();
-    say(format!("  unpacking {} RomFS files, {:.1} GB", files.len(), total as f64 / 1e9));
-    let done = AtomicUsize::new(0);
-    files.par_iter().try_for_each(|(n, o, l)| -> R<()> {
-        write_out(&*romfs, *o, *l, &out.join("romfs").join(n))?;
-        let d = done.fetch_add(1, Ordering::Relaxed) + 1;
-        if d % 40 == 0 {
-            say(format!("  {} of {} RomFS files", d, files.len()));
+    // the ExeFS: the update's when there is one (an update's program is whole), else the game's
+    Ok(Game { program: upd.unwrap_or(base), romfs, files })
+}
+
+impl Game {
+    /// the size of every file of the RomFS
+    pub fn sizes(&self) -> HashMap<String, u64> {
+        self.files.iter().map(|(n, _, l)| (n.clone(), *l)).collect()
+    }
+
+    /// a (small) file of the RomFS
+    pub fn read(&self, name: &str) -> R<Vec<u8>> {
+        let (_, o, l) = self.files.iter().find(|f| f.0 == name).ok_or_else(|| format!("{}: not in the package", name))?;
+        let mut data = vec![0u8; *l as usize];
+        self.romfs.read(*o, &mut data)?;
+        Ok(data)
+    }
+
+    /// to out/exefs, as an extracted dump has it
+    pub fn write_exefs(&self, out: &Path) -> R<()> {
+        let i = self.program.find(1)?;
+        let (_, s) = self.program.section(i, vec![])?;
+        let pfs = u64le(&self.program.header[0x400 + i * 0x200..], 0x40);
+        for (n, o, l) in container(&*s, pfs)? {
+            write_out(&*s, o, l, &out.join("exefs").join(&n))?;
         }
         Ok(())
-    })
+    }
+
+    /// to out/romfs, for an update of another kind to be laid over it (about 7.5 GB: `say` tells how far it is)
+    pub fn write_romfs(&self, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
+        let total: u64 = self.files.iter().map(|f| f.2).sum();
+        say(format!("  unpacking {} RomFS files, {:.1} GB", self.files.len(), total as f64 / 1e9));
+        let done = AtomicUsize::new(0);
+        self.files.par_iter().try_for_each(|(n, o, l)| -> R<()> {
+            write_out(&*self.romfs, *o, *l, &out.join("romfs").join(n))?;
+            let d = done.fetch_add(1, Ordering::Relaxed) + 1;
+            if d % 40 == 0 {
+                say(format!("  {} of {} RomFS files", d, self.files.len()));
+            }
+            Ok(())
+        })
+    }
 }
 
 /// the pages of the pause menu's Guide, out of `game` and its `update`, to `out`; the number of files, 0 when the packages have none
@@ -711,6 +741,13 @@ pub fn guide(game: &Path, update: Option<&Path>, keys_file: &Path, title_keys: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// the whole game to out/, as an extracted dump has it
+    fn unpack(game: &Path, update: Option<&Path>, keys: &Path, titles: Option<&Path>, out: &Path, say: &(dyn Fn(String) + Sync)) -> R<()> {
+        let g = open(game, update, keys, titles, say)?;
+        g.write_exefs(out)?;
+        g.write_romfs(out, say)
+    }
 
     struct Mem(Vec<u8>);
     impl Storage for Mem {

@@ -105,28 +105,38 @@ class Release:
         return str(self.unpack(archives.LLVM_MINGW) / "bin" / f"llvm-{name}") if self.windows else name
 
 
+def submodules(commit: str) -> list[tuple[str, str]]:
+    """The path and the pinned revision of every submodule of `commit`."""
+    listed = subprocess.run(["git", "-C", ROOT, "ls-tree", "-r", commit], check=True, capture_output=True, text=True).stdout
+    rows = (line.split(None, 3) for line in listed.splitlines())
+    return [(path, revision) for _, kind, revision, path in rows if kind == "commit"]
+
+
 def export_source(release: Release) -> None:
     """The tracked files as committed (a development build: as they are now); unchanged ones keep their times."""
     commit = "HEAD"
     if release.version == "dev":
         commit = subprocess.run(["git", "-C", ROOT, "stash", "create"], check=True, capture_output=True, text=True).stdout.strip() or "HEAD"
-    data = subprocess.run(["git", "-C", ROOT, "archive", commit], check=True, capture_output=True).stdout
+    trees = [("", ROOT, commit), *((f"{path}/", ROOT / path, revision) for path, revision in submodules(commit))]
     listed = release.folder / "source-files.json"
     before = set(json.loads(listed.read_text(encoding="utf-8"))) if listed.is_file() else set()
     now = set()
-    with tarfile.open(fileobj=io.BytesIO(data)) as bundle:
-        for member in bundle:
-            if member.isdir():
-                continue
-            now.add(member.name)
-            path = release.source / member.name
-            content = bundle.extractfile(member)
-            if content is not None and path.is_file() and not path.is_symlink() and path.read_bytes() == content.read():
-                continue
-            path.unlink(missing_ok=True)
-            bundle.extract(member, release.source, filter="tar", set_attrs=False)
-            if not member.issym():
-                path.chmod(member.mode)
+    for prefix, repository, revision in trees:
+        archive = ["git", "-C", repository, "archive", f"--prefix={prefix}", revision]
+        data = subprocess.run(archive, check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(data)) as bundle:
+            for member in bundle:
+                if member.isdir():
+                    continue
+                now.add(member.name)
+                path = release.source / member.name
+                content = bundle.extractfile(member)
+                if content is not None and path.is_file() and not path.is_symlink() and path.read_bytes() == content.read():
+                    continue
+                path.unlink(missing_ok=True)
+                bundle.extract(member, release.source, filter="tar", set_attrs=False)
+                if not member.issym():
+                    path.chmod(member.mode)
     for name in before - now:
         (release.source / name).unlink(missing_ok=True)
     listed.write_text(json.dumps(sorted(now)), encoding="utf-8")

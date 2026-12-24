@@ -287,6 +287,9 @@ static int b3_main(int argc, char **argv) {
             if (GetFileAttributesA(rom) != INVALID_FILE_ATTRIBUTES) { _putenv_s("HL_ROMFS", rom); printf("romfs: %s (beside main.elf's folder; HL_ROMFS not set)\n", rom); }
             else if (argc > 1) { fprintf(stderr, "hotel-luigi-runtime: the game's files (romfs) were not found: no HL_ROMFS, no ../romfs, no %s\n", rom); return 1; }
         }
+        int fs_rom_open(void);                       /* nnfs.c */
+        const char *rom_source_error(void);
+        if (argc > 1 && !fs_rom_open()) { fprintf(stderr, "hotel-luigi-runtime: the game's files cannot be read: %s\n", rom_source_error()); return 1; }
     }
     if (argc <= 1) {    /* started by hand with no path (issues #17, #20): say how it is started instead of "cannot open main.elf" */
         FILE *f = fopen(g_elf, "rb");

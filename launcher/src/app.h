@@ -108,7 +108,6 @@ private:
 	bool is_package = false;              // the dump is a package, not a folder (kept in step with the box by tick)
 	bool is_nup = false;                  // and that package is a .nup: no keys
 	bool checking = false, verified = false;
-	bool move_dump = false;   // setup moves the dump's game data into the build folder instead of copying it
 	bool dump_modified = false;    // the last check found files that differ from the supported version
 	bool accept_modified = false;  // setup runs with --accept-modified: such a dump is used anyway
 	std::vector<CheckRow> checks;

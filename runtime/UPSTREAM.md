@@ -251,3 +251,8 @@ Names taken over from Witch Time renamed: environment variables and macros `WT_*
 `wt_glslang` → `hl_glslang`, `wt_main.c` / `wt_tables.c` → `hl_main.c` / `hl_tables.c`, the program-switch file's magic
 `WTPS` → `HLPS`, window class `hotelluigi_window`, SDL app id `hotelluigi`, Vulkan application name `hotel-luigi`,
 default window title and process name "Hotel Luigi". The `[witchtime]` marks stay: they say where a change came from.
+
+## Luigi's Mansion 3 Revamped: the game data is read in place (2026-12-24)
+`rom_source.c|h` (new) with the submodule `third_party/switch-package-reader` (MIT): the game's files come from the player's
+own `.xci`/`.nsp` packages, decrypted while reading, or from the extracted folder, as `targets/romfs/source.txt` says.
+`nnfs.c` and `nnfsdir.c` ask it below the mods; `boot.c` opens it at the start and stops with a sentence when a file is gone.

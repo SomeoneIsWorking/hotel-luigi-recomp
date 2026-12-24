@@ -71,7 +71,7 @@ const WINDOWS_LIBS: [(&str, &str, &str); 4] = [
     ("FFmpeg", "libavformat/avformat.h", "-lavformat -lavcodec -lswscale -lswresample -lavutil"),
 ];
 
-const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.nup> [--update <update.nup>] | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified] [--move-dump]
+const USAGE: &str = "usage: hlbuild setup [--dump <folder> | --dump <game.nup> [--update <update.nup>] | --dump <game.xci|nsp> [--update <update.nsp>] --keys <prod.keys> [--title-keys <title.keys>]] [--jobs N] [--only <step> | --from <step>] [--status] [--accept-modified]
                      [--accept-licenses <nvidia,amd,intel>] [--mods <folder>] [--llvm <folder>] [--repo <folder>] [--data <folder>: everything it writes goes there]
 steps: deps verify convert mods tables lift compile link text check (tools/hlbuild/README.md, \"Steps\", describes them)";
 
@@ -92,7 +92,6 @@ struct Args {
     from: Option<String>,
     status: bool,
     accept_modified: bool,
-    move_dump: bool,
     accept_licenses: Vec<crate::runtimes::Vendor>,
     mods: Option<String>,
     llvm: Option<String>,
@@ -110,7 +109,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
         from: None,
         status: false,
         accept_modified: false,
-        move_dump: false,
         accept_licenses: Vec::new(),
         mods: None,
         llvm: None,
@@ -147,7 +145,6 @@ fn parse(args: &[String]) -> Result<Args, String> {
             }
             "--status" => a.status = true,
             "--accept-modified" => a.accept_modified = true,
-            "--move-dump" => a.move_dump = true,
             "--accept-licenses" => {
                 for v in crate::runtimes::parse_list(&val()?)? {
                     if !a.accept_licenses.contains(&v) {
@@ -210,6 +207,7 @@ struct Ctx {
     state_file: PathBuf,
     state: Map<String, Value>,
     dump: Option<String>,
+    package: Option<crate::nx::Game>, // the dump, when it is an .xci or .nsp: its RomFS stays in there
     jobs: usize,
     clang: String,
 }
@@ -224,6 +222,25 @@ impl Ctx {
         let mut s = String::new();
         dump_json(&Value::Object(self.state.clone()), 0, &mut s);
         let _ = fs::write(&self.state_file, s);
+    }
+
+    /// the dump is checked and converted again; step_convert drops the later steps when its program is another one
+    fn read_again(&mut self) {
+        for s in ["verify", "convert"] {
+            self.done().remove(s);
+        }
+    }
+
+    /// targets/romfs is a copy of what the package, still there, holds
+    fn holds_a_needless_copy(&self) -> bool {
+        let there = |p: &Option<String>| p.as_deref().is_some_and(|p| Path::new(p).is_file());
+        let nup = |p: &Option<String>| p.as_deref().is_some_and(crate::nup::is_nup);
+        there(&self.dump)
+            && there(&self.a.keys)
+            && (self.a.update.is_none() || there(&self.a.update))
+            && !nup(&self.dump)
+            && !nup(&self.a.update)
+            && !self.targets.join("romfs").join(ROM_SOURCE).is_file()
     }
 
     fn done(&mut self) -> &mut Map<String, Value> {
@@ -558,24 +575,31 @@ fn walk_files(root: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// (count, total bytes, sha256 of "<rel path>\t<size>\n" lines sorted by byte value) and {path: size}
-fn romfs_manifest(root: &Path) -> ((usize, u64, String), HashMap<String, u64>) {
+/// the size of every file below root
+fn folder_sizes(root: &Path) -> HashMap<String, u64> {
     let mut files = Vec::new();
     walk_files(root, "", &mut files);
-    let sizes: HashMap<String, u64> = files.iter().map(|(r, p)| (r.clone(), fs::metadata(p).map(|m| m.len()).unwrap_or(0))).collect();
+    files.iter().map(|(r, p)| (r.clone(), fs::metadata(p).map(|m| m.len()).unwrap_or(0))).collect()
+}
+
+/// (count, total bytes, sha256 of "<rel path>\t<size>\n" lines sorted by byte value) of {path: size}
+fn romfs_manifest(sizes: &HashMap<String, u64>) -> (usize, u64, String) {
     let mut lines: Vec<Vec<u8>> = sizes.iter().map(|(r, s)| format!("{}\t{}\n", r, s).into_bytes()).collect();
     lines.sort();
     let mut h = Sha256::new();
     for l in &lines {
         h.update(l);
     }
-    ((sizes.len(), sizes.values().sum(), crate::util::hex(&h.finalize())), sizes)
+    (sizes.len(), sizes.values().sum(), crate::util::hex(&h.finalize()))
 }
 
 fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     let Some(given) = cx.dump.clone() else {
         return Err(Fail("--dump <folder> is required".into()));
     };
+    if !Path::new(&given).exists() && !cx.targets.join("exefs").join("main").is_file() {
+        return Err(Fail(format!("{} is not there: say where the game is (--dump)", given)));
+    }
     let dump = dump_folder(cx, &given).to_string_lossy().into_owned();
     if dump != given {
         unpack(cx, &given, &dump)?;
@@ -606,8 +630,8 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     }
     scan(Path::new(&dump))?;
     let (exefs, mut romfs) = (exefs_source(Path::new(&dump), &cx.targets), Path::new(&dump).join("romfs"));
-    if !romfs.is_dir() && cx.targets.join("romfs").is_dir() {
-        romfs = cx.targets.join("romfs"); // moved into the build folder by an earlier run (--move-dump)
+    if !romfs.is_dir() && cx.targets.join("romfs").is_dir() && !cx.targets.join("romfs").join(ROM_SOURCE).is_file() {
+        romfs = cx.targets.join("romfs"); // moved into the build folder by an older version
     }
     for d in [&exefs, &romfs] {
         if !d.is_dir() {
@@ -665,7 +689,8 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
             warnings.push(format!("exefs/{} differs from the expected version (modified or other version)", name));
         }
     }
-    let ((count, total, digest), sizes) = romfs_manifest(&romfs);
+    let sizes = cx.package.as_ref().map_or_else(|| folder_sizes(&romfs), |g| g.sizes());
+    let (count, total, digest) = romfs_manifest(&sizes);
     if digest != ROMFS_MANIFEST.2 {
         let missing = ROMFS_FILES.iter().any(|(p, _, _)| !sizes.contains_key(*p));
         let msg = format!("romfs: {} files / {} bytes, expected {} / {}", count, total, ROMFS_MANIFEST.0, ROMFS_MANIFEST.1);
@@ -675,8 +700,11 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
         warnings.push(format!("{}: the file list differs (other version, or modded)", msg));
     }
     for &(rel, size, want) in ROMFS_FILES {
-        let p = romfs.join(rel);
-        if fs::metadata(&p).map(|m| m.len()).ok() != Some(size) || sha256_file(&p).ok().as_deref() != Some(want) {
+        let found = || match &cx.package {
+            Some(g) => g.read(rel).ok().map(|d| crate::util::hex(&Sha256::digest(d))),
+            None => sha256_file(&romfs.join(rel)).ok(),
+        };
+        if sizes.get(rel) != Some(&size) || found().as_deref() != Some(want) {
             warnings.push(format!("romfs/{} differs (corrupt, other version, or modded)", rel));
         }
     }
@@ -692,6 +720,7 @@ fn step_verify(cx: &mut Ctx) -> Result<(), Fail> {
     cx.state.insert("dump".into(), json!(given));
     cx.state.insert("update".into(), json!(cx.a.update));
     cx.state.insert("keys".into(), json!(cx.a.keys)); // the path only: the launcher fills its box with it again
+    cx.state.insert("title_keys".into(), json!(cx.a.title_keys));
     say(format!("  exefs and romfs match the supported version: {} ({} RomFS files)", VERSION, count));
     Ok(())
 }
@@ -705,9 +734,29 @@ fn dump_folder(cx: &Ctx, dump: &str) -> PathBuf {
     }
 }
 
-/// a package and its update to build/dump/exefs and romfs, with the player's keys (nx.rs); from scratch each time, so a
-/// run that was cut off never leaves half a dump behind for the checks below
-fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
+/// the file in targets/romfs that says where the game's files are read from (runtime/rom_source.h)
+const ROM_SOURCE: &str = "source.txt";
+
+/// dir holds source.txt with these lines and nothing else: what an older setup copied there goes, whole or not at all
+fn write_source(dir: &Path, lines: &[(&str, &str)]) -> std::io::Result<()> {
+    let mut part = dir.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let _ = fs::remove_dir_all(&part);
+    fs::create_dir_all(&part)?;
+    fs::write(part.join(ROM_SOURCE), lines.iter().map(|(k, v)| format!("{}={}\n", k, v)).collect::<String>())?;
+    if fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        target::remove_dir_link(dir)?; // an older setup's link: never what it points to
+    } else if dir.is_dir() {
+        fs::remove_dir_all(dir)?;
+    }
+    fs::rename(&part, dir)
+}
+
+/// a package and its update to build/dump: the ExeFS, with the player's keys (nx.rs). The RomFS stays in an .xci or .nsp
+/// (romfs/source.txt names it); a .nup's, and one under a .nup update, is unpacked too. From scratch each time, so a run that
+/// was cut off never leaves half a dump behind for the checks below
+fn unpack(cx: &mut Ctx, package: &str, out: &str) -> Result<(), Fail> {
     let update_nup = cx.a.update.as_deref().filter(|u| crate::nup::is_nup(u));
     if crate::nup::is_nup(package) {
         // unencrypted (nup.rs): no keys; the update is the .nup's own, or a second .nup's
@@ -734,19 +783,21 @@ fn unpack(cx: &Ctx, package: &str, out: &str) -> Result<(), Fail> {
     }
     let _ = fs::remove_dir_all(out);
     let t0 = Instant::now();
-    crate::nx::unpack(
-        Path::new(package),
-        cx.a.update.as_deref().filter(|_| update_nup.is_none()).map(Path::new),
-        Path::new(keys),
-        cx.a.title_keys.as_deref().map(Path::new),
-        Path::new(out),
-        &|l| say(l),
-    )
-    .map_err(|e| Fail(format!("{}\n(the package is read with your keys from {})", e, keys)))?;
+    let update = cx.a.update.as_deref().filter(|_| update_nup.is_none());
+    let failed = |e: String| Fail(format!("{}\n(the package is read with your keys from {})", e, keys));
+    let game = crate::nx::open(Path::new(package), update.map(Path::new), Path::new(keys), cx.a.title_keys.as_deref().map(Path::new), &|l| say(l)).map_err(failed)?;
+    game.write_exefs(Path::new(out)).map_err(failed)?;
     if let Some(u) = update_nup {
+        game.write_romfs(Path::new(out), &|l| say(l)).map_err(failed)?;
         crate::nup::apply_update(Path::new(u), Path::new(out), &|l| say(l)).map_err(Fail)?; // an update .nup over it
+        say(format!("  unpacked into build/dump in {}", fmt_secs(t0.elapsed().as_secs_f64())));
+        return Ok(());
     }
-    say(format!("  unpacked into build/dump in {}", fmt_secs(t0.elapsed().as_secs_f64())));
+    let lines = [("game", Some(package)), ("update", update), ("keys", Some(keys)), ("titles", cx.a.title_keys.as_deref())];
+    let lines: Vec<(&str, &str)> = lines.into_iter().filter_map(|(k, v)| Some((k, v?))).collect();
+    write_source(&Path::new(out).join("romfs"), &lines).map_err(|e| Fail(e.to_string()))?;
+    say("  the game's files are read from the package, where it is: nothing is copied");
+    cx.package = Some(game);
     Ok(())
 }
 
@@ -859,7 +910,23 @@ fn place_folder(dst: &Path, src: &Path, mv: bool) -> Result<String, Fail> {
 /// what a finished convert left in targets/ is not all there (deleted by hand, issue 142): the step has to run again
 fn convert_lost(targets: &Path) -> bool {
     let exefs = targets.join("exefs");
-    ["main", "main.elf", "sdk.elf", "subsdk1.elf"].iter().any(|f| !exefs.join(f).is_file()) || !targets.join("romfs").join("init.data").is_file()
+    ["main", "main.elf", "sdk.elf", "subsdk1.elf"].iter().any(|f| !exefs.join(f).is_file()) || !["init.data", ROM_SOURCE].iter().any(|f| targets.join("romfs").join(f).is_file())
+}
+
+/// the RomFS of the dump in targets/romfs: named there when it can be read where it is, moved there when it was unpacked for this
+fn place_romfs(to: &Path, dump: &Path, unpacked: bool) -> Result<String, Fail> {
+    let from = dump.join("romfs");
+    let whole = if from.join(ROM_SOURCE).is_file() {
+        fs::read_to_string(from.join(ROM_SOURCE)).map_err(|e| Fail(e.to_string()))?
+    } else if unpacked || !from.is_dir() {
+        let _ = fs::remove_file(to.join(ROM_SOURCE)); // a package was read before: its name would win over the files
+        return place_folder(to, &from, true);
+    } else {
+        format!("folder={}\n", from.display())
+    };
+    let lines: Vec<(&str, &str)> = whole.lines().filter_map(|l| l.split_once('=')).collect();
+    write_source(to, &lines).map_err(|e| Fail(format!("{}: {}", to.display(), e)))?;
+    Ok(format!("read from {}", lines[0].1))
 }
 
 fn remove_empty_dirs(d: &Path) {
@@ -893,11 +960,13 @@ fn step_convert(cx: &mut Ctx) -> Result<(), Fail> {
     let (dump, mv) = {
         let d = dump_folder(cx, &dump);
         let unpacked = d != Path::new(&dump);
-        (d.to_string_lossy().into_owned(), cx.a.move_dump || unpacked) // what verify unpacked is moved, not copied
+        (d.to_string_lossy().into_owned(), unpacked) // what verify unpacked is moved, not copied
     };
     let out = cx.targets.join("exefs");
     let d = exefs_source(Path::new(&dump), &cx.targets);
     fs::create_dir_all(&out).map_err(|e| Fail(e.to_string()))?;
+    let program = || ["main", "sdk", "subsdk1"].map(|n| sha256_file(&out.join(n)).ok());
+    let before = program();
     for e in fs::read_dir(&d).map_err(|e| Fail(format!("{}: {}", d.display(), e)))?.flatten() {
         if d != out && e.path().is_file() {
             copy2(&e.path(), &out.join(e.file_name())).map_err(|x| Fail(format!("{}: {}", e.path().display(), x)))?;
@@ -912,14 +981,14 @@ fn step_convert(cx: &mut Ctx) -> Result<(), Fail> {
         })?;
         say(format!("  {} -> targets/exefs/{}.elf, segment hashes ok", name, name));
     }
-    // the game, the launcher and the run scripts read targets/romfs and targets/sysdata/fonts
-    if !mv {
-        say("  copying the game data into targets/ (--move-dump moves it instead)");
+    if program() != before {
+        let at = STEPS.iter().position(|s| *s == "convert").unwrap();
+        for s in &STEPS[at + 1..] {
+            cx.done().remove(*s); // another program: everything is made again
+        }
     }
-    say(format!(
-        "  targets/romfs: {}",
-        place_folder(&cx.targets.join("romfs"), &Path::new(&dump).join("romfs"), mv)?
-    ));
+    // the game, the launcher and the run scripts read targets/romfs and targets/sysdata/fonts
+    say(format!("  targets/romfs: {}", place_romfs(&cx.targets.join("romfs"), Path::new(&dump), mv)?));
     let fonts = Path::new(&dump).join("sysdata").join("fonts");
     if fonts.is_dir() || cx.targets.join("sysdata").join("fonts").is_dir() {
         say(format!(
@@ -1172,7 +1241,7 @@ fn package_version(repo: &Path) -> Option<String> {
 
 // ---------------------------------------------------------------------------------------------- main
 pub fn main(args: &[String]) -> i32 {
-    let a = match parse(args) {
+    let mut a = match parse(args) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("{}\nhlbuild setup: error: {}", USAGE, e);
@@ -1192,6 +1261,13 @@ pub fn main(args: &[String]) -> i32 {
         .as_deref()
         .map(abspath)
         .or_else(|| state.get("dump").and_then(|v| v.as_str()).map(String::from));
+    if a.dump.is_none() {
+        // the same dump again: with the files it was read with
+        let was = |k: &str| state.get(k).and_then(|v| v.as_str()).map(String::from);
+        a.update = a.update.or_else(|| was("update"));
+        a.keys = a.keys.or_else(|| was("keys"));
+        a.title_keys = a.title_keys.or_else(|| was("title_keys"));
+    }
     let jobs = a.jobs.filter(|j| *j > 0).unwrap_or_else(crate::util::default_jobs);
     let mut cx = Ctx {
         repo: repo.clone(),
@@ -1201,6 +1277,7 @@ pub fn main(args: &[String]) -> i32 {
         state_file,
         state,
         dump,
+        package: None,
         jobs,
         clang: String::new(),
         a,
@@ -1230,12 +1307,16 @@ pub fn main(args: &[String]) -> i32 {
     if cx.a.dump.is_some() {
         if let (Some(d), Some(old)) = (&cx.dump, cx.state.get("dump").and_then(|v| v.as_str())) {
             if d != old {
-                cx.done().clear(); // another dump: everything is made again
+                cx.read_again(); // another dump, or the same one in another place: convert tells
             }
         }
         if cx.a.update.is_some() && cx.state.get("update").and_then(|v| v.as_str()) != cx.a.update.as_deref() {
-            cx.done().clear(); // another update with the same package: the same
+            cx.read_again(); // another update with the same package: the same
         }
+    }
+    if cx.a.only.is_none() && cx.done().contains_key("convert") && cx.holds_a_needless_copy() {
+        say("the game's files are read from the package now: the copy an older version made goes");
+        cx.read_again();
     }
     let todo: Vec<&str> = match &cx.a.only {
         Some(o) => STEPS.iter().filter(|s| ALWAYS.contains(s) || *s == o).cloned().collect(),
@@ -1372,7 +1453,7 @@ mod tests {
         assert!(msg.ends_with(", 2 stale removed"), "{}", msg);
         assert_eq!(fs::read(dst.join("a.pkz")).unwrap(), b"p1");
         assert!(!dst.join("extra.pkz").exists() && !dst.join("old").exists() && dst.join("movie").join("b.webm").is_file());
-        // moving (--move-dump) resumes: what an earlier run moved into dst stays
+        // moving resumes: what an earlier run moved into dst stays
         fs::write(dst.join("moved.pkz"), b"kept").unwrap();
         assert!(place_folder(&dst, &src, true).is_ok());
         assert!(dst.join("moved.pkz").exists());
@@ -1407,6 +1488,34 @@ mod tests {
     }
 
     #[test]
+    fn the_romfs_is_read_where_it_is_and_an_old_copy_goes() {
+        let t = std::env::temp_dir().join(format!("hlbuild_source_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (dump, to) = (t.join("dump"), t.join("targets").join("romfs"));
+        fs::create_dir_all(dump.join("romfs")).unwrap();
+        fs::create_dir_all(to.join("movie")).unwrap();
+        fs::write(dump.join("romfs").join("init.data"), b"x").unwrap();
+        fs::write(to.join("movie").join("old.webm"), b"x").unwrap();
+        // a dump folder: named, not copied, and it stays whole
+        assert!(place_romfs(&to, &dump, false).is_ok());
+        assert_eq!(fs::read_to_string(to.join(ROM_SOURCE)).unwrap(), format!("folder={}\n", dump.join("romfs").display()));
+        assert!(!to.join("movie").exists() && dump.join("romfs").join("init.data").is_file());
+        // a package: its lines
+        write_source(&dump.join("romfs"), &[("game", "/g/a = b.xci"), ("keys", "/k/prod.keys")]).unwrap();
+        assert!(!dump.join("romfs").join("init.data").exists());
+        assert_eq!(place_romfs(&to, &dump, true).ok().unwrap(), "read from /g/a = b.xci");
+        assert_eq!(fs::read_to_string(to.join(ROM_SOURCE)).unwrap(), "game=/g/a = b.xci\nkeys=/k/prod.keys\n");
+        // unpacked from a .nup: moved
+        fs::remove_dir_all(dump.join("romfs")).unwrap();
+        fs::create_dir_all(dump.join("romfs")).unwrap();
+        fs::write(dump.join("romfs").join("init.data"), b"x").unwrap();
+        fs::remove_dir_all(&to).unwrap();
+        assert!(place_romfs(&to, &dump, true).is_ok());
+        assert!(to.join("init.data").is_file() && !to.join(ROM_SOURCE).exists() && !dump.join("romfs").exists());
+        fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
     fn convert_runs_again_when_its_files_are_gone() {
         let t = std::env::temp_dir().join(format!("hlbuild_lost_{}", std::process::id()));
         let (exefs, romfs) = (t.join("exefs"), t.join("romfs"));
@@ -1416,6 +1525,8 @@ mod tests {
             fs::write(exefs.join(f), b"x").unwrap();
         }
         fs::write(romfs.join("init.data"), b"x").unwrap();
+        assert!(!convert_lost(&t));
+        write_source(&romfs, &[("game", "a.xci")]).unwrap();
         assert!(!convert_lost(&t));
         fs::remove_file(exefs.join("main.elf")).unwrap();
         assert!(convert_lost(&t));

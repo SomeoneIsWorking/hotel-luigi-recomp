@@ -4,7 +4,8 @@
  * MOUNT TABLE. A path is "name:/dir/file"; the name must have been mounted, as in the SDK's own mount table
  * ([sdk 0x1f4960] MountTable::Find: an unknown name is fs NotMounted 0x35f202; mounting a name twice is
  * MountNameAlreadyExists 0x7802). Mount kinds and their host folders:
- *   MountRom           -> %HL_ROMFS% or ..\romfs                  (the game's extracted romfs, update applied; read-only)
+ *   MountRom           -> the game's own files as rom_source.c finds them from %HL_ROMFS% or ..\romfs: in the player's
+ *                         packages or in a folder, update applied; read-only
  *   MountSaveData      -> <userdata>\save                           (journaled, see below)
  *   MountCacheStorage  -> <userdata>\cache                          (journaled like save data)
  * <userdata> is %HL_USERDATA% or ..\userdata (tests point HL_USERDATA at a copy of the user's save).
@@ -33,6 +34,7 @@
 #include "runtime.h"
 #include "hostrt.h"
 #include "mp_net.h"
+#include "rom_source.h"
 
 #define A0 (c->x[0])
 #define A1 (c->x[1])
@@ -87,10 +89,16 @@ static void fs_lock(void) {
 static void fs_unlock(void) { LeaveCriticalSection(&g_fs_lock); }
 
 static void rom_mods_init(void);
+int fs_rom_open(void);
 static void fs_roots(void) {
     if (g_rom_root[0]) return;
     const char *env = getenv("HL_ROMFS"), *user = getenv("HL_USERDATA");
-    strncpy(g_rom_root, env && env[0] ? env : "..\\romfs", MAX_PATH - 1);
+    snprintf(g_rom_root, sizeof g_rom_root, "%s", env && env[0] ? env : "..\\romfs");
+    if (!fs_rom_open()) {                                 /* boot.c asks first and says it; this is for the self-tests */
+        fprintf(stderr, "nn::fs: %s\n", rom_source_error());
+        exit(1);
+    }
+    if (rom_source_folder()) snprintf(g_rom_root, sizeof g_rom_root, "%s", rom_source_folder());
     strncpy(g_user_root, user && user[0] ? user : "..\\userdata", MAX_PATH - 1);
     CreateDirectoryA(g_user_root, NULL);
     rom_mods_init();
@@ -218,8 +226,23 @@ static int find_romfs(const char *mod, char *out) {      /* <mod>\romfs or <mod>
     FindClose(h);
     return found;
 }
+/* the game's own files, below the mods */
+int fs_rom_open(void) {
+    const char *env = getenv("HL_ROMFS");
+    return rom_source_open(env && env[0] ? env : "../romfs");
+}
+static int rom_package_entry(const char *rel, SwitchPackageEntry *e) {      /* 0 when the files are in a folder, too */
+    return rom_source_package() && switch_package_find(rom_source_package(), rel, e);
+}
+static int rom_has(const char *rel) {
+    SwitchPackageEntry e;
+    char path[MAX_PATH];
+    if (rom_source_package()) return rom_package_entry(rel, &e);
+    snprintf(path, sizeof path, "%s\\%s", g_rom_root, rel);
+    return exists(path);
+}
 static void mod_report(const char *dir, const char *rel, int *files, int *repl, int depth) {   /* counts, and lists replacements in the trace */
-    char pat[MAX_PATH], sub[MAX_PATH], subrel[MAX_PATH], base[MAX_PATH];
+    char pat[MAX_PATH], sub[MAX_PATH], subrel[MAX_PATH];
     WIN32_FIND_DATAA fd;
     snprintf(pat, sizeof pat, "%s\\*", dir);
     HANDLE h = FindFirstFileA(pat, &fd);
@@ -230,8 +253,7 @@ static void mod_report(const char *dir, const char *rel, int *files, int *repl, 
         if (rel[0]) snprintf(subrel, sizeof subrel, "%s\\%s", rel, fd.cFileName); else snprintf(subrel, sizeof subrel, "%s", fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { mod_report(sub, subrel, files, repl, depth + 1); continue; }
         (*files)++;
-        snprintf(base, sizeof base, "%s\\%s", g_rom_root, subrel);
-        int r = exists(base);
+        int r = rom_has(subrel);
         *repl += r;
         char shown[MAX_PATH];
         snprintf(shown, sizeof shown, "%s", subrel);
@@ -358,7 +380,8 @@ static uint32_t split_path(const char *guest, Mount **mount, char *rel) {
     return 0;
 }
 static void join(char *out, const char *root, const char *rel) { if (rel[0]) snprintf(out, MAX_PATH, "%s\\%s", root, rel); else snprintf(out, MAX_PATH, "%s", root); }
-/* The host path that currently holds `rel` in the mount's view; returns 0 when it does not exist in the view. */
+/* The host path that currently holds `rel` in the mount's view; returns 0 when it does not exist in the view. What only the
+ * player's packages hold has no host path: rom_package_entry. */
 static int view_path(Mount *m, const char *rel, char *out) {
     if (m->kind == MK_ROM)                                /* [Recomps#1] RomFS mods first */
         for (int i = 0; i < g_rom_mods; i++) { join(out, g_rom_mod[i], rel); if (exists(out)) return 1; }
@@ -367,6 +390,7 @@ static int view_path(Mount *m, const char *rel, char *out) {
         join(out, m->work, rel);
         if (exists(out)) return 1;
     }
+    if (m->kind == MK_ROM && rom_source_package()) return 0;
     join(out, m->root, rel);
     return exists(out);
 }
@@ -379,17 +403,23 @@ static int view_parent_is_dir(Mount *m, const char *rel) {
     return view_path(m, parent, host) && is_dir(host);
 }
 /* Used by nnfsdir.c: the host folders to list for a guest directory (working folder or RomFS mods first, the one that wins
- * first), 0 = no such directory. roots holds FS_DIR_ROOTS entries. */
-int fs_dir_roots(const char *guest, char roots[][MAX_PATH], uint32_t *result) {
+ * first), 0 = no such directory. roots holds FS_DIR_ROOTS entries. packed: the folder's id in the player's packages, to be
+ * listed after them, or -1. */
+int fs_dir_roots(const char *guest, char roots[][MAX_PATH], int64_t *packed, uint32_t *result) {
     Mount *m; char rel[MAX_PATH], host[MAX_PATH];
+    SwitchPackageEntry e;
     int n = 0;
     fs_lock();
+    *packed = -1;
     *result = split_path(guest, &m, rel);
     if (!*result) {
-        if (!view_path(m, rel, host) || !is_dir(host)) *result = RESULT_PATH_NOT_FOUND;
+        if (m->kind == MK_ROM && rom_package_entry(rel, &e) && e.is_folder) *packed = e.id;
+        int hosted = view_path(m, rel, host);
+        if (hosted ? !is_dir(host) : *packed < 0) { *result = RESULT_PATH_NOT_FOUND; *packed = -1; }
         else {
             if (m->kind == MK_ROM) for (int i = 0; i < g_rom_mods; i++) { join(roots[n], g_rom_mod[i], rel); if (is_dir(roots[n])) n++; }
             if (m->work[0]) { join(roots[n], m->work, rel); if (is_dir(roots[n])) n++; }
+            if (m->kind == MK_ROM && rom_source_package()) { fs_unlock(); return n; }
             if (!m->work[0] || !tomb_hides(m, rel)) { join(roots[n], m->root, rel); if (is_dir(roots[n])) n++; }
         }
     }
@@ -414,7 +444,8 @@ uint32_t fs_delete_directory(const char *guest) {
     fs_unlock();
     if (r) return r;
     uint32_t r2;                                          /* empty in the view? */
-    int n = fs_dir_roots(guest, roots, &r2);
+    int64_t packed;                                       /* none: this mount is not the rom */
+    int n = fs_dir_roots(guest, roots, &packed, &r2);
     for (int i = 0; i < n; i++) {
         char pat[MAX_PATH + 4];
         WIN32_FIND_DATAA fd;
@@ -441,10 +472,11 @@ uint32_t fs_delete_directory(const char *guest) {
     return r;
 }
 
-/* Open files: nn::fs::FileHandle is the Windows handle itself; the open mode (1 read, 2 write, 4 allow append) and the
+/* Open files: nn::fs::FileHandle is the Windows handle itself, or rom_source.c's for a file of the packages; the open mode (1 read, 2 write, 4 allow append) and the
  * mount are kept here so reads, writes, growth and Commit behave exactly as the mode says. */
 #define OPEN_MAX 1024
 static struct { HANDLE h; int mode; Mount *mount; } g_open[OPEN_MAX];
+static void close_host(HANDLE h) { if (!rom_source_entry(h)) CloseHandle(h); }
 static void open_remember(HANDLE h, int mode, Mount *m) {
     fs_lock();
     for (int i = 0; i < OPEN_MAX; i++) if (!g_open[i].h) { g_open[i].h = h; g_open[i].mode = mode; g_open[i].mount = m; break; }
@@ -575,10 +607,10 @@ static void save_dir(char *dir, const char *leaf) { fs_roots(); snprintf(dir, MA
 /* Save data of the one local user lives in <userdata>\save. It exists once EnsureSaveData has created it;
  * MountSaveData of save data that does not exist fails as on the console. */
 static int save_exists(void) { char dir[MAX_PATH]; save_dir(dir, "save"); return is_dir(dir); }
-static void fs_MountRom(Ctx *c) {                        /* (name, cache buffer, cache size): the buffer holds the RomFS metadata cache of the SDK's reader; the host reads the extracted tree */
+static void fs_MountRom(Ctx *c) {                        /* (name, cache buffer, cache size): the buffer holds the RomFS metadata cache of the SDK's reader, which the host does not need */
     fs_roots();
     uint32_t r = mount_add(STR(0), MK_ROM, g_rom_root);
-    trace_printf("     fs mount rom \"%s\" -> %s (%x)\n", STR(0), g_rom_root, r);
+    trace_printf("     fs mount rom \"%s\" -> %s (%x)\n", STR(0), rom_source_package() ? "the player's packages" : g_rom_root, r);
     RET(r);
 }
 static void fs_MountSaveData(Ctx *c) {                   /* (const char *name, const Uid &) */
@@ -595,7 +627,7 @@ static void fs_Unmount(Ctx *c) {                         /* (const char *name): 
     fs_lock();
     Mount *m = name ? mount_find(name, strlen(name)) : NULL;
     if (m) {
-        for (int i = 0; i < OPEN_MAX; i++) if (g_open[i].h && g_open[i].mount == m) { CloseHandle(g_open[i].h); g_open[i].h = NULL; }   /* [sdk 0x1f4870] the accessor closes what is left open */
+        for (int i = 0; i < OPEN_MAX; i++) if (g_open[i].h && g_open[i].mount == m) { close_host(g_open[i].h); g_open[i].h = NULL; }   /* [sdk 0x1f4870] the accessor closes what is left open */
         if (m->work[0]) remove_tree(m->work);
         tomb_clear(m);
         trace_printf("     fs unmount \"%s\"\n", name);
@@ -651,9 +683,8 @@ static void fs_Commit(Ctx *c) {                          /* (const char *mount n
 static void fs_ok(Ctx *c) { RET(0); }
 
 /* [sdk 0x2175e0] QueryMountRomCacheSize asks the RomFS reader for the working memory its metadata needs: the sizes of the
- * four tables of the RomFS image (directory hash table, directory entries, file hash table, file entries). The image
- * itself is not on this machine (only the extracted tree is), so the tables are rebuilt from the tree with the format's
- * rules: a directory entry is 0x18 bytes + its name padded to 4, a file entry 0x20 + name padded to 4, a hash table has
+ * four tables of the RomFS image (directory hash table, directory entries, file hash table, file entries). They are
+ * counted over the files the game sees, mods included, with the format's rules: a directory entry is 0x18 bytes + its name padded to 4, a file entry 0x20 + name padded to 4, a hash table has
  * 4 bytes per bucket and the bucket count the RomFS builder derives from the entry count. NOT VERIFIED against the
  * image's own header (it would need the original romfs image). */
 static uint32_t romfs_buckets(uint32_t n) {
@@ -683,11 +714,23 @@ static void romfs_walk(const char *dir, uint32_t *dirs, uint32_t *files, uint64_
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
+static void package_walk(uint32_t folder, uint32_t *dirs, uint32_t *files, uint64_t *dir_bytes, uint64_t *file_bytes) {
+    SwitchPackageCursor at = {0};
+    SwitchPackageEntry e;
+    while (switch_package_list(rom_source_package(), folder, &at, &e)) {
+        uint64_t name = (e.name_length + 3) & ~3u;
+        if (e.is_folder) {
+            (*dirs)++; *dir_bytes += 0x18 + name;
+            package_walk(e.id, dirs, files, dir_bytes, file_bytes);
+        } else { (*files)++; *file_bytes += 0x20 + name; }
+    }
+}
 static void fs_QueryMountRomCacheSize(Ctx *c) {          /* (size_t *out) */
     uint32_t dirs = 1, files = 0;
     uint64_t dir_bytes = 0x18, file_bytes = 0;
     fs_roots();
-    romfs_walk(g_rom_root, &dirs, &files, &dir_bytes, &file_bytes);
+    if (rom_source_package()) package_walk(SWITCH_PACKAGE_ROOT, &dirs, &files, &dir_bytes, &file_bytes);
+    else romfs_walk(g_rom_root, &dirs, &files, &dir_bytes, &file_bytes);
     for (int i = 0; i < g_rom_mods; i++) romfs_walk(g_rom_mod[i], &dirs, &files, &dir_bytes, &file_bytes);   /* mods: counted twice where they replace, more is safe */
     uint64_t size = 4ull * romfs_buckets(dirs) + dir_bytes + 4ull * romfs_buckets(files) + file_bytes;
     trace_printf("     fs QueryMountRomCacheSize: %u directories, %u files -> %llu bytes\n", dirs, files, (unsigned long long)size);
@@ -699,13 +742,15 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m = NULL;
     HANDLE h = INVALID_HANDLE_VALUE;
+    SwitchPackageEntry packed;
     int write = (A2 & 2) != 0;
     fs_lock();
     uint32_t r = split_path(STR(1), &m, rel);
     if (!r && write && m->kind == MK_ROM) r = RESULT_PERMISSION_DENIED;
     if (!r) {
         int found = view_path(m, rel, path) && !is_dir(path);
-        if (!found) r = RESULT_PATH_NOT_FOUND;
+        if (!found && m->kind == MK_ROM && rom_package_entry(rel, &packed) && !packed.is_folder) h = rom_source_file(&packed);
+        else if (!found) r = RESULT_PATH_NOT_FOUND;
         else if (write && m->work[0]) {                    /* copy-on-write: the committed file is never opened for writing */
             char w[MAX_PATH];
             join(w, m->work, rel);
@@ -714,11 +759,12 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
         }
     }
     fs_unlock();
-    if (!r) {
+    int from_package = !r && h != INVALID_HANDLE_VALUE;
+    if (!r && !from_package) {
         h = CreateFileA(path, GENERIC_READ | (write ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h == INVALID_HANDLE_VALUE) r = RESULT_PATH_NOT_FOUND;
     }
-    int modded = !r && m->kind == MK_ROM && g_rom_mods && _strnicmp(path, m->root, strlen(m->root)) != 0;   /* [Recomps#1] */
+    int modded = !r && !from_package && m->kind == MK_ROM && g_rom_mods && _strnicmp(path, m->root, strlen(m->root)) != 0;   /* [Recomps#1] */
     if (InterlockedIncrement(&g_open_log) <= 200 || r || modded)     /* D2: every failed open is logged, not only the first 200 */
         trace_printf("     fs open \"%s\" mode %d -> %s%s%s\n", STR(1), (int)A2, r == RESULT_NOT_MOUNTED ? "NOT MOUNTED" : r ? "NOT FOUND" : "ok",
                      modded ? ", from the romfs mod " : "", modded ? path : "");
@@ -729,12 +775,18 @@ static void fs_OpenFile(Ctx *c) {                     /* (FileHandle *out, const
     wr64(A0, (uint64_t)h);
     RET(0);
 }
-static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); CloseHandle((HANDLE)A0); } }
+static void fs_CloseFile(Ctx *c) { if (A0) { open_mode((HANDLE)A0, 1); close_host((HANDLE)A0); } }
 extern int g_hitch_ms; void hitch_note(const char *s);      /* hitch.c: HL_HITCH */
 static uint64_t read_at(HANDLE h, int64_t offset, void *buf, uint64_t size) {
     uint64_t total = 0;
     if (g_hitch_ms) { char note[80]; snprintf(note, sizeof note, "read of %llu KB", (unsigned long long)(size >> 10)); hitch_note(note); }
-    while (total < size) {
+    const SwitchPackageEntry *packed = rom_source_entry(h);
+    if (packed) {
+        int64_t got = rom_source_read(packed, buf, size, (uint64_t)offset);
+        if (got < 0) printf("nn::fs: a read of %.*s from the game's package failed\n", (int)packed->name_length, packed->name);
+        total = got > 0 ? (uint64_t)got : 0;
+    }
+    while (!packed && total < size) {
         OVERLAPPED ov = {0};
         uint64_t pos = (uint64_t)offset + total;
         ov.Offset = (DWORD)pos;
@@ -777,7 +829,7 @@ static void fs_WriteFile(Ctx *c) {                    /* (handle, offset, buffer
     if (A4 && (rd32(A4) & 1)) FlushFileBuffers((HANDLE)A0);                  /* WriteOption::Flush */
     RET(0);
 }
-static void fs_FlushFile(Ctx *c) { FlushFileBuffers((HANDLE)A0); RET(0); }   /* [witchtime] (handle) */
+static void fs_FlushFile(Ctx *c) { if (!rom_source_entry((HANDLE)A0)) FlushFileBuffers((HANDLE)A0); RET(0); }   /* [witchtime] (handle) */
 static void fs_SetFileSize(Ctx *c) {                  /* [witchtime] (handle, size) */
     LARGE_INTEGER to; to.QuadPart = (LONGLONG)A1;
     if (!(open_mode((HANDLE)A0, 0) & 2)) { RET(RESULT_WRITE_NOT_PERMITTED); return; }
@@ -785,7 +837,9 @@ static void fs_SetFileSize(Ctx *c) {                  /* [witchtime] (handle, si
 }
 static void fs_GetFileSize(Ctx *c) {                  /* (s64 *out, handle) */
     LARGE_INTEGER size;
-    if (!GetFileSizeEx((HANDLE)A1, &size)) { RET(RESULT_GENERIC_FAILURE); return; }
+    const SwitchPackageEntry *packed = rom_source_entry((HANDLE)A1);
+    if (packed) size.QuadPart = (LONGLONG)packed->size;
+    else if (!GetFileSizeEx((HANDLE)A1, &size)) { RET(RESULT_GENERIC_FAILURE); return; }
     wr64(A0, (uint64_t)size.QuadPart);
     RET(0);
 }
@@ -868,11 +922,15 @@ static void fs_GetEntryType(Ctx *c) {                 /* (DirectoryEntryType *ou
     char rel[MAX_PATH], path[MAX_PATH];
     Mount *m;
     fs_lock();
+    SwitchPackageEntry packed;
+    int folder = 0;
     uint32_t r = split_path(STR(1), &m, rel);
-    if (!r && !view_path(m, rel, path)) r = RESULT_PATH_NOT_FOUND;
+    if (!r && view_path(m, rel, path)) folder = is_dir(path);
+    else if (!r && m->kind == MK_ROM && rom_package_entry(rel, &packed)) folder = packed.is_folder;
+    else if (!r) r = RESULT_PATH_NOT_FOUND;
     fs_unlock();
     if (r) { RET(r); return; }
-    wr32(A0, is_dir(path) ? 0 : 1);
+    wr32(A0, folder ? 0 : 1);
     RET(0);
 }
 static void fs_OpenDirectory(Ctx *c) { wr64(A0, 0); RET(RESULT_PATH_NOT_FOUND); }   /* replaced by nnfsdir.c */

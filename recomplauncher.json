@@ -38,7 +38,7 @@
     "args": ["--prepare", "--dump={input:game}", "--update={input:update}", "--keys={input:keys}", "--title-keys={input:title-keys}"],
     "label": "Building the game from your dump",
     "done": ["{install}/build/built_version"],
-    "keeps_copy": true,
+    "keeps_copy": false,
     "options": [
       {
         "id": "accept_modified",

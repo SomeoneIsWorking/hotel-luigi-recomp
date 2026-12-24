@@ -31,6 +31,10 @@ struct SetupState {
 	static SetupState read(const std::string& build_dir);
 };
 
+// The file or folder of the player's that the game is read from (targets/romfs/source.txt, runtime/rom_source.h) and that is
+// not there any more, or empty.
+std::string missing_game_file(const Paths& paths);
+
 struct ModEntry {
 	std::string key, label, note;
 	bool on = true;

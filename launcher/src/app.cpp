@@ -698,7 +698,6 @@ void App::bind_model()
 	c.Bind("is_nup", &is_nup);
 	c.Bind("checking", &checking);
 	c.Bind("verified", &verified);
-	c.Bind("move_dump", &move_dump);
 	c.Bind("dump_modified", &dump_modified);
 	c.Bind("accept_modified", &accept_modified);
 	c.Bind("checks", &checks);
@@ -787,10 +786,6 @@ void App::bind_model()
 	});
 	c.BindEventCallback("browse", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList& a) { browse(a.empty() ? "" : a[0].Get<Rml::String>()); });
 	c.BindEventCallback("check_dump", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) { check_dump(); });
-	c.BindEventCallback("toggle_move", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
-		move_dump = !move_dump;
-		model.DirtyVariable("move_dump");
-	});
 	c.BindEventCallback("toggle_accept_modified", [this](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {
 		if (runner.running())
 			return;
@@ -1917,8 +1912,6 @@ void App::start_build()
 	std::vector<std::string> args;
 	if (!dump.empty())
 		args = dump_args();
-	if (move_dump)
-		args.push_back("--move-dump");
 	if (accept_modified)
 		args.push_back("--accept-modified");
 	build_error.clear();
@@ -2137,6 +2130,16 @@ void App::play()
 		build_error = runner.running() ? "This game was built by an older version. Stop the texture conversion, then press REBUILD."
 			: "This game was built by an older version. Press REBUILD to update it.";
 		model.DirtyVariable("build_error");
+		return;
+	}
+	if (const std::string gone = missing_game_file(paths); !gone.empty())
+	{                                            // read where it is, so a file moved or deleted is asked for again
+		play_only = false;
+		verified = false;
+		checks = {{"Not found: " + gone + ". Choose where it is now. The game stays built.", "", "fail"}};
+		model.DirtyVariable("verified");
+		model.DirtyVariable("checks");
+		go("setup");
 		return;
 	}
 	GameStart g = prepare_game(paths, program, after_switch);

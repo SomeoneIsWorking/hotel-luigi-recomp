@@ -238,6 +238,19 @@ bool ini_set(const std::string& file, const std::string& section, const std::str
 	return !ec;
 }
 
+std::string missing_game_file(const Paths& paths)
+{
+	std::ifstream source(paths.data + "/targets/romfs/source.txt", std::ios::binary);
+	for (std::string line; std::getline(source, line);)
+	{
+		const std::string path = line.substr(std::min(line.size(), line.find('=') + 1));
+		std::error_code error;
+		if (!path.empty() && !std::filesystem::exists(std::filesystem::u8path(path), error))
+			return path;
+	}
+	return "";
+}
+
 bool SetupState::has(const std::string& step) const { return std::find(done.begin(), done.end(), step) != done.end(); }
 
 SetupState SetupState::read(const std::string& build_dir)
